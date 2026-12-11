@@ -1,0 +1,1118 @@
+/* CLASP IDE — code editor styles (owner: Lead, completing ide-editor's module).
+   Pairs with ide/editor.js: a textarea layered over a highlighted <pre>.
+   Geometry is load-bearing: .ce-pre and .ce-input MUST share the exact same
+   font-size (13px), line-height (19px), padding (10px 14px), letter-spacing (0)
+   and tab-size (4), because editor.js reads the computed values off .ce-pre and
+   positions the active line, bracket markers and find matches in those units.
+
+   Only --ide-* theme variables (contract §6). Classes prefixed ce-. */
+
+/* ---------------------------------------------------------------- root ---- */
+.ce-root {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--ide-bg);
+  color: var(--ide-ink);
+  font-family: var(--ide-font);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.ce-root [hidden] {
+  display: none !important;
+}
+
+.ce-main {
+  position: relative;
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
+  overflow: hidden;
+  background: var(--ide-bg);
+}
+
+/* ------------------------------------------------------------- stale ----- */
+.ce-stale {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 28px;
+  padding: 3px 12px;
+  background: var(--ide-panel);
+  border-bottom: 1px solid var(--ide-line);
+  color: var(--ide-warn);
+  font-size: 10.5px;
+  letter-spacing: 0.8px;
+  text-transform: uppercase;
+  white-space: nowrap;
+  overflow: hidden;
+}
+.ce-stale-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ce-stale .ce-btn {
+  margin-left: auto;
+  flex: 0 0 auto;
+}
+.ce-stale .ce-btn + .ce-btn {
+  margin-left: 0;
+}
+
+/* -------------------------------------------------------- code surface --- */
+.ce-code {
+  position: relative;
+  flex: 1 1 auto;
+  display: flex;
+  min-height: 0;
+  min-width: 0;
+  overflow: hidden;
+  background: var(--ide-bg);
+}
+
+.ce-gutter {
+  position: relative;
+  flex: 0 0 auto;
+  width: 48px;
+  min-width: 38px;
+  overflow: hidden;
+  background: var(--ide-bg-2);
+  border-right: 1px solid var(--ide-line-soft);
+  user-select: none;
+  z-index: 4;
+}
+.ce-gutter-inner {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  padding: 10px 0;
+  will-change: transform;
+}
+.ce-line-no {
+  height: 19px;
+  line-height: 19px;
+  padding: 0 10px 0 6px;
+  text-align: right;
+  font-family: var(--ide-font);
+  font-size: 10.5px;
+  color: var(--ide-muted);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.ce-line-no.ce-active {
+  color: var(--ide-accent);
+  background: var(--ide-panel-2);
+  box-shadow: inset -2px 0 0 var(--ide-accent);
+}
+
+.ce-code-pane {
+  position: relative;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--ide-bg);
+  cursor: text;
+}
+
+.ce-pre {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 2;
+  margin: 0;
+  padding: 10px 14px;
+  font-family: var(--ide-font);
+  font-size: 13px;
+  line-height: 19px;
+  letter-spacing: 0;
+  font-variant-ligatures: none;
+  font-feature-settings: "liga" 0, "calt" 0;
+  tab-size: 4;
+  white-space: pre;
+  overflow: visible;
+  color: var(--ide-ink);
+  pointer-events: none;
+  background: transparent;
+  will-change: contents;
+}
+.ce-pre-inner {
+  position: relative;
+  display: block;
+  will-change: transform;
+}
+.ce-line {
+  height: 19px;
+  line-height: 19px;
+  min-height: 19px;
+  white-space: pre;
+}
+
+/* The workbench shares the classic app's global stylesheet, which carries
+   `textarea, input:not([type=checkbox])…` form skins (font-weight 650, 2px
+   borders, opaque hover/focus backgrounds and a -2px focus translate). Those
+   selectors outrank plain `.ce-*` classes, so the editor's form controls are
+   scoped with `.ce-root` and every leaked property is pinned back. A single
+   stray pixel here puts the caret off the overlay, so the hover/focus states
+   are listed explicitly. */
+.ce-root textarea.ce-input,
+.ce-root textarea.ce-input:hover,
+.ce-root textarea.ce-input:focus {
+  position: absolute;
+  inset: 0;
+  z-index: 4;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  padding: 10px 14px;
+  border: 0;
+  border-radius: 0;
+  outline: none;
+  resize: none;
+  background: transparent;
+  color: transparent;
+  -webkit-text-fill-color: transparent;
+  caret-color: var(--ide-accent);
+  box-shadow: none;
+  transform: none;
+  transition: none;
+  font-family: var(--ide-font);
+  font-size: 13px;
+  font-weight: 400;
+  font-style: normal;
+  line-height: 19px;
+  letter-spacing: 0;
+  font-variant-ligatures: none;
+  font-feature-settings: "liga" 0, "calt" 0;
+  tab-size: 4;
+  white-space: pre;
+  overflow-wrap: normal;
+  word-break: normal;
+  overflow: auto;
+}
+/* The textarea text is transparent so the <pre> shows through. A selected
+   range paints --ide-sel (an opaque theme colour) above that text, therefore
+   the selection itself must draw the glyphs again in --ide-sel-ink. Font
+   metrics are identical to the overlay, so the two renderings coincide. */
+.ce-input::selection {
+  background: var(--ide-sel);
+  color: var(--ide-sel-ink);
+  -webkit-text-fill-color: var(--ide-sel-ink);
+}
+
+/* decorations (see editor.js placeBracketMarker / renderFindMatches).
+   Stacking, bottom → top: active line (0) · find matches (1) · pre text (2) ·
+   bracket markers (3) · textarea caret/selection (4). Find-match backgrounds
+   must stay BELOW the pre text so tokens remain readable; bracket boxes sit
+   above the glyphs but below the transparent textarea. */
+.ce-activeline {
+  position: absolute;
+  left: 0;
+  right: 0;
+  z-index: 0;
+  background: var(--ide-panel-2);
+  opacity: 0.55;
+  pointer-events: none;
+}
+.ce-matches,
+.ce-marks {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+.ce-matches {
+  z-index: 1;
+}
+.ce-marks {
+  z-index: 3;
+}
+.ce-match {
+  position: absolute;
+  top: 0;
+  left: 0;
+  background: var(--ide-sel);
+  outline: 1px solid var(--ide-line);
+  box-sizing: border-box;
+}
+.ce-match.ce-current {
+  background: var(--ide-accent);
+  opacity: 0.42;
+  outline-color: var(--ide-accent);
+}
+.ce-bracket {
+  position: absolute;
+  top: 0;
+  left: 0;
+  box-sizing: border-box;
+  box-shadow: inset 0 0 0 1px var(--ide-accent);
+  background: transparent;
+}
+
+/* ------------------------------------------------------------ find/goto -- */
+.ce-find,
+.ce-goto {
+  position: absolute;
+  top: 6px;
+  z-index: 9;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px 7px;
+  background: var(--ide-panel);
+  border: 1px solid var(--ide-line);
+  box-shadow: 5px 5px 0 var(--ide-line);
+}
+.ce-find {
+  right: 16px;
+  max-width: calc(100% - 32px);
+}
+.ce-goto {
+  left: 50%;
+  transform: translateX(-50%);
+  flex-direction: row;
+  align-items: center;
+  gap: 6px;
+}
+.ce-find-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.ce-goto-lbl {
+  font-size: 9.5px;
+  font-weight: 800;
+  letter-spacing: 1.2px;
+  color: var(--ide-muted);
+  white-space: nowrap;
+}
+/* Scoped like the editor textarea: the classic stylesheet's
+   `input:not([type=checkbox]):not([type=radio])` rule would otherwise force
+   width:100%, 2px light borders, a paper background and 13px/650 text on
+   these find/goto fields. */
+.ce-root input.ce-field,
+.ce-root input.ce-field:hover,
+.ce-root input.ce-field:focus {
+  width: 180px;
+  min-width: 90px;
+  height: 24px;
+  margin: 0;
+  padding: 0 6px;
+  border: 1px solid var(--ide-line);
+  border-radius: 0;
+  outline: none;
+  resize: none;
+  background: var(--ide-bg);
+  color: var(--ide-ink);
+  -webkit-text-fill-color: var(--ide-ink);
+  box-shadow: none;
+  transform: none;
+  transition: none;
+  font-family: var(--ide-font);
+  font-size: 11px;
+  font-weight: 400;
+  font-style: normal;
+  line-height: 22px;
+  letter-spacing: 0;
+}
+.ce-root input.ce-field:focus {
+  border-color: var(--ide-accent);
+}
+.ce-root input.ce-field::placeholder {
+  color: var(--ide-muted);
+  opacity: 0.8;
+}
+.ce-root .ce-goto input.ce-field {
+  width: 92px;
+}
+.ce-root .ce-find-replace input.ce-field {
+  flex: 1 1 auto;
+  width: auto;
+  min-width: 0;
+}
+.ce-find-count {
+  min-width: 56px;
+  padding: 0 4px;
+  font-size: 9.5px;
+  letter-spacing: 0.6px;
+  color: var(--ide-muted);
+  text-align: right;
+  white-space: nowrap;
+}
+.ce-btn {
+  height: 24px;
+  min-width: 24px;
+  padding: 0 7px;
+  font-family: var(--ide-font);
+  font-size: 9.5px;
+  font-weight: 800;
+  letter-spacing: 0.9px;
+  color: var(--ide-ink);
+  background: var(--ide-panel-2);
+  border: 1px solid var(--ide-line);
+  border-radius: 0;
+  text-align: center;
+  white-space: nowrap;
+}
+.ce-btn:hover {
+  background: var(--ide-accent);
+  color: var(--ide-accent-ink);
+  border-color: var(--ide-accent);
+}
+.ce-btn[aria-pressed="true"] {
+  background: var(--ide-accent);
+  color: var(--ide-accent-ink);
+  border-color: var(--ide-accent);
+}
+
+/* ---------------------------------------------------------------- tabs --- */
+.ce-tabs {
+  display: flex;
+  align-items: stretch;
+  height: 100%;
+  min-height: 34px;
+  min-width: max-content;
+}
+.ce-tab {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 100%;
+  min-height: 34px;
+  max-width: 230px;
+  padding: 0 6px 0 10px;
+  background: var(--ide-bg-2);
+  border-right: 1px solid var(--ide-line-soft);
+  color: var(--ide-muted);
+  font-family: var(--ide-font);
+  font-size: 11px;
+  letter-spacing: 0.3px;
+  cursor: pointer;
+  user-select: none;
+  white-space: nowrap;
+}
+.ce-tab:hover {
+  background: var(--ide-panel);
+  color: var(--ide-ink);
+}
+.ce-tab.ce-active {
+  background: var(--ide-bg);
+  color: var(--ide-ink);
+  box-shadow: inset 0 2px 0 var(--ide-accent);
+}
+.ce-tab.ce-active::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -1px;
+  height: 1px;
+  background: var(--ide-bg);
+}
+.ce-tab-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ce-tab-kind {
+  flex: 0 0 auto;
+  padding: 0 3px;
+  border: 1px solid var(--ide-line-soft);
+  color: var(--ide-muted);
+  font-size: 8px;
+  font-weight: 800;
+  letter-spacing: 0.9px;
+  line-height: 13px;
+}
+.ce-tab.ce-active .ce-tab-kind {
+  color: var(--ide-accent);
+  border-color: var(--ide-accent);
+}
+.ce-tab-dot {
+  display: none;
+  flex: 0 0 auto;
+  width: 6px;
+  height: 6px;
+  background: var(--ide-accent);
+}
+.ce-tab.ce-dirty .ce-tab-dot {
+  display: inline-block;
+}
+.ce-tab-close {
+  display: none;
+  flex: 0 0 auto;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border: 1px solid transparent;
+  color: var(--ide-muted);
+  background: transparent;
+  font-family: var(--ide-font);
+  font-size: 11px;
+  line-height: 14px;
+  text-align: center;
+}
+.ce-tab:hover .ce-tab-close,
+.ce-tab.ce-active .ce-tab-close {
+  display: block;
+}
+.ce-tab-close:hover {
+  color: var(--ide-ink);
+  background: var(--ide-panel-2);
+  border-color: var(--ide-line);
+}
+
+/* ---------------------------------------------------------------- diff --- */
+.ce-diff {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  padding: 0 0 16px;
+  background: var(--ide-bg);
+  color: var(--ide-ink);
+  font-family: var(--ide-font);
+  font-size: 12px;
+  line-height: 18px;
+  outline: none;
+}
+.ce-diff:focus-visible {
+  outline: 2px solid var(--ide-accent);
+  outline-offset: -2px;
+}
+.ce-diff-head {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  padding: 6px 14px;
+  background: var(--ide-panel);
+  border-bottom: 1px solid var(--ide-line);
+  color: var(--ide-muted);
+  font-size: 9.5px;
+  font-weight: 800;
+  letter-spacing: 1.2px;
+}
+.ce-diff-line {
+  padding: 0 14px;
+  white-space: pre;
+  min-height: 18px;
+}
+.ce-diff-add {
+  background: var(--ide-add-bg, var(--ide-sel));
+  color: var(--ide-add);
+  box-shadow: inset 3px 0 0 var(--ide-add);
+}
+.ce-diff-del {
+  background: var(--ide-del-bg, var(--ide-panel));
+  color: var(--ide-del);
+  box-shadow: inset 3px 0 0 var(--ide-del);
+}
+.ce-diff-hunk {
+  color: var(--ide-mod);
+  box-shadow: inset 3px 0 0 var(--ide-mod);
+}
+.ce-diff-meta {
+  color: var(--ide-muted);
+}
+.ce-diff-ctx {
+  color: var(--ide-ink);
+}
+
+/* --------------------------------------------------------------- image --- */
+.ce-image {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  min-height: 0;
+  padding: 20px;
+  overflow: auto;
+  background: var(--ide-bg);
+}
+.ce-image-body {
+  flex: 1 1 auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  min-height: 0;
+}
+.ce-image-img {
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+  background: var(--ide-panel);
+  border: 1px solid var(--ide-line);
+}
+.ce-image-meta {
+  font-size: 9.5px;
+  letter-spacing: 0.8px;
+  color: var(--ide-muted);
+  text-align: center;
+}
+
+/* -------------------------------------------------------------- notice --- */
+.ce-notice {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  min-height: 0;
+  padding: 36px;
+  background: var(--ide-bg);
+  text-align: center;
+}
+.ce-notice-title {
+  color: var(--ide-warn);
+  font-size: 13px;
+  font-weight: 800;
+  letter-spacing: 2px;
+}
+.ce-notice-body {
+  max-width: 620px;
+  color: var(--ide-muted);
+  font-size: 11px;
+  line-height: 1.8;
+  letter-spacing: 0.3px;
+  white-space: pre-wrap;
+}
+
+/* ------------------------------------------------------------- welcome --- */
+.ce-welcome {
+  flex: 1 1 auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 0;
+  padding: 28px;
+  overflow: auto;
+  background: var(--ide-bg);
+}
+.ce-welcome-inner {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  width: min(780px, 100%);
+}
+.ce-mark {
+  margin: 0 0 6px;
+  padding: 0;
+  color: var(--ide-accent);
+  font-family: var(--ide-font);
+  font-size: 10px;
+  line-height: 10px;
+  white-space: pre;
+  overflow: hidden;
+  max-width: 100%;
+}
+.ce-welcome-title {
+  color: var(--ide-ink);
+  font-size: 30px;
+  font-weight: 900;
+  letter-spacing: 7px;
+  line-height: 1.05;
+}
+.ce-welcome-sub {
+  margin-bottom: 12px;
+  color: var(--ide-muted);
+  font-size: 9.5px;
+  letter-spacing: 1.6px;
+  text-transform: uppercase;
+}
+.ce-welcome-cols {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 28px;
+  width: 100%;
+}
+.ce-welcome-col {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  padding-top: 8px;
+  border-top: 1px solid var(--ide-line);
+}
+.ce-col-h {
+  margin-bottom: 4px;
+  color: var(--ide-accent);
+  font-size: 9.5px;
+  font-weight: 800;
+  letter-spacing: 1.6px;
+}
+.ce-shortcut {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 2px 0;
+  border-bottom: 1px dotted var(--ide-line-soft);
+  color: var(--ide-muted);
+  font-size: 11px;
+}
+.ce-key {
+  flex: 0 0 auto;
+  padding: 0 5px;
+  background: var(--ide-panel);
+  border: 1px solid var(--ide-line);
+  color: var(--ide-ink);
+  font-size: 9.5px;
+  white-space: nowrap;
+}
+.ce-recent {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 4px 6px;
+  border: 1px solid transparent;
+  text-align: left;
+  background: transparent;
+}
+.ce-recent:hover {
+  background: var(--ide-panel);
+  border-color: var(--ide-line);
+}
+.ce-recent-name {
+  color: var(--ide-ink);
+  font-size: 11.5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ce-recent-path {
+  color: var(--ide-muted);
+  font-size: 9.5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ce-empty-note {
+  padding: 4px 6px;
+  color: var(--ide-muted);
+  font-size: 10.5px;
+  letter-spacing: 0.5px;
+}
+
+/* ------------------------------------------------- syntax token colours --- */
+.ce-pre .t-kw,
+.ce-diff .t-kw {
+  color: var(--ide-accent);
+  font-weight: 600;
+}
+.t-str {
+  color: var(--ide-add);
+}
+.t-num {
+  color: var(--ide-warn);
+}
+.t-com {
+  color: var(--ide-muted);
+  font-style: italic;
+}
+.t-fn {
+  color: var(--ide-mod);
+}
+.t-type {
+  color: var(--ide-ok);
+}
+.t-attr {
+  color: var(--ide-mod);
+}
+.t-tag {
+  color: var(--ide-accent);
+}
+.t-var {
+  color: var(--ide-ink);
+}
+.t-punct {
+  color: var(--ide-muted);
+}
+.t-meta {
+  color: var(--ide-muted);
+  font-style: italic;
+}
+
+/* ------------------------------------------------------------ narrow ----- */
+@media (max-width: 980px) {
+  .ce-welcome-cols {
+    grid-template-columns: 1fr;
+    gap: 18px;
+  }
+  .ce-welcome-title {
+    font-size: 24px;
+    letter-spacing: 5px;
+  }
+  .ce-find {
+    right: 8px;
+  }
+  .ce-root input.ce-field {
+    width: 130px;
+  }
+  .ce-root input.ce-field.ce-preview-url {
+    width: 180px;
+    max-width: 42vw;
+  }
+  .ce-tab {
+    max-width: 180px;
+  }
+}
+
+/* ================================================== special views: split ===
+   Geometry owned by editor.js: .ce-split is the flex wrapper; when
+   `.ce-split-open` is set the left pane takes --ce-split-ratio (25%–75%,
+   persisted in localStorage["clasp.ide.splitRatio"]) and the right pane takes
+   the remainder. The splitter is a keyboard-focusable role="separator". */
+.ce-split {
+  position: relative;
+  flex: 1 1 auto;
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+.ce-split-pane {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+.ce-split-pane-left {
+  flex: 1 1 auto;
+}
+.ce-split.ce-split-open .ce-split-pane-left {
+  /* editor.js overrides flex-basis inline from the persisted ratio */
+  flex: 0 0 50%;
+  max-width: 75%;
+}
+.ce-split-pane-right {
+  flex: 1 1 auto;
+  min-width: 0;
+  background: var(--ide-bg);
+  border-left: 2px solid var(--ide-line);
+  overflow: hidden;
+}
+.ce-splitter {
+  position: relative;
+  flex: 0 0 6px;
+  cursor: col-resize;
+  background: var(--ide-bg-2);
+  border-left: 1px solid var(--ide-line-soft);
+  border-right: 1px solid var(--ide-line-soft);
+  touch-action: none;
+  outline: none;
+}
+.ce-splitter::after {
+  content: "";
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 2px;
+  height: 34px;
+  transform: translate(-50%, -50%);
+  background: var(--ide-muted);
+}
+.ce-splitter:hover,
+.ce-splitter:focus-visible {
+  background: var(--ide-panel);
+}
+.ce-splitter:hover::after,
+.ce-splitter:focus-visible::after {
+  height: 52px;
+  background: var(--ide-accent);
+}
+
+/* ------------------------------------------------ special views: generic === */
+.ce-view-host {
+  flex: 1 1 auto;
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+.ce-view-host-full {
+  flex: 1 1 auto;
+}
+.ce-view {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  background: var(--ide-bg);
+  color: var(--ide-ink);
+  outline: none;
+}
+.ce-view-head {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 30px;
+  padding: 0 8px;
+  background: var(--ide-bg-2);
+  border-bottom: 1px solid var(--ide-line);
+}
+.ce-view-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--ide-muted);
+  font-family: var(--ide-font);
+  font-size: 9.5px;
+  font-weight: 800;
+  letter-spacing: 1.1px;
+  text-transform: uppercase;
+}
+.ce-view-actions {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.ce-view-close {
+  min-width: 26px;
+  padding: 0 6px;
+}
+.ce-view-bar {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 5px 8px;
+  background: var(--ide-panel);
+  border-bottom: 1px solid var(--ide-line);
+}
+.ce-view-bar-label {
+  flex: 0 0 auto;
+  color: var(--ide-accent);
+  font-family: var(--ide-font);
+  font-size: 9.5px;
+  font-weight: 800;
+  letter-spacing: 1.2px;
+  text-transform: uppercase;
+}
+.ce-view-status {
+  flex: 0 0 auto;
+  padding: 1px 5px;
+  border: 1px solid var(--ide-line-soft);
+  color: var(--ide-muted);
+  font-family: var(--ide-font);
+  font-size: 9px;
+  letter-spacing: 0.8px;
+}
+.ce-view-status.ce-live {
+  color: var(--ide-ok);
+  border-color: var(--ide-ok);
+}
+.ce-view-status.ce-final {
+  color: var(--ide-ink);
+}
+.ce-view-status.ce-error {
+  color: var(--ide-err);
+  border-color: var(--ide-err);
+}
+.ce-view-chars {
+  flex: 0 0 auto;
+  color: var(--ide-muted);
+  font-family: var(--ide-font);
+  font-size: 9px;
+  letter-spacing: 0.6px;
+}
+.ce-view-note {
+  flex: 0 0 auto;
+  padding: 4px 8px;
+  background: var(--ide-panel);
+  border-bottom: 1px solid var(--ide-line-soft);
+  color: var(--ide-warn);
+  font-family: var(--ide-font);
+  font-size: 9px;
+  letter-spacing: 0.5px;
+  text-transform: uppercase;
+}
+.ce-view-body {
+  position: relative;
+  flex: 1 1 auto;
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+.ce-view-empty {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  text-align: center;
+  color: var(--ide-muted);
+  font-family: var(--ide-font);
+  font-size: 11px;
+  line-height: 1.7;
+  letter-spacing: 0.4px;
+}
+
+/* ------------------------------------------------- reasoning document --- */
+.ce-view-body-reasoning {
+  display: block;
+  overflow: hidden;
+}
+.ce-reasoning-text {
+  position: absolute;
+  inset: 0;
+  margin: 0;
+  padding: 10px 12px;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-family: var(--ide-font);
+  font-size: 12px;
+  line-height: 19px;
+  color: var(--ide-ink);
+  background: var(--ide-bg);
+  outline: none;
+}
+.ce-view-reasoning .ce-view-empty {
+  background: var(--ide-bg);
+}
+
+/* --------------------------------------------------- live preview view --- */
+.ce-view-body-preview {
+  overflow: hidden;
+}
+.ce-preview-frame {
+  position: absolute;
+  inset: 0;
+  background: var(--ide-bg-2);
+}
+.ce-preview-frame > iframe,
+.ce-preview-frame > webview {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  width: 100%;
+  height: 100%;
+  border: 0;
+  background: var(--ide-bg);
+}
+.ce-preview-iframe {
+  display: block;
+}
+.ce-preview-webview {
+  display: flex;
+}
+.ce-view-error {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 24px;
+  text-align: center;
+  background: var(--ide-bg);
+}
+.ce-view-error-title {
+  color: var(--ide-err);
+  font-family: var(--ide-font);
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 1.4px;
+  text-transform: uppercase;
+}
+.ce-view-error-detail {
+  max-width: 520px;
+  color: var(--ide-muted);
+  font-family: var(--ide-font);
+  font-size: 11px;
+  line-height: 18px;
+  overflow-wrap: anywhere;
+}
+.ce-root input.ce-field.ce-preview-url {
+  flex: 1 1 220px;
+  width: 320px;
+  min-width: 120px;
+  max-width: 46vw;
+}
+
+/* -------------------------------------------- special-view document tabs --- */
+.ce-tab.ce-tab-view .ce-tab-name {
+  color: var(--ide-accent);
+  font-weight: 700;
+}
+.ce-tab.ce-tab-view .ce-tab-kind {
+  color: var(--ide-accent);
+  border-color: var(--ide-accent);
+}
+.ce-tab.ce-tab-view.ce-tab-preview .ce-tab-name {
+  color: var(--ide-ok);
+}
+
+
+/* ---- newest-run diff button ---- */
+.ce-run-diff-btn {
+  position: absolute;
+  top: 6px;
+  right: 22px;
+  z-index: 4;
+  padding: 2px 6px;
+  border: 1px solid var(--ide-border, #2a2f3a);
+  border-radius: 2px;
+  background: var(--ide-panel, #14171d);
+  color: var(--ide-muted, #8b93a7);
+  font-family: var(--ide-font, monospace);
+  font-size: 9px;
+  letter-spacing: 0.04em;
+  cursor: pointer;
+  opacity: 0.72;
+}
+.ce-run-diff-btn:hover {
+  color: var(--ide-accent, #ffcf4a);
+  border-color: var(--ide-accent, #ffcf4a);
+  opacity: 1;
+}
+.ce-run-diff-btn:focus-visible { outline: 1px solid var(--ide-accent, #ffcf4a); outline-offset: 1px; }
+
+
+/* Rich reasoning: reuse the safe markdown painter used by the log/preview. */
+.ce-reasoning-rich .v.rich { display: block; white-space: pre-wrap; }
+.ce-reasoning-rich .v.rich .md-h1,
+.ce-reasoning-rich .v.rich .md-h2,
+.ce-reasoning-rich .v.rich .md-h3,
+.ce-reasoning-rich .v.rich .md-h4 { display: block; color: var(--ide-accent); font-weight: 700; margin: 8px 0 3px; }
+.ce-reasoning-rich .v.rich .md-h1 { font-size: 15px; letter-spacing: .2px; }
+.ce-reasoning-rich .v.rich .md-h2 { font-size: 13px; }
+.ce-reasoning-rich .v.rich .md-h3,
+.ce-reasoning-rich .v.rich .md-h4 { font-size: 12px; }
+.ce-reasoning-rich .v.rich .md-li { display: block; padding-left: .55em; }
+.ce-reasoning-rich .v.rich .md-hr { display: block; color: #5b6355; letter-spacing: 0; }
+.ce-reasoning-rich .v.rich .md-fence {
+  display: block; margin: 6px 0; padding: 7px 9px; overflow-x: auto;
+  border: 1px solid #303a2c; border-left: 2px solid var(--ide-accent);
+  background: #0a0e09; color: #d8e4c7; white-space: pre-wrap;
+  font: 11px/1.5 var(--ide-font);
+}
+.ce-reasoning-rich .v.rich code {
+  color: var(--ide-accent); background: #0a0e09; border: 1px solid #2c3528;
+  padding: 0 3px; font: 11px/1.45 var(--ide-font);
+}
+.ce-reasoning-rich .v.rich strong { color: var(--ide-ink); font-weight: 700; }

@@ -1,0 +1,832 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>CONTEXT CAPSULE — CLASP</title>
+  <style>
+    :root {
+      --ink: #090a08;
+      --paper: #f3f2e9;
+      --acid: #caff00;
+      --warn: #ff6b1a;
+      --err: #ed2d2d;
+      --muted: #8a8e80;
+      --line: #353830;
+      --panel: #12140f;
+      --mono: "Cascadia Mono", "JetBrains Mono", Consolas, monospace;
+      --display: "Arial Narrow", "Roboto Condensed", Impact, sans-serif;
+      --ease: cubic-bezier(.2,.82,.18,1);
+    }
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      height: 100%;
+      background: #0c0d0e;
+      color: var(--paper);
+      font-family: var(--mono);
+      font-size: 12px;
+      overflow: hidden;
+    }
+    #shell {
+      height: 100%;
+      display: grid;
+      grid-template-rows: auto auto auto minmax(0, 1fr) auto;
+      border: 3px solid var(--ink);
+    }
+    .hd {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 8px 10px;
+      background: var(--acid);
+      color: var(--ink);
+      border-bottom: 3px solid var(--ink);
+      -webkit-app-region: drag;
+    }
+    .hd h1 {
+      margin: 0;
+      font-family: var(--display);
+      font-size: 15px;
+      letter-spacing: 0.04em;
+      flex: 1;
+    }
+    .hd .btn, .tools .btn { -webkit-app-region: no-drag; }
+    .meter {
+      padding: 10px 12px 12px;
+      border-bottom: 2px solid var(--line);
+      background: var(--panel);
+    }
+    .meter-row {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: baseline;
+      gap: 8px 14px;
+      margin-bottom: 8px;
+      font-size: 10px;
+      letter-spacing: 0.05em;
+      text-transform: uppercase;
+      color: var(--muted);
+    }
+    .meter-row .tok {
+      color: var(--paper);
+      font-size: 13px;
+      letter-spacing: 0;
+      text-transform: none;
+    }
+    .meter-row .tok b { color: var(--acid); font-size: 15px; }
+    .meter-row .pct b { color: var(--acid); }
+    .meter-row .src { color: var(--muted); }
+    .bar {
+      height: 14px;
+      border: 2px solid var(--ink);
+      background: #090a08;
+      position: relative;
+      overflow: hidden;
+    }
+    .bar > i {
+      display: block;
+      height: 100%;
+      width: 0%;
+      background: linear-gradient(90deg, #a8cc2f, var(--acid));
+      transition: width 420ms var(--ease), background 240ms ease;
+      will-change: width;
+    }
+    .bar.hot > i { background: linear-gradient(90deg, var(--warn), var(--acid)); }
+    .bar.over > i { background: linear-gradient(90deg, var(--err), var(--warn)); }
+    .bar-marks {
+      display: flex;
+      justify-content: space-between;
+      margin-top: 4px;
+      font-size: 9px;
+      color: var(--muted);
+    }
+    .break {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 6px;
+      margin-top: 8px;
+    }
+    .break div {
+      border: 1px solid var(--line);
+      padding: 5px 7px;
+      background: #0c0d0e;
+    }
+    .break span { display: block; color: var(--muted); font-size: 9px; letter-spacing: 0.06em; }
+    .break b { color: var(--acid); font-size: 12px; }
+    .tools {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      padding: 8px 10px;
+      border-bottom: 2px solid var(--line);
+      background: #0c0d0e;
+    }
+    .btn {
+      appearance: none;
+      border: 2px solid var(--acid);
+      background: var(--paper);
+      color: var(--ink);
+      font-family: var(--mono);
+      font-size: 10px;
+      font-weight: 700;
+      letter-spacing: 0.04em;
+      padding: 6px 10px;
+      cursor: pointer;
+      box-shadow: 2px 2px 0 var(--acid);
+    }
+    .btn:active { transform: translate(2px, 2px); box-shadow: none; }
+    .btn:disabled { opacity: 0.4; cursor: not-allowed; transform: none; box-shadow: none; }
+    .btn.danger { border-color: var(--err); box-shadow: 2px 2px 0 var(--err); }
+    .btn.primary { background: var(--acid); }
+    .btn.ghost { background: transparent; color: var(--paper); }
+    .body {
+      min-height: 0;
+      display: grid;
+      grid-template-columns: 158px minmax(0, 1fr);
+      border-bottom: 2px solid var(--line);
+    }
+    .nav {
+      overflow: auto;
+      border-right: 2px solid var(--line);
+      background: var(--panel);
+      padding: 6px;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+    .nav button {
+      appearance: none;
+      text-align: left;
+      border: 1px solid var(--line);
+      background: transparent;
+      color: var(--paper);
+      font-family: var(--mono);
+      font-size: 10px;
+      padding: 7px 8px;
+      cursor: pointer;
+    }
+    .nav button.active {
+      border-color: var(--acid);
+      background: #1a1c14;
+      color: var(--acid);
+    }
+    .nav button .meta {
+      display: block;
+      color: var(--muted);
+      font-size: 9px;
+      margin-top: 2px;
+    }
+    .pane {
+      min-height: 0;
+      display: flex;
+      flex-direction: column;
+      padding: 8px 10px;
+      gap: 6px;
+      overflow: hidden;
+    }
+    .pane h2 {
+      margin: 0;
+      font-family: var(--display);
+      font-size: 13px;
+      letter-spacing: 0.04em;
+      color: var(--acid);
+    }
+    .pane .hint {
+      margin: 0;
+      color: var(--muted);
+      font-size: 10px;
+      line-height: 1.35;
+    }
+    .scroll {
+      flex: 1;
+      min-height: 0;
+      overflow: auto;
+      border: 2px solid var(--line);
+      background: #090a08;
+      padding: 10px;
+    }
+    textarea.editor {
+      flex: 1;
+      min-height: 0;
+      width: 100%;
+      margin: 0;
+      border: 2px solid var(--line);
+      background: #090a08;
+      color: var(--paper);
+      font-family: var(--mono);
+      font-size: 11px;
+      line-height: 1.45;
+      padding: 8px;
+      resize: none;
+    }
+    textarea.editor:focus { outline: 2px solid var(--acid); outline-offset: -2px; }
+    .rich {
+      font-size: 12px;
+      line-height: 1.5;
+      color: var(--paper);
+      word-break: break-word;
+    }
+    .rich h1, .rich h2, .rich h3, .rich h4 {
+      font-family: var(--display);
+      letter-spacing: 0.03em;
+      color: var(--acid);
+      margin: 0.9em 0 0.35em;
+      line-height: 1.2;
+    }
+    .rich h1 { font-size: 16px; }
+    .rich h2 { font-size: 14px; }
+    .rich h3 { font-size: 13px; }
+    .rich h4 { font-size: 12px; color: #d7e88a; }
+    .rich p { margin: 0.45em 0; }
+    .rich ul, .rich ol { margin: 0.4em 0; padding-left: 1.3em; }
+    .rich li { margin: 0.2em 0; }
+    .rich code {
+      font-family: var(--mono);
+      font-size: 11px;
+      background: #1a1c14;
+      border: 1px solid var(--line);
+      padding: 1px 4px;
+    }
+    .rich pre {
+      margin: 0.55em 0;
+      padding: 8px;
+      background: #12140f;
+      border: 1px solid var(--line);
+      overflow: auto;
+      white-space: pre-wrap;
+    }
+    .rich pre code { border: 0; background: transparent; padding: 0; }
+    .rich strong { color: #fff; }
+    .rich .hr {
+      border: 0;
+      border-top: 1px solid var(--line);
+      margin: 10px 0;
+    }
+    .card {
+      border: 1px solid var(--line);
+      background: #12140f;
+      padding: 8px 9px;
+      margin-bottom: 8px;
+    }
+    .card:last-child { margin-bottom: 0; }
+    .card .hdrow {
+      display: flex;
+      justify-content: space-between;
+      gap: 8px;
+      align-items: baseline;
+      margin-bottom: 6px;
+    }
+    .card .role {
+      color: var(--acid);
+      font-size: 10px;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+    }
+    .card .meta { color: var(--muted); font-size: 10px; }
+    .card .preview { color: #c9cbbf; font-size: 11px; line-height: 1.4; }
+    .card .body-rich { margin-top: 8px; display: none; }
+    .card.open .body-rich { display: block; }
+    .card.open .preview { display: none; }
+    .stack-row {
+      display: grid;
+      grid-template-columns: 92px minmax(0, 1fr) 58px;
+      gap: 8px;
+      align-items: center;
+      margin: 6px 0;
+      font-size: 10px;
+    }
+    .stack-row .mini {
+      height: 8px;
+      background: #090a08;
+      border: 1px solid var(--line);
+      overflow: hidden;
+    }
+    .stack-row .mini > i {
+      display: block;
+      height: 100%;
+      background: var(--acid);
+      width: 0;
+      transition: width 420ms var(--ease);
+    }
+    .pill {
+      display: inline-block;
+      border: 1px solid var(--line);
+      padding: 2px 6px;
+      margin: 0 4px 4px 0;
+      font-size: 10px;
+      color: var(--muted);
+    }
+    .pill b { color: var(--acid); }
+    .safe {
+      border: 1px solid #2a4a2a;
+      background: #101810;
+      color: #b7d7b0;
+      padding: 7px 8px;
+      font-size: 10px;
+      line-height: 1.35;
+      margin-bottom: 8px;
+    }
+    .ft {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 8px 10px;
+      background: var(--panel);
+    }
+    .ft .status {
+      flex: 1;
+      color: var(--muted);
+      font-size: 10px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .empty { color: var(--muted); font-size: 11px; padding: 8px 2px; }
+    .log-line { margin-bottom: 4px; color: var(--muted); font-size: 10px; }
+    .log-line b { color: var(--acid); }
+  </style>
+</head>
+<body>
+  <div id="shell">
+    <header class="hd">
+      <h1>CONTEXT CAPSULE</h1>
+      <button type="button" class="btn danger" id="btnClose">CLOSE</button>
+    </header>
+    <section class="meter" aria-label="Context usage">
+      <div class="meter-row">
+        <span class="tok"><b id="usageUsed">0</b> / <span id="usageWindow">0</span> tokens</span>
+        <span class="pct"><b id="usagePct">0%</b> of limit</span>
+        <span class="src" id="usageSrc">estimate</span>
+        <span id="phaseLbl">IDLE</span>
+      </div>
+      <div class="bar" id="usageBarWrap"><i id="usageBar"></i></div>
+      <div class="bar-marks"><span>0</span><span>75% compact</span><span id="markMax">limit</span></div>
+      <div class="break">
+        <div><span>SYSTEM BLOCKS</span><b id="brkSystem">0</b></div>
+        <div><span>MESSAGES</span><b id="brkMessages">0</b></div>
+        <div><span>STICKY NOTES</span><b id="brkSticky">0</b></div>
+      </div>
+    </section>
+    <div class="tools">
+      <button type="button" class="btn" id="btnRefresh">REFRESH</button>
+      <button type="button" class="btn primary" id="btnCompact" disabled>COMPACT NOW</button>
+      <button type="button" class="btn" id="btnSaveNotes" disabled>SAVE NOTES</button>
+      <button type="button" class="btn ghost" id="btnExport" hidden title="Developer: export full context JSON">EXPORT JSON</button>
+    </div>
+    <div class="body">
+      <nav class="nav" id="nav" aria-label="Context sections"></nav>
+      <section class="pane" id="pane">
+        <h2 id="paneTitle">OVERVIEW</h2>
+        <p class="hint" id="paneHint">Token map of what the model sees.</p>
+        <div class="scroll" id="scroll"></div>
+        <textarea class="editor" id="editor" hidden spellcheck="false"></textarea>
+      </section>
+    </div>
+    <footer class="ft">
+      <span class="status" id="footStatus">Loading…</span>
+    </footer>
+  </div>
+  <script>
+    (function () {
+      const $ = (id) => document.getElementById(id);
+      let snap = null;
+      let section = "overview";
+      let selectedBlock = 0;
+      let notesDirty = false;
+      let saveTimer = null;
+      let meterPct = 0;
+      let openMessages = new Set();
+
+      async function rpc(method, params) {
+        if (!window.clasp?.rpc) throw new Error("bridge unavailable — relaunch CLASP");
+        const res = await window.clasp.rpc(method, params || {});
+        if (!res || res.ok !== true) throw new Error(res?.error || method + " failed");
+        return res.result;
+      }
+
+      function setStatus(msg) { $("footStatus").textContent = msg || ""; }
+
+      function fmtTok(n) {
+        const v = Math.max(0, Math.round(Number(n) || 0));
+        return v.toLocaleString("en-US");
+      }
+
+      function escapeHtml(s) {
+        return String(s ?? "")
+          .replace(/&/g, "&amp;")
+          .replace(/</g, "&lt;")
+          .replace(/>/g, "&gt;")
+          .replace(/"/g, "&quot;");
+      }
+
+      /** Safe markdown-ish render for CLASP context blocks. */
+      function renderRich(raw) {
+        const text = String(raw ?? "");
+        if (!text.trim()) return '<p class="empty">(empty)</p>';
+        const parts = [];
+        const fence = /```([^\n`]*)\n?([\s\S]*?)```/g;
+        let last = 0;
+        let m;
+        while ((m = fence.exec(text))) {
+          if (m.index > last) parts.push({ type: "md", text: text.slice(last, m.index) });
+          parts.push({ type: "code", lang: m[1] || "", text: m[2] || "" });
+          last = m.index + m[0].length;
+        }
+        if (last < text.length) parts.push({ type: "md", text: text.slice(last) });
+
+        function mdInline(line) {
+          let s = escapeHtml(line);
+          s = s.replace(/`([^`]+)`/g, "<code>$1</code>");
+          s = s.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
+          s = s.replace(/(^|\s)\*([^*]+)\*(?=\s|$)/g, "$1<em>$2</em>");
+          return s;
+        }
+
+        function renderMd(chunk) {
+          const lines = chunk.replace(/\r\n/g, "\n").split("\n");
+          const out = [];
+          let listType = null;
+          const closeList = () => {
+            if (listType) { out.push(listType === "ol" ? "</ol>" : "</ul>"); listType = null; }
+          };
+          for (const line of lines) {
+            const h = /^(#{1,4})\s+(.*)$/.exec(line);
+            if (h) {
+              closeList();
+              const n = h[1].length;
+              out.push("<h" + n + ">" + mdInline(h[2]) + "</h" + n + ">");
+              continue;
+            }
+            if (/^---+\s*$/.test(line) || /^\*\*\*+\s*$/.test(line)) {
+              closeList();
+              out.push('<hr class="hr" />');
+              continue;
+            }
+            const ul = /^[-*]\s+(.*)$/.exec(line);
+            if (ul) {
+              if (listType !== "ul") { closeList(); out.push("<ul>"); listType = "ul"; }
+              out.push("<li>" + mdInline(ul[1]) + "</li>");
+              continue;
+            }
+            const ol = /^\d+\.\s+(.*)$/.exec(line);
+            if (ol) {
+              if (listType !== "ol") { closeList(); out.push("<ol>"); listType = "ol"; }
+              out.push("<li>" + mdInline(ol[1]) + "</li>");
+              continue;
+            }
+            if (!line.trim()) {
+              closeList();
+              continue;
+            }
+            closeList();
+            out.push("<p>" + mdInline(line) + "</p>");
+          }
+          closeList();
+          return out.join("");
+        }
+
+        return parts.map((p) => {
+          if (p.type === "code") {
+            return "<pre><code>" + escapeHtml(p.text.replace(/\n$/, "")) + "</code></pre>";
+          }
+          return renderMd(p.text);
+        }).join("");
+      }
+
+      function animateMeter(pct) {
+        const target = Math.max(0, Math.min(100, pct));
+        const bar = $("usageBar");
+        const wrap = $("usageBarWrap");
+        meterPct = target;
+        bar.style.width = target + "%";
+        wrap.classList.toggle("hot", target >= 75 && target < 95);
+        wrap.classList.toggle("over", target >= 95);
+      }
+
+      function paintMeter() {
+        const u = snap?.usage || { used: 0, window: 1, pct: 0, source: "estimate", breakdown: {} };
+        const used = Math.max(0, Math.round(u.used || 0));
+        const win = Math.max(1, Math.round(u.window || 1));
+        const pct = Math.max(0, Math.min(100, (used / win) * 100));
+        $("usageUsed").textContent = fmtTok(used);
+        $("usageWindow").textContent = fmtTok(win);
+        $("usagePct").textContent = Math.round(pct) + "%";
+        $("usageSrc").textContent = (u.source === "provider" ? "provider prompt" : "estimate") + " · live";
+        $("markMax").textContent = fmtTok(win);
+        $("phaseLbl").textContent = (snap?.phase || "idle").toUpperCase()
+          + (snap?.runId ? " · " + String(snap.runId).slice(0, 18) : "");
+        $("brkSystem").textContent = fmtTok(u.breakdown?.system || 0);
+        $("brkMessages").textContent = fmtTok(u.breakdown?.messages || 0);
+        $("brkSticky").textContent = fmtTok(u.breakdown?.stickyNotes || 0);
+        animateMeter(pct);
+        $("btnCompact").disabled = !snap?.canManualCompact;
+      }
+
+      function navBtn(label, id, meta, active) {
+        const b = document.createElement("button");
+        b.type = "button";
+        if (active) b.classList.add("active");
+        b.innerHTML = escapeHtml(label) + (meta ? '<span class="meta">' + escapeHtml(meta) + "</span>" : "");
+        b.addEventListener("click", () => {
+          if (id.startsWith("block:")) {
+            section = "blocks";
+            selectedBlock = Number(id.slice(6)) || 0;
+          } else {
+            section = id;
+          }
+          paintNav();
+          paintPane();
+        });
+        return b;
+      }
+
+      function paintNav() {
+        const nav = $("nav");
+        nav.innerHTML = "";
+        const blocks = snap?.blocks || [];
+        const used = snap?.usage?.used || 0;
+        nav.appendChild(navBtn("OVERVIEW", "overview", fmtTok(used) + " tok", section === "overview"));
+        blocks.forEach((b, i) => {
+          nav.appendChild(
+            navBtn(b.name, "block:" + i, fmtTok(b.tokens || 0) + " tok", section === "blocks" && selectedBlock === i),
+          );
+        });
+        const msgTok = (snap?.messages || []).reduce((n, m) => n + (m.tokens || 0), 0);
+        nav.appendChild(navBtn("MESSAGES", "messages", fmtTok(msgTok) + " tok", section === "messages"));
+        nav.appendChild(navBtn("DISTILLED", "distilled", (snap?.distilled?.length || 0) + " caps", section === "distilled"));
+        nav.appendChild(navBtn("MEMORY", "memory", (snap?.servedMemory?.length || 0) + " ids", section === "memory"));
+        nav.appendChild(navBtn("NOTES", "notes", notesDirty ? "unsaved ★" : "safe edit", section === "notes"));
+        nav.appendChild(navBtn("LOG", "log", (snap?.log?.length || 0) + "", section === "log"));
+      }
+
+      function paintPane() {
+        const title = $("paneTitle");
+        const hint = $("paneHint");
+        const scroll = $("scroll");
+        const editor = $("editor");
+        editor.hidden = true;
+        scroll.hidden = false;
+        scroll.innerHTML = "";
+        $("btnSaveNotes").disabled = section !== "notes" || !notesDirty;
+
+        if (section === "overview") {
+          title.textContent = "OVERVIEW";
+          hint.textContent = snap?.task
+            ? ("Task: " + snap.task)
+            : "Idle preview — next RUN compile from disk + memory + notes.";
+          const win = Math.max(1, snap?.usage?.window || 1);
+          const blocks = snap?.blocks || [];
+          let html = '<div class="safe">Safe to edit: <b>NOTES</b> only (sticky). Blocks / messages are live readouts — changing them here would not rewrite the model mid-flight without a controlled path.</div>';
+          html += '<div class="pill">phase <b>' + escapeHtml(snap?.phase || "idle") + "</b></div>";
+          html += '<div class="pill">source <b>' + escapeHtml(snap?.usage?.source || "estimate") + "</b></div>";
+          html += '<div class="pill">compact <b>' + (snap?.canManualCompact ? "ready" : "n/a") + "</b></div>";
+          if (snap?.proposalId) html += '<div class="pill">proposal <b>' + escapeHtml(snap.proposalId) + "</b></div>";
+          html += "<h4 style=\"color:var(--acid);margin:12px 0 4px;font-family:var(--display)\">TOKEN STACK</h4>";
+          const rows = blocks.map((b) => ({ name: b.name, tokens: b.tokens || 0 }));
+          if ((snap?.messages || []).length) {
+            rows.push({
+              name: "messages",
+              tokens: (snap.messages || []).reduce((n, m) => n + (m.tokens || 0), 0),
+            });
+          }
+          for (const r of rows) {
+            const pct = Math.min(100, (r.tokens / win) * 100);
+            html += '<div class="stack-row"><span>' + escapeHtml(r.name) + '</span><div class="mini"><i style="width:' + pct + '%"></i></div><span>' + fmtTok(r.tokens) + "</span></div>";
+          }
+          if (!rows.length) html += '<p class="empty">No blocks yet — open after a project is loaded.</p>';
+          scroll.innerHTML = html;
+          return;
+        }
+
+        if (section === "blocks") {
+          const b = (snap?.blocks || [])[selectedBlock];
+          title.textContent = (b?.name || "BLOCK").toUpperCase();
+          hint.textContent = fmtTok(b?.tokens || 0) + " tokens · read-only compiled system block";
+          scroll.innerHTML = '<div class="rich">' + renderRich(b?.text || "") + "</div>";
+          return;
+        }
+
+        if (section === "messages") {
+          title.textContent = "MESSAGES";
+          hint.textContent = "Click a turn to expand rich text. Live during RUN; retained after.";
+          const rows = snap?.messages || [];
+          if (!rows.length) {
+            scroll.innerHTML = '<p class="empty">No turns yet — start a RUN to watch context grow.</p>';
+            return;
+          }
+          const frag = document.createDocumentFragment();
+          rows.forEach((m, i) => {
+            const card = document.createElement("div");
+            card.className = "card" + (openMessages.has(i) ? " open" : "");
+            card.innerHTML =
+              '<div class="hdrow"><span class="role">#' + (i + 1) + " · " + escapeHtml(m.role) + '</span>' +
+              '<span class="meta">' + fmtTok(m.tokens || 0) + " tok · " + fmtTok(m.chars || 0) + " chars" +
+              (m.truncated ? " · truncated" : "") + "</span></div>" +
+              '<div class="preview">' + escapeHtml(m.preview || "") + "</div>" +
+              '<div class="body-rich rich">' + renderRich(m.text || m.preview || "") + "</div>";
+            card.addEventListener("click", () => {
+              if (openMessages.has(i)) openMessages.delete(i);
+              else openMessages.add(i);
+              paintPane();
+            });
+            frag.appendChild(card);
+          });
+          scroll.appendChild(frag);
+          return;
+        }
+
+        if (section === "distilled") {
+          title.textContent = "DISTILLED";
+          hint.textContent = "Ephemeral compaction capsules. Approve pending proposals in MEMORY — not auto-applied.";
+          const caps = snap?.distilled || [];
+          if (!caps.length) {
+            scroll.innerHTML = '<p class="empty">None yet — auto at ~75% window, or COMPACT NOW.</p>';
+            return;
+          }
+          scroll.innerHTML = caps.map((c, i) => {
+            const body = [
+              c.cue ? ("### Cue\n" + c.cue) : "",
+              c.grasp ? ("### Grasp\n" + c.grasp) : "",
+              c.enact ? ("### Enact\n" + c.enact) : "",
+              c.scar ? ("### Scar\n" + c.scar) : "",
+              (c.exact || []).length
+                ? ("### Exact\n" + (c.exact || []).map((e) => `- **${e.label || e.kind || "pin"}:** \`${e.value || ""}\``).join("\n"))
+                : "",
+            ].filter(Boolean).join("\n\n");
+            return '<div class="card"><div class="hdrow"><span class="role">' +
+              escapeHtml((c.title || "untitled") + " · " + (c.kind || "memory")) +
+              '</span><span class="meta">' + fmtTok(c.tokens || 0) + " tok</span></div>" +
+              '<div class="rich">' + renderRich(body) + "</div></div>";
+          }).join("");
+          return;
+        }
+
+        if (section === "memory") {
+          title.textContent = "MEMORY SERVED";
+          hint.textContent = "Approved capsules peeled into this compile.";
+          const mem = snap?.servedMemory || [];
+          if (!mem.length) {
+            scroll.innerHTML = '<p class="empty">(none served)</p>';
+            return;
+          }
+          scroll.innerHTML = mem.map((m) =>
+            '<div class="card"><div class="hdrow"><span class="role">' + escapeHtml(m.id) +
+            '</span><span class="meta">depth ' + m.depth + " · sal " + m.salience +
+            (m.serveIntent ? " · " + escapeHtml(m.serveIntent) : "") +
+            "</span></div></div>",
+          ).join("");
+          return;
+        }
+
+        if (section === "notes") {
+          title.textContent = "STICKY NOTES";
+          hint.textContent = "Only safe write path. Autosaves to .clasp/context-notes.md → ## CONTEXT NOTES on next compile.";
+          scroll.hidden = true;
+          editor.hidden = false;
+          if (!notesDirty) editor.value = snap?.stickyNotes || "";
+          $("btnSaveNotes").disabled = !notesDirty;
+          return;
+        }
+
+        if (section === "log") {
+          title.textContent = "LOG";
+          hint.textContent = "Compile / compact events.";
+          const entries = (snap?.log || []).slice().reverse();
+          scroll.innerHTML = entries.length
+            ? entries.map((e) => {
+                const t = new Date(e.t || Date.now()).toLocaleTimeString();
+                return '<div class="log-line"><b>' + escapeHtml(t) + "</b> " + escapeHtml(e.message || "") + "</div>";
+              }).join("")
+            : '<p class="empty">(quiet)</p>';
+        }
+      }
+
+      /**
+       * A push whose payload a reader cannot see any difference in must not rebuild the pane.
+       *
+       * MEASURED (2026-09-28): the MESSAGES pane builds one card per message through
+       * `renderRich()` on every snapshot, and each card carries up to 14000 chars of body. Rebuilding
+       * that for an unchanged snapshot is pure waste, so the signature below (run, counts, used
+       * tokens, blocks) short-circuits it. An explicit REFRESH always repaints.
+       */
+      let paintedSignature = "";
+      function snapshotSignature(s) {
+        return [
+          s?.runId || "",
+          s?.messages?.length || 0,
+          s?.blocks?.length || 0,
+          s?.distilled?.length || 0,
+          s?.log?.length || 0,
+          Math.round(s?.usage?.used || 0),
+          s?.servedMemory?.length || 0,
+          s?.stickyNotes?.length || 0,
+        ].join("|");
+      }
+
+      function applySnap(next, opts) {
+        const keepNotes = opts?.keepNotes || notesDirty;
+        const prevNotes = keepNotes ? ($("editor").value || snap?.stickyNotes || "") : null;
+        const signature = snapshotSignature(next);
+        const unchanged = signature === paintedSignature && !opts?.force;
+        snap = next;
+        if (keepNotes && prevNotes != null) {
+          snap = { ...snap, stickyNotes: prevNotes };
+        }
+        if (unchanged) return;
+        paintedSignature = signature;
+        paintMeter();
+        paintNav();
+        paintPane();
+        setStatus(
+          fmtTok(snap?.usage?.used || 0) + " / " + fmtTok(snap?.usage?.window || 0) + " tok · " +
+          (snap?.phase || "idle") + " · " + (snap?.messages?.length || 0) + " msgs",
+        );
+      }
+
+      async function refresh() {
+        try {
+          const res = await rpc("getContextCapsule");
+          applySnap(res, { keepNotes: notesDirty, force: true });
+          if (!notesDirty) notesDirty = false;
+        } catch (err) {
+          setStatus(err.message || String(err));
+        }
+      }
+
+      async function saveNotes(manual) {
+        try {
+          const text = $("editor").value;
+          const res = await rpc("saveContextNotes", { text });
+          notesDirty = false;
+          applySnap(res.snapshot || { ...snap, stickyNotes: text });
+          setStatus(manual ? "Notes saved" : "Notes autosaved");
+        } catch (err) {
+          setStatus(err.message || String(err));
+        }
+      }
+
+      $("editor").addEventListener("input", () => {
+        notesDirty = true;
+        $("btnSaveNotes").disabled = false;
+        paintNav();
+        if (saveTimer) clearTimeout(saveTimer);
+        saveTimer = setTimeout(() => void saveNotes(false), 700);
+      });
+
+      $("btnRefresh").addEventListener("click", () => void refresh());
+      $("btnClose").addEventListener("click", () => {
+        void rpc("contextCapsuleClose").catch(() => window.close());
+      });
+      $("btnSaveNotes").addEventListener("click", () => void saveNotes(true));
+      $("btnCompact").addEventListener("click", async () => {
+        try {
+          setStatus("Compacting…");
+          const res = await rpc("contextCapsuleCompact");
+          if (res?.snapshot) applySnap(res.snapshot, { keepNotes: notesDirty });
+          else await refresh();
+          setStatus(res?.message || (res?.compacted ? "Compacted" : "Nothing to compact"));
+        } catch (err) {
+          setStatus(err.message || String(err));
+        }
+      });
+
+      $("btnExport").addEventListener("click", async () => {
+        try {
+          setStatus("Exporting…");
+          const res = await rpc("exportContextJson");
+          if (res?.cancelled) {
+            setStatus("Export cancelled");
+            return;
+          }
+          if (!res?.ok) throw new Error(res?.error || "export failed");
+          setStatus("Exported " + fmtTok(res.tokens || 0) + " tok → " + (res.path || ""));
+        } catch (err) {
+          setStatus(err.message || String(err));
+        }
+      });
+
+      async function syncDevExport() {
+        try {
+          const st = await rpc("getDeveloperMode");
+          $("btnExport").hidden = !st?.enabled;
+        } catch {
+          $("btnExport").hidden = true;
+        }
+      }
+
+      if (window.clasp?.onEvent) {
+        window.clasp.onEvent((ev) => {
+          if (ev?.type === "context_capsule" && ev.data) {
+            applySnap(ev.data, { keepNotes: notesDirty });
+          }
+        });
+      }
+
+      void refresh();
+      void syncDevExport();
+    })();
+  </script>
+</body>
+</html>

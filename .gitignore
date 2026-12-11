@@ -1,0 +1,19 @@
+﻿node_modules/
+dist/
+dist-lead/
+release/
+test-artifacts/
+benchmark-runs/
+build/
+build-lane/
+.clasp/
+.tmp_pdf_extract/
+tmp/
+*.log
+*.partial
+*.map
+NUL
+probe-*.log
+# The compiled installer exceeds GitHub per-file limit; attach it to the release.
+installer/*.exe
+installer/*.exe.blockmap

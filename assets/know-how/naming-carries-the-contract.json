@@ -1,0 +1,57 @@
+{
+  "schemaVersion": 1,
+  "pack": "know-how",
+  "version": "1.0.0",
+  "entries": [
+    {
+      "id": "knowhow.coding-craft.naming-carries-the-contract",
+      "domain": "coding-craft",
+      "capsuleHint": "knowhow.coding-craft",
+      "title": "A name states the contract, or the body still has to be read",
+      "tier": ["notch", "grasp"],
+      "receivers": [
+        { "band": "B0", "tier": "strong", "note": "the nudge alone is the whole serve for a strong receiver" },
+        { "band": "B1", "tier": "strong", "note": "the falsifiability argument is the orientation" },
+        { "band": "E", "tier": "weak", "note": "the word lists are the only part a weak receiver needs verbatim" }
+      ],
+      "cue": {
+        "triggers": [
+          "\"naming\"",
+          "\"name this\"",
+          "\"rename\"",
+          "\"what to call\"",
+          "\"variable name\"",
+          "\"function name\"",
+          "\"good name\"",
+          "\"descriptive\""
+        ],
+        "vetoes": [
+          "\"file name\"",
+          "\"domain name\"",
+          "\"brand name\"",
+          "\"database column\""
+        ],
+        "when": "an identifier in code is being chosen or changed. Not when the ask is about a file name, a domain name, a brand name, or a schema column."
+      },
+      "grasp": "A name is either the return value's unit and kind, or the effect the call causes. Every other word is one the next reader has to replace by reading the body — and `data`, `result`, `handle`, `process` cannot be falsified, so nobody can tell when they are wrong.",
+      "enact": [
+        "Say what the value IS (unit and kind) or what the call DOES (effect), then write that.",
+        "Put the unit in the identifier when two units are in scope: `timeoutSeconds` beside `timeoutMillis` is a bug prevented; `timeout` beside `timeoutMs` is a bug waiting.",
+        "For a boolean, write the predicate so both branches read true — `isEmpty`, `hasAccess`, `canRetry` — never `flag`, `status`, `check`.",
+        "For a function, name the effect rather than the mechanism: `saveDraft` beats `handleSave`; if two names are equally true, keep the shorter one.",
+        "Read the call site as a sentence with its arguments; if that sentence is wrong, the name is wrong even when the body is right."
+      ],
+      "exact": [
+        { "kind": "constant", "value": "Words that carry no contract: data, info, item, thing, obj, result, tmp, temp, val, ret, handle, process, manage, do, util, helper, misc, stuff — 17 of them, and a name built from 2 of these has no contract at all." },
+        { "kind": "constant", "value": "A pair where only one name carries the unit: `timeout` vs `timeoutMs`, `size` vs `sizeBytes`, `rate` vs `ratePerSecond`." },
+        { "kind": "constant", "value": "A boolean named for a noun rather than a predicate — `status`, `flag`, `check`, `valid` — leaves the reader unable to tell which branch is true." },
+        { "kind": "constant", "value": "A name that repeats its own scope: `userObj.getUserData()` reads `user.getData()`; `class UserManager` holding only `findUser` belongs on the `User` type." }
+      ],
+      "links": [
+        { "id": "knowhow.coding-craft.refactor-long-function", "relation": "executes", "statement": "the seam name IS the extracted function's interface, so naming decides whether the extraction reads as one" },
+        { "id": "knowhow.output-quality.readable-output-defaults", "relation": "explains", "statement": "the same hierarchy rule, applied to a page instead of an identifier" }
+      ],
+      "notch": "Name the unit or the effect, not the mechanism — drop data/result/handle/process."
+    }
+  ]
+}

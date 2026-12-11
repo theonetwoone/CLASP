@@ -1,0 +1,29 @@
+{
+  "generatedFor": "design look & feel research — 23 curated awwwards-featured sites",
+  "viewport": { "width": 1600, "height": 950 },
+  "sites": [
+    { "slug": "edolus", "url": "https://edolus.com/", "awwwards": "https://www.awwwards.com/sites/edolus" },
+    { "slug": "lisa-locomotive", "url": "https://lisa.locomotive.ca/en", "awwwards": "https://www.awwwards.com/sites/l-i-s-a" },
+    { "slug": "milledollars", "url": "https://milledollars.fr/", "awwwards": "https://www.awwwards.com/sites/milledollars" },
+    { "slug": "cominvi", "url": "https://www.cominvi.com.mx/", "awwwards": "https://www.awwwards.com/sites/cominvi" },
+    { "slug": "lacoste-polo-factory", "url": "https://members-play.lacoste.com/polo-factory-experience", "awwwards": "https://www.awwwards.com/sites/lacoste-polo-factory" },
+    { "slug": "hiroto-sato", "url": "https://www.hirotos.com/", "awwwards": "https://www.awwwards.com/sites/hiroto-sato" },
+    { "slug": "rpa-comunicacion", "url": "https://rpacomunicacion.com/", "awwwards": "https://www.awwwards.com/sites/rpa-comunicacion" },
+    { "slug": "nine-to-five", "url": "https://www.9to5studio.it/", "awwwards": "https://www.awwwards.com/sites/nine-to-five" },
+    { "slug": "studio-lumio", "url": "https://studiolumio.com/about", "awwwards": "https://www.awwwards.com/sites/studio-lumio" },
+    { "slug": "void-messenger", "url": "https://void.sbs/", "awwwards": "https://www.awwwards.com/sites/void-messenger" },
+    { "slug": "bleibtgleich", "url": "https://bleibtgleich.dev/", "awwwards": "https://www.awwwards.com/sites/bleibtgleich26" },
+    { "slug": "pensatori-irrazionali", "url": "https://pensatori-irrazionali.com/", "awwwards": "https://www.awwwards.com/sites/pensatori-irrazionali" },
+    { "slug": "px-push", "url": "https://pxpush.com/", "awwwards": "https://www.awwwards.com/sites/px-push" },
+    { "slug": "nothin", "url": "https://www.noth.in/", "awwwards": "https://www.awwwards.com/sites/nothin" },
+    { "slug": "love-and-money", "url": "https://loveandmoney.com/", "awwwards": "https://www.awwwards.com/sites/love-and-money" },
+    { "slug": "personaal-studio", "url": "https://personaal.studio/", "awwwards": "https://www.awwwards.com/sites/personaal-studio" },
+    { "slug": "brikken", "url": "https://www.brikken.co/", "awwwards": "https://www.awwwards.com/sites/brikken-co" },
+    { "slug": "ree-b", "url": "https://areebali.com/", "awwwards": "https://www.awwwards.com/sites/ree-b-handheld-portfolio" },
+    { "slug": "tresmares-capital", "url": "https://www.tresmarescapital.com/en/financial-solutions/private-equity/", "awwwards": "https://www.awwwards.com/sites/tresmares-capital" },
+    { "slug": "klmnko", "url": "https://klmnko.de/", "awwwards": "https://www.awwwards.com/sites/klmnko" },
+    { "slug": "egn-university", "url": "https://www.egn.university/", "awwwards": "https://www.awwwards.com/sites/evergreen-nexus-university" },
+    { "slug": "giopato-coombes", "url": "https://www.giopatocoombes.com/", "awwwards": "https://www.awwwards.com/sites/giopato-coombes" },
+    { "slug": "martian-mono", "url": "https://martians-font.webflow.io/", "awwwards": "https://www.awwwards.com/sites/martian-mono" }
+  ]
+}

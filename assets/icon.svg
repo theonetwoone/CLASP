@@ -1,0 +1,121 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024" role="img" aria-labelledby="title">
+  <title id="title">CLASP</title>
+  <rect width="1024" height="1024" fill="#CAFF00"/>
+  <g transform="translate(48.00 52.31) scale(1.333448)">
+<defs>
+    <style>
+      .cls-1 {
+        stroke-width: 12.8px;
+      }
+
+      .cls-1, .cls-2, .cls-3, .cls-4, .cls-5, .cls-6, .cls-7, .cls-8 {
+        stroke: #090a08;
+      }
+
+      .cls-1, .cls-3, .cls-9, .cls-6, .cls-8 {
+        stroke-miterlimit: 7.87;
+      }
+
+      .cls-1, .cls-4, .cls-5, .cls-10, .cls-11 {
+        fill: #f3f2e9;
+      }
+
+      .cls-2, .cls-3, .cls-9, .cls-6, .cls-8 {
+        fill: none;
+        stroke-linecap: round;
+      }
+
+      .cls-2, .cls-4, .cls-5, .cls-7 {
+        stroke-linejoin: round;
+      }
+
+      .cls-2, .cls-7 {
+        stroke-width: 13.78px;
+      }
+
+      .cls-3 {
+        stroke-width: 110.24px;
+      }
+
+      .cls-9 {
+        stroke: #122bff;
+        stroke-width: 78.74px;
+      }
+
+      .cls-4, .cls-6 {
+        stroke-width: 9.84px;
+      }
+
+      .cls-5 {
+        stroke-width: 9.84px;
+      }
+
+      .cls-7, .cls-12 {
+        fill: #ff5a00;
+      }
+
+      .cls-8 {
+        stroke-width: 8.86px;
+      }
+
+      .cls-10 {
+        font-family: Arial-Black, Arial;
+        font-size: 39.37px;
+        font-weight: 800;
+        letter-spacing: .25em;
+      }
+
+      .cls-10, .cls-13 {
+        isolation: isolate;
+      }
+
+      .cls-14, .cls-13 {
+        fill: #090a08;
+      }
+
+      .cls-14, .cls-11, .cls-12 {
+        stroke-width: 0px;
+      }
+
+      .cls-13 {
+        font-family: Arial-BoldItalicMT, Arial;
+        font-size: 33.46px;
+        font-style: italic;
+        font-weight: 700;
+        letter-spacing: .06em;
+      }
+    </style>
+  </defs>
+  <g>
+    <path class="cls-3" d="m561.03,280.02H236.22c-98.43,0-147.64,49.21-147.64,147.64v59.06c0,98.43,49.21,147.64,147.64,147.64h324.81"/>
+    <path class="cls-14" d="m513.78,331.2c0-26.09,21.15-47.24,47.24-47.24s47.24,21.15,47.24,47.24v251.97c0,26.09-21.15,47.24-47.24,47.24s-47.24-21.15-47.24-47.24v-251.97Z"/>
+    <path class="cls-14" d="m521.66,634.36v-62.99h27.56v-23.62h43.31v23.62h15.75v62.99h-86.61Z"/>
+    <rect class="cls-14" x="202.76" y="39.86" width="122.05" height="122.05" rx="31.5" ry="31.5"/>
+    <rect class="cls-14" x="399.61" y="39.86" width="122.05" height="122.05" rx="31.5" ry="31.5"/>
+  </g>
+  <path class="cls-3" d="m527.56,246.56H202.76c-98.43,0-147.64,49.21-147.64,147.64v59.06c0,98.43,49.21,147.64,147.64,147.64h324.81"/>
+  <path class="cls-9" d="m527.56,246.56H202.76c-98.43,0-147.64,49.21-147.64,147.64v59.06c0,98.43,49.21,147.64,147.64,147.64h324.81"/>
+  <polygon class="cls-12" points="295.28 224.9 322.84 246.56 295.28 268.21 295.28 224.9"/>
+  <polygon class="cls-12" points="342.52 224.9 370.08 246.56 342.52 268.21 342.52 224.9"/>
+  <polygon class="cls-12" points="389.77 224.9 417.33 246.56 389.77 268.21 389.77 224.9"/>
+  <circle class="cls-14" cx="55.12" cy="404.04" r="8.86"/>
+  <circle class="cls-14" cx="55.12" cy="443.41" r="8.86"/>
+  <text class="cls-10" transform="translate(245.73 616.64)"><tspan x="0" y="0">CLASP</tspan></text>
+  <rect class="cls-14" x="519.69" y="520.18" width="35.43" height="23.62" rx="5.91" ry="5.91"/>
+  <path class="cls-7" d="m480.32,297.74c0-26.09,21.15-47.24,47.24-47.24s47.24,21.15,47.24,47.24v251.97c0,26.09-21.15,47.24-47.24,47.24s-47.24-21.15-47.24-47.24v-251.97Z"/>
+  <path class="cls-8" d="m500,337.11c0-6.52,5.29-11.81,11.81-11.81s11.81,5.29,11.81,11.81c0-6.52,5.29-11.81,11.81-11.81s11.81,5.29,11.81,11.81c0-6.52,5.29-11.81,11.81-11.81s11.81,5.29,11.81,11.81"/>
+  <path class="cls-6" d="m498.04,486.72h59.06"/>
+  <path class="cls-6" d="m498.04,518.21h59.06"/>
+  <path class="cls-7" d="m488.19,600.89v-62.99h27.56v-23.62h43.31v23.62h15.75v62.99h-86.61Z"/>
+  <circle class="cls-14" cx="527.56" cy="297.74" r="29.53"/>
+  <circle class="cls-11" cx="527.56" cy="297.74" r="11.81"/>
+  <rect class="cls-1" x="169.29" y="6.4" width="122.05" height="122.05" rx="31.5" ry="31.5"/>
+  <polyline class="cls-2" points="194.88 85.14 230.32 45.77 265.75 85.14"/>
+  <rect class="cls-1" x="366.14" y="6.4" width="122.05" height="122.05" rx="31.5" ry="31.5"/>
+  <polyline class="cls-2" points="391.74 85.14 427.17 45.77 462.6 85.14"/>
+  <polygon class="cls-4" points="582.68 549.71 551.19 557.58 566.93 585.14 539.37 569.39 531.5 600.89 523.63 569.39 496.07 585.14 511.81 557.58 480.32 549.71 511.81 541.83 496.07 514.28 523.63 530.02 531.5 498.53 539.37 530.02 566.93 514.28 551.19 541.83 582.68 549.71"/>
+  <polygon class="cls-5" points="691.02 539.75 661.14 556.74 674.94 575.08 636.2 583.12 630.43 603.52 590.65 601.76 564.89 620.3 535.84 607.52 497.3 617.51 487.41 598.75 447.85 598.95 457.53 578.14 424.77 567.73 454.65 550.73 440.85 532.39 479.59 524.36 485.37 503.96 525.14 505.72 550.9 487.17 579.95 499.96 618.49 489.97 628.38 508.72 667.95 508.52 658.26 529.33 691.02 539.75"/>
+  <text class="cls-13" transform="translate(472.04 576.62) rotate(-6)"><tspan x="0" y="0">SUCCESS</tspan></text>
+  </g>
+</svg>

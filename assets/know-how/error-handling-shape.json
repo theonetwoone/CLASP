@@ -1,0 +1,62 @@
+{
+  "schemaVersion": 1,
+  "pack": "know-how",
+  "version": "1.0.0",
+  "entries": [
+    {
+      "id": "knowhow.coding-craft.error-handling-shape",
+      "domain": "coding-craft",
+      "capsuleHint": "knowhow.coding-craft",
+      "title": "Error handling that survives empty, zero and false",
+      "tier": ["notch", "grasp", "enact"],
+      "receivers": [
+        { "band": "B0", "tier": "strong", "note": "the nudge names the one defect that actually breaks code" },
+        { "band": "B1", "tier": "strong", "note": "presence vs truthiness is the orientation" },
+        { "band": "B2", "tier": "weak", "note": "ordered steps for a receiver that would otherwise write a swallow" },
+        { "band": "E", "tier": "weak", "note": "the falsy value list and the error-chaining forms" }
+      ],
+      "cue": {
+        "triggers": [
+          "\"error handling\"",
+          "\"handle errors\"",
+          "\"try/catch\"",
+          "\"catch block\"",
+          "\"throwing\"",
+          "\"exception\"",
+          "\"silent failure\"",
+          "\"swallow\"",
+          "\"fallback\"",
+          "\"error message\""
+        ],
+        "vetoes": [
+          "\"translate the error\"",
+          "\"log format\"",
+          "\"error taxonomy\""
+        ],
+        "when": "control flow for a failure path is written or repaired. Not when only an error message's wording, a log format, or a taxonomy is at stake."
+      },
+      "grasp": "The failure path and the empty path are two different cases, and a truthiness test collapses them: 0, \"\", false and [] are valid results. Let the error be raised where the detail is still in scope, and handle it where a decision can be made — a catch that cannot decide anything is a hidden failure.",
+      "enact": [
+        "Decide which this is: a failure, or a valid empty result? They get different code.",
+        "Test presence before truthiness: `\"error\" in reply` or `reply.error !== undefined`, never `if (reply.error)`.",
+        "Keep the original error — `throw new Error(msg, { cause: err })`, Python `raise X from err`, Go `fmt.Errorf(\"...: %w\", err)` — never a bare re-throw that loses the cause.",
+        "Give one error one handling site and make it decide: retry with a bound, substitute a documented default, or fail loudly to the caller. A catch that only logs and continues IS the silent failure.",
+        "Log one line carrying what/where/progress: operation, item identity, position, error. Not \"something went wrong\".",
+        "Never catch and continue past a write you cannot confirm — the run then reports success while the artifact is stale."
+      ],
+      "exact": [
+        { "kind": "constant", "value": "Falsy-but-valid results a truthiness check turns into failures: 0, \"\", false, [], {}. NaN is the one falsy value that is usually a real bug." },
+        { "kind": "snippet", "value": "Bare `catch {}` with no rethrow, return, or match is a silent failure; the empty catch is the shape to grep for in review." },
+        { "kind": "constant", "value": "Changing a function's error contract (throw → null, or null → throw) changes every caller: count them before the edit and name them in the report." },
+        { "kind": "snippet", "value": "An error text that names no field and no value (\"invalid input\") is not actionable; one that names both (\"port must be 1-65535, got 70000\") is." },
+        { "kind": "constant", "value": "A retry without a bound and without a stop condition is an infinite loop with extra steps; state the bound as 2 numbers — attempts (3) and delay (250ms)." }
+      ],
+      "links": [
+        { "id": "knowhow.coding-craft.test-that-catches-the-bug", "relation": "grounds", "statement": "the failure branch is only covered if the test can reach it and go red" },
+        { "id": "knowhow.debugging-discipline.reproduce-then-isolate", "relation": "explains", "statement": "a hidden failure is exactly what makes a bug unreproducible" },
+        { "id": "knowhow.honest-verification.green-test-boundary", "relation": "constrains", "statement": "a green happy-path suite says nothing about the failure path" }
+      ],
+      "notch": "Presence-test, not truthiness (0/\"\"/false are valid) — one site that decides, chain the cause."
+    }
+  ]
+}

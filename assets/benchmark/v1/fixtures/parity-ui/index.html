@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Harbour Ledger</title>
+  <style>
+    :root { color-scheme: light; --ink: #14242b; --paper: #f4f0e7; --accent: #b64b2a; }
+    * { box-sizing: border-box; }
+    body { margin: 0; font: 16px/1.5 system-ui, sans-serif; color: var(--ink); background: var(--paper); }
+    header, main, footer { width: min(70rem, 92vw); margin-inline: auto; }
+    header { display: flex; justify-content: space-between; align-items: center; padding: 1.2rem 0; }
+    nav a { color: inherit; margin-left: 1rem; }
+    .hero { display: grid; grid-template-columns: 1.3fr .7fr; gap: 2rem; padding: 5rem 0; }
+    .proof { border-top: 1px solid currentColor; padding: 2rem 0; }
+    .dense .proof { padding-block: .75rem; }
+    @media (max-width: 640px) { .hero { grid-template-columns: 1fr; padding: 2.5rem 0; } header { align-items: flex-start; } }
+  </style>
+</head>
+<body>
+  <header>
+    <strong>Harbour Ledger</strong>
+    <nav aria-label="Primary"><a href="#method">Method</a><a href="#proof">Proof</a><a href="#contact">Contact</a></nav>
+  </header>
+  <main>
+    <section class="hero" id="method">
+      <div><p>Independent harbour accounting</p><h1>Every crossing leaves a legible trace.</h1><p>We reconcile manifests, tides, and custody changes without hiding uncertainty.</p></div>
+      <form id="density-form"><label><input name="dense" type="checkbox"> Compact evidence rows</label></form>
+    </section>
+    <section class="proof" id="proof"><h2>Proof before polish</h2><p>Each conclusion carries its source, boundary, and unresolved remainder.</p><a href="ledger-sample.pdf">Read the sample ledger</a></section>
+    <section class="proof" id="contact"><h2>Bring the difficult crossing.</h2><p>Email <a href="mailto:watch@harbour-ledger.test">watch@harbour-ledger.test</a></p></section>
+  </main>
+  <footer><p>Press D to toggle compact evidence rows.</p></footer>
+  <script>
+    const key = "clasp-benchmark-density";
+    const toggle = document.querySelector('[name="dense"]');
+    const apply = () => document.body.classList.toggle("dense", toggle.checked);
+    toggle.checked = localStorage.getItem(key) === "1";
+    apply();
+    toggle.addEventListener("change", () => { localStorage.setItem(key, toggle.checked ? "1" : "0"); apply(); });
+    addEventListener("keydown", (event) => { if (event.key.toLowerCase() === "d" && !event.target.matches("input, textarea")) { toggle.checked = !toggle.checked; toggle.dispatchEvent(new Event("change")); } });
+  </script>
+</body>
+</html>
+

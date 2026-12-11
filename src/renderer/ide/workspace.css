@@ -1,0 +1,1488 @@
+/* ==========================================================================
+   CLASP IDE mode — workspace sidebar views (explorer / search / source control)
+   --------------------------------------------------------------------------
+   Loaded by src/renderer/index.html after ide/ide.css. Styles ONLY the panes
+   owned by ide/explorer.js, ide/search.js and ide/git.js.
+   Rules:
+     - exclusively --ide-* theme variables for colour (contract §6). No
+       hexadecimal values and no functional colour notation; hard 1-2px
+       borders, square corners.
+     - every class prefixed ex- / sr- / gt-. Shell/classes prefixed ide- are
+       owned by the Lead and never restyled here.
+     - dense brutalist rows, uppercase 10-11px micro labels with tracking.
+   ========================================================================== */
+
+/* Host panes are toggled with the hidden attribute by ide/main.js. Author
+   display rules below would otherwise override the UA [hidden] rule. */
+#ideExplorerPane[hidden],
+#ideSearchPane[hidden],
+#ideGitPane[hidden] {
+  display: none !important;
+}
+
+/* --------------------------------------------------------------------------
+   Shared frame: each view is a non-scrolling shell with one scroll region.
+   -------------------------------------------------------------------------- */
+.ex-shell,
+.sr-shell,
+.gt-shell {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
+  font-family: var(--ide-ui);
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--ide-ink);
+  background: var(--ide-panel);
+}
+
+/* Lead's ide.css defaults the first pane child to flex: 0 0 auto; the view
+   shell must instead own the remaining sidebar height. */
+.ide-pane > .ex-shell,
+.ide-pane > .sr-shell,
+.ide-pane > .gt-shell {
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+/* Uppercase micro labels ------------------------------------------------ */
+.ex-title-lbl,
+.sr-title-lbl,
+.gt-title-lbl,
+.sr-lbl,
+.ex-empty-k,
+.sr-note-k,
+.gt-empty-k {
+  display: block;
+  font-family: var(--ide-ui);
+  font-size: 10px;
+  line-height: 14px;
+  font-weight: 700;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  color: var(--ide-muted);
+}
+
+/* Buttons --------------------------------------------------------------- */
+.ex-btn,
+.sr-btn,
+.gt-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 20px;
+  min-width: 20px;
+  padding: 0 5px;
+  border: 1px solid var(--ide-line);
+  border-radius: var(--ide-radius);
+  background: var(--ide-panel);
+  color: var(--ide-muted);
+  font-family: var(--ide-ui);
+  font-size: 10px;
+  line-height: 1;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  cursor: pointer;
+  user-select: none;
+}
+.ex-btn:hover:not([disabled]),
+.sr-btn:hover:not([disabled]),
+.gt-btn:hover:not([disabled]) {
+  border-color: var(--ide-accent);
+  background: var(--ide-panel-2);
+  color: var(--ide-ink);
+}
+.ex-btn:active:not([disabled]),
+.sr-btn:active:not([disabled]),
+.gt-btn:active:not([disabled]) {
+  background: var(--ide-accent);
+  border-color: var(--ide-accent);
+  color: var(--ide-accent-ink);
+}
+.ex-btn:focus-visible,
+.sr-btn:focus-visible,
+.gt-btn:focus-visible {
+  outline: 1px solid var(--ide-accent);
+  outline-offset: 1px;
+}
+.ex-btn[disabled],
+.sr-btn[disabled],
+.gt-btn[disabled] {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.ex-retry,
+.sr-retry {
+  height: 18px;
+  margin-top: 6px;
+}
+.ex-empty-btn,
+.gt-empty-btn {
+  height: 22px;
+  margin-top: 4px;
+  padding: 0 10px;
+}
+
+/* Inputs ---------------------------------------------------------------- */
+.ex-filter,
+.sr-input,
+.gt-msg,
+.gt-branch-select {
+  width: 100%;
+  min-width: 0;
+  border: 1px solid var(--ide-line);
+  border-radius: var(--ide-radius);
+  background: var(--ide-bg-2);
+  color: var(--ide-ink);
+  font-family: var(--ide-ui);
+  font-size: 11px;
+  line-height: 16px;
+  padding: 3px 6px;
+}
+.ex-filter::placeholder,
+.sr-input::placeholder,
+.gt-msg::placeholder {
+  color: var(--ide-muted);
+  text-transform: uppercase;
+  font-size: 10px;
+  letter-spacing: 0.08em;
+}
+.ex-filter:focus,
+.sr-input:focus,
+.gt-msg:focus,
+.gt-branch-select:focus {
+  outline: none;
+  border-color: var(--ide-accent);
+}
+
+/* Hidden utility for elements this module toggles with the hidden attribute. */
+.ex-tree[hidden],
+.ex-empty[hidden],
+.sr-globs[hidden],
+.sr-file-body[hidden],
+.gt-error[hidden],
+.gt-empty[hidden],
+.gt-body[hidden],
+.gt-branch-select[hidden],
+.gt-history-body[hidden] {
+  display: none !important;
+}
+
+/* ==========================================================================
+   EXPLORER  (ex-)
+   ========================================================================== */
+.ex-head {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 7px 8px 8px;
+  border-bottom: 1px solid var(--ide-line);
+  background: var(--ide-bg-2);
+  flex: 0 0 auto;
+}
+.ex-head-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 20px;
+}
+.ex-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 3px;
+}
+.ex-actions .ex-btn {
+  height: 18px;
+  padding: 0 4px;
+  font-size: 9px;
+  letter-spacing: 0.04em;
+}
+.ex-root-row {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+.ex-root {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--ide-font);
+  font-size: 11px;
+  line-height: 16px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--ide-ink);
+}
+.ex-filter {
+  flex: 0 0 auto;
+}
+
+/* Lazy tree ------------------------------------------------------------- */
+.ex-tree {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  padding: 3px 0 12px;
+  user-select: none;
+}
+.ex-tree:focus-visible {
+  outline: 1px solid var(--ide-accent);
+  outline-offset: -1px;
+}
+
+.ex-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 22px;
+  padding-right: 8px;
+  border-left: 2px solid var(--ide-panel);
+  cursor: default;
+  white-space: nowrap;
+}
+.ex-row:hover {
+  background: var(--ide-panel-2);
+}
+.ex-row.is-selected {
+  background: var(--ide-panel-2);
+  border-left-color: var(--ide-accent);
+  color: var(--ide-ink);
+}
+.ex-row:focus-visible {
+  outline: 1px solid var(--ide-accent);
+  outline-offset: -1px;
+}
+
+.ex-chev {
+  flex: 0 0 12px;
+  width: 12px;
+  text-align: center;
+  font-family: var(--ide-font);
+  font-size: 10px;
+  line-height: 20px;
+  color: var(--ide-muted);
+}
+.ex-chev-file {
+  opacity: 0;
+}
+.ex-row:hover .ex-chev-file {
+  opacity: 0.35;
+}
+
+.ex-ico {
+  flex: 0 0 auto;
+  min-width: 20px;
+  text-align: center;
+  font-family: var(--ide-font);
+  font-size: 9px;
+  line-height: 20px;
+  font-weight: 700;
+  letter-spacing: 0.01em;
+  color: var(--ide-muted);
+}
+.ex-ico-dir { color: var(--ide-accent); }
+.ex-ico-code { color: var(--ide-mod); }
+.ex-ico-web { color: var(--ide-warn); }
+.ex-ico-data { color: var(--ide-ok); }
+.ex-ico-doc { color: var(--ide-ink); }
+.ex-ico-img { color: var(--ide-warn); }
+.ex-ico-sh { color: var(--ide-mod); }
+.ex-ico-bin { color: var(--ide-del); }
+.ex-ico-git { color: var(--ide-muted); }
+.ex-ico-file { color: var(--ide-muted); }
+
+.ex-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--ide-font);
+  font-size: 12px;
+  line-height: 20px;
+  color: var(--ide-ink);
+}
+.ex-name-dir {
+  font-weight: 700;
+}
+.ex-row.is-selected .ex-name {
+  color: var(--ide-ink);
+}
+
+.ex-ghost {
+  min-height: 20px;
+  font-family: var(--ide-font);
+  font-size: 10px;
+  line-height: 20px;
+  letter-spacing: 0.2em;
+  color: var(--ide-muted);
+  opacity: 0.7;
+}
+.ex-dir-err {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 20px;
+  padding-right: 8px;
+  border-left: 2px solid var(--ide-del);
+  font-size: 10px;
+  line-height: 14px;
+}
+.ex-err-text {
+  color: var(--ide-err);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ex-none {
+  padding: 12px 10px;
+  font-size: 10px;
+  line-height: 15px;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--ide-muted);
+}
+
+/* Empty / error state --------------------------------------------------- */
+.ex-empty {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  padding: 18px 12px;
+}
+.ex-empty-k {
+  color: var(--ide-ink);
+  margin-bottom: 8px;
+}
+.ex-empty-msg {
+  margin: 0 0 12px;
+  font-size: 11px;
+  line-height: 17px;
+  color: var(--ide-muted);
+  max-width: 34ch;
+}
+
+/* Footer status strip --------------------------------------------------- */
+.ex-status {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 22px;
+  padding: 0 8px;
+  border-top: 1px solid var(--ide-line);
+  background: var(--ide-bg-2);
+  font-size: 9px;
+  line-height: 1;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--ide-muted);
+}
+.ex-count {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ex-status-sep {
+  opacity: 0.5;
+}
+.ex-hidden-btn {
+  margin-left: auto;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--ide-muted);
+  font-family: var(--ide-ui);
+  font-size: 9px;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  cursor: pointer;
+}
+.ex-hidden-btn:hover,
+.ex-hidden-btn[aria-pressed="true"] {
+  color: var(--ide-accent);
+}
+
+/* Context menu (mounted into #ideRoot, clipped by the IDE shell) --------- */
+.ex-menu {
+  position: fixed;
+  z-index: 80;
+  min-width: 196px;
+  max-width: 320px;
+  padding: 3px;
+  border: 1px solid var(--ide-line);
+  border-radius: var(--ide-radius);
+  background: var(--ide-panel);
+  box-shadow: 4px 4px 0 var(--ide-line);
+}
+.ex-menu-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 18px;
+  width: 100%;
+  padding: 5px 8px;
+  border: 0;
+  background: none;
+  color: var(--ide-ink);
+  font-family: var(--ide-ui);
+  font-size: 10px;
+  line-height: 14px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  text-align: left;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.ex-menu-item:hover,
+.ex-menu-item:focus-visible {
+  outline: none;
+  background: var(--ide-accent);
+  color: var(--ide-accent-ink);
+}
+.ex-menu-item.is-danger {
+  color: var(--ide-del);
+}
+.ex-menu-item.is-danger:hover,
+.ex-menu-item.is-danger:focus-visible {
+  background: var(--ide-del);
+  color: var(--ide-bg);
+}
+.ex-menu-lbl {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ex-menu-hint {
+  flex: 0 0 auto;
+  font-size: 9px;
+  letter-spacing: 0.06em;
+  opacity: 0.7;
+}
+.ex-menu-sep {
+  height: 1px;
+  margin: 3px 4px;
+  background: var(--ide-line-soft);
+}
+
+/* ==========================================================================
+   SEARCH  (sr-)
+   ========================================================================== */
+.sr-head {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 8px 5px;
+  border-bottom: 1px solid var(--ide-line);
+  background: var(--ide-bg-2);
+}
+.sr-globs-btn.is-on {
+  border-color: var(--ide-accent);
+  color: var(--ide-accent);
+}
+.sr-query-row {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: stretch;
+  gap: 4px;
+  padding: 6px 8px 4px;
+}
+.sr-query {
+  flex: 1 1 auto;
+  font-family: var(--ide-font);
+  font-size: 12px;
+}
+.sr-run {
+  flex: 0 0 auto;
+  height: auto;
+  min-height: 24px;
+  padding: 0 9px;
+  border-color: var(--ide-accent);
+  color: var(--ide-accent);
+}
+.sr-run:hover:not([disabled]) {
+  background: var(--ide-accent);
+  color: var(--ide-accent-ink);
+}
+.sr-toggles {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  padding: 0 8px 6px;
+}
+.sr-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 24px;
+  height: 18px;
+  padding: 0 4px;
+  border: 1px solid var(--ide-line);
+  border-radius: var(--ide-radius);
+  background: var(--ide-panel);
+  color: var(--ide-muted);
+  font-family: var(--ide-font);
+  font-size: 10px;
+  line-height: 1;
+  font-weight: 700;
+  cursor: pointer;
+}
+.sr-toggle:hover {
+  border-color: var(--ide-accent);
+  color: var(--ide-ink);
+}
+.sr-toggle.is-on,
+.sr-toggle[aria-pressed="true"] {
+  background: var(--ide-accent);
+  border-color: var(--ide-accent);
+  color: var(--ide-accent-ink);
+}
+.sr-toggle:focus-visible {
+  outline: 1px solid var(--ide-accent);
+  outline-offset: 1px;
+}
+.sr-toggle-hint {
+  margin-left: auto;
+  font-size: 9px;
+  letter-spacing: 0.12em;
+  color: var(--ide-muted);
+  opacity: 0.75;
+}
+
+.sr-globs {
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 2px 8px 8px;
+  border-bottom: 1px solid var(--ide-line);
+  background: var(--ide-bg-2);
+}
+.sr-field {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.sr-lbl {
+  font-size: 9px;
+  line-height: 12px;
+}
+.sr-glob {
+  font-family: var(--ide-font);
+  font-size: 11px;
+}
+
+.sr-summary {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 22px;
+  padding: 0 8px;
+  border-bottom: 1px solid var(--ide-line-soft);
+  background: var(--ide-panel);
+  font-size: 10px;
+  line-height: 14px;
+  letter-spacing: 0.06em;
+  color: var(--ide-muted);
+}
+.sr-summary:empty {
+  display: none;
+}
+.sr-summary-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sr-trunc {
+  margin-left: auto;
+  flex: 0 0 auto;
+  color: var(--ide-warn);
+  font-size: 9px;
+  letter-spacing: 0.12em;
+}
+
+.sr-results {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  outline: none;
+}
+.sr-results:focus-visible {
+  outline: 1px solid var(--ide-accent);
+  outline-offset: -1px;
+}
+
+.sr-note {
+  padding: 16px 12px;
+}
+.sr-note-k {
+  color: var(--ide-ink);
+  margin-bottom: 8px;
+}
+.sr-note-msg {
+  margin: 0;
+  font-size: 11px;
+  line-height: 17px;
+  color: var(--ide-muted);
+  max-width: 36ch;
+}
+
+.sr-file {
+  border-bottom: 1px solid var(--ide-line-soft);
+}
+.sr-file-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 3px 8px;
+  border: 0;
+  border-left: 2px solid var(--ide-panel);
+  background: var(--ide-bg-2);
+  color: var(--ide-ink);
+  font-family: var(--ide-font);
+  font-size: 11px;
+  line-height: 18px;
+  text-align: left;
+  cursor: pointer;
+}
+.sr-file-head:hover {
+  background: var(--ide-panel-2);
+  border-left-color: var(--ide-accent);
+}
+.sr-file-head:focus-visible {
+  outline: 1px solid var(--ide-accent);
+  outline-offset: -1px;
+}
+.sr-file-chev {
+  flex: 0 0 10px;
+  font-size: 9px;
+  color: var(--ide-muted);
+}
+.sr-file-path {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sr-file-count {
+  flex: 0 0 auto;
+  min-width: 18px;
+  padding: 0 3px;
+  border: 1px solid var(--ide-line);
+  border-radius: var(--ide-radius);
+  color: var(--ide-muted);
+  font-family: var(--ide-ui);
+  font-size: 9px;
+  line-height: 13px;
+  text-align: center;
+}
+.sr-file-body {
+  display: block;
+}
+
+.sr-match {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  width: 100%;
+  padding: 1px 8px 1px 20px;
+  border: 0;
+  border-left: 2px solid var(--ide-panel);
+  background: none;
+  color: var(--ide-ink);
+  font-family: var(--ide-font);
+  font-size: 12px;
+  line-height: 18px;
+  text-align: left;
+  cursor: pointer;
+  white-space: pre;
+}
+.sr-match:hover {
+  background: var(--ide-panel-2);
+  border-left-color: var(--ide-accent);
+}
+.sr-match:focus-visible {
+  outline: 1px solid var(--ide-accent);
+  outline-offset: -1px;
+}
+.sr-line {
+  flex: 0 0 auto;
+  min-width: 30px;
+  text-align: right;
+  color: var(--ide-muted);
+  font-size: 10px;
+  font-family: var(--ide-font);
+}
+.sr-code {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: pre;
+  tab-size: 2;
+}
+.sr-hit {
+  background: var(--ide-accent);
+  color: var(--ide-accent-ink);
+  padding: 0;
+}
+.sr-hit-empty {
+  opacity: 0.4;
+}
+
+/* ==========================================================================
+   SOURCE CONTROL  (gt-)
+   ========================================================================== */
+.gt-head {
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  border-bottom: 1px solid var(--ide-line);
+  background: var(--ide-bg-2);
+}
+.gt-head-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 8px 4px;
+}
+.gt-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+}
+.gt-refresh {
+  width: 22px;
+  height: 18px;
+}
+
+.gt-branch-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 0 8px 7px;
+  min-width: 0;
+}
+.gt-branch {
+  flex: 0 1 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--ide-font);
+  font-size: 12px;
+  line-height: 18px;
+  font-weight: 700;
+  color: var(--ide-accent);
+}
+.gt-ahead,
+.gt-behind {
+  flex: 0 0 auto;
+  font-family: var(--ide-font);
+  font-size: 10px;
+  line-height: 16px;
+  font-weight: 700;
+}
+.gt-ahead {
+  color: var(--ide-add);
+}
+.gt-behind {
+  color: var(--ide-del);
+}
+.gt-branch-spacer {
+  flex: 1 1 auto;
+}
+.gt-branch-select {
+  flex: 0 1 116px;
+  height: 20px;
+  padding: 1px 4px;
+  font-family: var(--ide-font);
+  font-size: 10px;
+  line-height: 16px;
+  border-radius: var(--ide-radius);
+}
+.gt-branch-create {
+  flex: 0 0 auto;
+  width: 20px;
+  height: 20px;
+}
+
+/* Errors / empty / not-a-repo states ------------------------------------ */
+.gt-error {
+  flex: 0 0 auto;
+  margin: 0;
+  padding: 5px 8px;
+  border-bottom: 1px solid var(--ide-line);
+  border-left: 2px solid var(--ide-err);
+  background: var(--ide-bg-2);
+  color: var(--ide-err);
+  font-size: 10px;
+  line-height: 15px;
+  font-family: var(--ide-font);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.gt-empty {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  padding: 18px 12px;
+}
+.gt-empty-k {
+  color: var(--ide-ink);
+  margin-bottom: 8px;
+}
+.gt-empty-msg {
+  margin: 0 0 12px;
+  font-size: 11px;
+  line-height: 17px;
+  color: var(--ide-muted);
+  max-width: 36ch;
+  white-space: pre-wrap;
+}
+
+/* Scrollable body: sections + commit + history -------------------------- */
+.gt-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+}
+.gt-sections {
+  display: flex;
+  flex-direction: column;
+  flex: 0 0 auto;
+}
+.gt-sec {
+  display: flex;
+  flex-direction: column;
+  border-bottom: 1px solid var(--ide-line);
+}
+.gt-sec-hd {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 20px;
+  padding: 0 8px;
+  border: 0;
+  background: var(--ide-panel);
+  color: var(--ide-muted);
+  font-family: var(--ide-ui);
+  font-size: 10px;
+  line-height: 14px;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+}
+.gt-sec-title {
+  flex: 0 0 auto;
+}
+.gt-sec-count {
+  flex: 0 0 auto;
+  min-width: 16px;
+  padding: 0 3px;
+  border: 1px solid var(--ide-line);
+  border-radius: var(--ide-radius);
+  color: var(--ide-ink);
+  font-size: 9px;
+  line-height: 13px;
+  text-align: center;
+}
+.gt-stage-all {
+  margin-left: auto;
+  height: 16px;
+  font-size: 9px;
+}
+.gt-rows {
+  display: flex;
+  flex-direction: column;
+}
+.gt-none {
+  padding: 8px 10px;
+  font-size: 10px;
+  line-height: 14px;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--ide-muted);
+}
+
+/* File rows ------------------------------------------------------------- */
+.gt-file {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 22px;
+  padding: 1px 6px 1px 8px;
+  border-left: 2px solid var(--ide-panel);
+  cursor: pointer;
+}
+.gt-file:hover {
+  background: var(--ide-panel-2);
+  border-left-color: var(--ide-accent);
+}
+.gt-file:focus-visible {
+  outline: 1px solid var(--ide-accent);
+  outline-offset: -1px;
+}
+.gt-file.is-untracked {
+  opacity: 0.92;
+}
+.gt-st {
+  flex: 0 0 14px;
+  width: 14px;
+  text-align: center;
+  font-family: var(--ide-font);
+  font-size: 11px;
+  line-height: 18px;
+  font-weight: 700;
+}
+.gt-st-add { color: var(--ide-add); }
+.gt-st-mod { color: var(--ide-mod); }
+.gt-st-del { color: var(--ide-del); }
+.gt-st-untracked { color: var(--ide-warn); }
+
+.gt-file-main {
+  flex: 1 1 auto;
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+}
+.gt-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--ide-font);
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--ide-ink);
+}
+.gt-dir {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--ide-font);
+  font-size: 10px;
+  line-height: 16px;
+  color: var(--ide-muted);
+  text-align: right;
+}
+.gt-file-actions {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  opacity: 0.55;
+}
+.gt-file:hover .gt-file-actions,
+.gt-file:focus-within .gt-file-actions {
+  opacity: 1;
+}
+.gt-row-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 17px;
+  height: 17px;
+  padding: 0;
+  border: 1px solid var(--ide-line);
+  border-radius: var(--ide-radius);
+  background: var(--ide-bg-2);
+  color: var(--ide-ink);
+  font-family: var(--ide-font);
+  font-size: 12px;
+  line-height: 1;
+  cursor: pointer;
+}
+.gt-row-btn:hover:not([disabled]) {
+  border-color: var(--ide-accent);
+  background: var(--ide-accent);
+  color: var(--ide-accent-ink);
+}
+.gt-row-btn[disabled] {
+  opacity: 0.4;
+  cursor: default;
+}
+.gt-row-stage:hover:not([disabled]) {
+  background: var(--ide-add);
+  border-color: var(--ide-add);
+  color: var(--ide-bg);
+}
+.gt-row-unstage:hover:not([disabled]) {
+  background: var(--ide-accent);
+  border-color: var(--ide-accent);
+  color: var(--ide-accent-ink);
+}
+.gt-row-discard:hover:not([disabled]) {
+  background: var(--ide-del);
+  border-color: var(--ide-del);
+  color: var(--ide-bg);
+}
+
+/* Commit area ----------------------------------------------------------- */
+.gt-commit {
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 0 8px 8px;
+  border-bottom: 1px solid var(--ide-line);
+  background: var(--ide-panel);
+}
+.gt-commit-hd {
+  margin: 0 -8px;
+  height: 20px;
+  border-bottom: 0;
+}
+.gt-msg {
+  min-height: 54px;
+  max-height: 160px;
+  resize: vertical;
+  font-family: var(--ide-font);
+  font-size: 11px;
+  line-height: 16px;
+}
+.gt-commit-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.gt-commit-hint {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 9px;
+  line-height: 12px;
+  letter-spacing: 0.12em;
+  color: var(--ide-muted);
+}
+.gt-btn-primary {
+  border-color: var(--ide-accent);
+  background: var(--ide-accent);
+  color: var(--ide-accent-ink);
+}
+.gt-btn-primary:hover:not([disabled]) {
+  background: var(--ide-accent);
+  border-color: var(--ide-accent);
+  color: var(--ide-accent-ink);
+  filter: brightness(1.1);
+}
+.gt-commit-btn {
+  flex: 0 0 auto;
+  height: 22px;
+  padding: 0 10px;
+}
+
+/* History --------------------------------------------------------------- */
+.gt-history {
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  border-bottom: 1px solid var(--ide-line);
+}
+.gt-history-head {
+  cursor: pointer;
+  width: 100%;
+  text-align: left;
+}
+.gt-history-head:hover {
+  background: var(--ide-panel-2);
+}
+.gt-history-head:focus-visible {
+  outline: 1px solid var(--ide-accent);
+  outline-offset: -1px;
+}
+.gt-sec-chev {
+  flex: 0 0 10px;
+  font-size: 9px;
+  color: var(--ide-muted);
+}
+.gt-history-count {
+  margin-left: auto;
+}
+.gt-history-body {
+  display: block;
+  padding-bottom: 6px;
+}
+.gt-commit-row-item {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  width: 100%;
+  padding: 2px 8px 2px 18px;
+  border: 0;
+  border-left: 2px solid var(--ide-panel);
+  background: none;
+  color: var(--ide-ink);
+  font-family: var(--ide-font);
+  font-size: 11px;
+  line-height: 17px;
+  text-align: left;
+  cursor: pointer;
+}
+.gt-commit-row-item:hover {
+  background: var(--ide-panel-2);
+  border-left-color: var(--ide-accent);
+}
+.gt-commit-row-item:focus-visible {
+  outline: 1px solid var(--ide-accent);
+  outline-offset: -1px;
+}
+.gt-sha {
+  flex: 0 0 auto;
+  color: var(--ide-accent);
+  font-size: 10px;
+  font-weight: 700;
+}
+.gt-subject {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.gt-date {
+  flex: 0 0 auto;
+  color: var(--ide-muted);
+  font-size: 9px;
+  letter-spacing: 0.04em;
+}
+
+/* ==========================================================================
+   RUN CHECKPOINTS  (gt-, inside #ideGitPane below the git body)
+   Saved per-run pre-run file versions from CLASP runs — independent of git.
+   ========================================================================== */
+.gt-checkpoints {
+  flex: 0 1 auto;
+  min-height: 20px;
+  max-height: 42%;
+  display: flex;
+  flex-direction: column;
+  border-top: 2px solid var(--ide-line);
+  background: var(--ide-panel);
+  overflow: hidden;
+}
+.gt-cp-header {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: stretch;
+  border-bottom: 1px solid var(--ide-line);
+  background: var(--ide-bg-2);
+}
+.gt-checkpoints-head {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 22px;
+  cursor: pointer;
+  text-align: left;
+}
+.gt-checkpoints-head:hover {
+  background: var(--ide-panel-2);
+}
+.gt-checkpoints-head:focus-visible {
+  outline: 1px solid var(--ide-accent);
+  outline-offset: -1px;
+}
+.gt-checkpoints-chev {
+  flex: 0 0 10px;
+}
+.gt-checkpoints-title {
+  flex: 0 0 auto;
+  color: var(--ide-ink);
+}
+.gt-checkpoints-count {
+  margin-left: 6px;
+}
+.gt-cp-refresh {
+  flex: 0 0 auto;
+  align-self: center;
+  width: 22px;
+  height: 18px;
+  margin: 0 6px;
+}
+.gt-checkpoints-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+}
+.gt-checkpoints-body[hidden] {
+  display: none !important;
+}
+
+.gt-cp-explainer {
+  margin: 0;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--ide-line-soft);
+  color: var(--ide-muted);
+  font-family: var(--ide-ui);
+  font-size: 10px;
+  line-height: 14px;
+  letter-spacing: 0.02em;
+}
+
+.gt-cp-error {
+  margin: 0;
+  padding: 4px 8px;
+  border-bottom: 1px solid var(--ide-line);
+  border-left: 2px solid var(--ide-err);
+  background: var(--ide-bg-2);
+  color: var(--ide-err);
+  font-family: var(--ide-font);
+  font-size: 10px;
+  line-height: 14px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.gt-cp-note {
+  padding: 12px 10px;
+}
+.gt-cp-note-k {
+  display: block;
+  margin-bottom: 4px;
+  color: var(--ide-ink);
+  font-family: var(--ide-ui);
+  font-size: 10px;
+  line-height: 14px;
+  font-weight: 700;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+}
+.gt-cp-note-msg {
+  margin: 0;
+  max-width: 42ch;
+  color: var(--ide-muted);
+  font-size: 10px;
+  line-height: 15px;
+}
+.gt-cp-retry {
+  height: 18px;
+  margin-top: 6px;
+  padding: 0 8px;
+  font-size: 9px;
+}
+
+/* One saved run --------------------------------------------------------- */
+.gt-checkpoint-row {
+  border-bottom: 1px solid var(--ide-line-soft);
+  background: var(--ide-panel);
+}
+.gt-checkpoint-row.is-expanded {
+  background: var(--ide-bg-2);
+  border-left: 2px solid var(--ide-accent);
+}
+.gt-checkpoint-row.is-busy {
+  opacity: 0.75;
+}
+.gt-checkpoint-main {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 24px;
+  padding: 2px 8px;
+}
+.gt-checkpoint-expand {
+  flex: 0 0 auto;
+  width: 16px;
+  height: 16px;
+  min-width: 16px;
+  padding: 0;
+  font-size: 9px;
+  line-height: 1;
+}
+.gt-checkpoint-time {
+  flex: 0 0 auto;
+  color: var(--ide-muted);
+  font-family: var(--ide-ui);
+  font-size: 9px;
+  line-height: 14px;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+}
+.gt-checkpoint-id {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 44%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--ide-ink);
+  font-family: var(--ide-font);
+  font-size: 10px;
+  line-height: 14px;
+  font-weight: 700;
+}
+.gt-checkpoint-meta {
+  flex: 0 1 auto;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  overflow: hidden;
+}
+.gt-checkpoint-spacer {
+  flex: 1 1 auto;
+}
+.gt-checkpoint-bytes {
+  flex: 0 0 auto;
+  color: var(--ide-muted);
+  font-family: var(--ide-font);
+  font-size: 9px;
+  line-height: 12px;
+}
+.gt-checkpoint-restore {
+  flex: 0 0 auto;
+  height: 18px;
+  padding: 0 7px;
+  font-size: 9px;
+  letter-spacing: 0.06em;
+}
+.gt-cp-badge {
+  flex: 0 0 auto;
+  padding: 0 3px;
+  border: 1px solid var(--ide-line);
+  border-radius: var(--ide-radius);
+  color: var(--ide-muted);
+  font-family: var(--ide-ui);
+  font-size: 9px;
+  line-height: 13px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+.gt-cp-add {
+  color: var(--ide-add);
+}
+.gt-cp-del {
+  color: var(--ide-del);
+}
+.gt-cp-mod {
+  color: var(--ide-mod);
+}
+.gt-cp-muted {
+  flex: 0 0 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--ide-muted);
+  font-size: 9px;
+  line-height: 12px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+.gt-cp-trunc {
+  padding: 4px 8px;
+  color: var(--ide-warn);
+  font-family: var(--ide-ui);
+  font-size: 9px;
+  line-height: 13px;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+}
+
+/* Saved files inside an expanded run ------------------------------------ */
+.gt-checkpoint-files {
+  display: flex;
+  flex-direction: column;
+  padding: 2px 0 4px 18px;
+  border-top: 1px solid var(--ide-line-soft);
+  background: var(--ide-panel);
+}
+.gt-checkpoint-path {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  width: 100%;
+  padding: 1px 8px;
+  border: 0;
+  border-left: 2px solid var(--ide-panel);
+  background: none;
+  color: var(--ide-ink);
+  font-family: var(--ide-font);
+  font-size: 11px;
+  line-height: 16px;
+  text-align: left;
+  cursor: pointer;
+}
+.gt-checkpoint-path:hover:not([disabled]) {
+  background: var(--ide-panel-2);
+  border-left-color: var(--ide-accent);
+}
+.gt-checkpoint-path:focus-visible {
+  outline: 1px solid var(--ide-accent);
+  outline-offset: -1px;
+}
+.gt-checkpoint-path[disabled] {
+  opacity: 0.6;
+  cursor: default;
+}
+.gt-cp-path-state {
+  flex: 0 0 12px;
+  width: 12px;
+  text-align: center;
+  font-family: var(--ide-font);
+  font-size: 10px;
+  line-height: 16px;
+  font-weight: 700;
+}
+.gt-cp-path-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.gt-checkpoint-path.is-created .gt-cp-path-name {
+  color: var(--ide-muted);
+}
+.gt-cp-busy {
+  flex: 0 0 auto;
+  color: var(--ide-accent);
+  font-family: var(--ide-font);
+  font-size: 10px;
+  line-height: 16px;
+}
+
+
+/* ---- run-change markers (explorer) ---- */
+.ex-row.is-run-new { border-left-color: var(--ide-ok, #7bd88f); }
+.ex-row.is-run-new .ex-name { color: var(--ide-ok, #7bd88f); font-weight: 600; }
+.ex-row.is-run-modified { border-left-color: var(--ide-warn, #ffd166); }
+.ex-row.is-run-modified .ex-name { color: var(--ide-warn, #ffd166); }
+.ex-row.is-run-deleted { border-left-color: var(--ide-del, #ff6b6b); opacity: 0.75; }
+.ex-row.is-run-deleted .ex-name { color: var(--ide-del, #ff6b6b); text-decoration: line-through; }
+.ex-row.is-run-new { background: linear-gradient(90deg, rgba(123, 216, 143, 0.10), transparent 60%); }
+.ex-run-badge {
+  flex: 0 0 auto;
+  margin-left: auto;
+  padding: 1px 4px;
+  border: 1px solid currentColor;
+  border-radius: 2px;
+  background: transparent;
+  font-family: var(--ide-font, monospace);
+  font-size: 8px;
+  line-height: 12px;
+  letter-spacing: 0.04em;
+  cursor: pointer;
+  opacity: 0.9;
+}
+.ex-run-badge:hover { background: color-mix(in srgb, currentColor 16%, transparent); opacity: 1; }
+.ex-run-badge.is-new { color: var(--ide-ok, #7bd88f); }
+.ex-run-badge.is-modified { color: var(--ide-warn, #ffd166); }
+.ex-run-badge.is-deleted { color: var(--ide-del, #ff6b6b); }
+

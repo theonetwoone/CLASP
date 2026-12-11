@@ -1,0 +1,746 @@
+/* CLASP IDE MODE — workbench shell.
+   Owner: Lead. Layout + themes + chrome only; each pane's internals are styled
+   by its own module stylesheet (editor.css, workspace.css, tools.css, agent.css).
+   Loaded BEFORE the module stylesheets so module rules win ties.
+
+   Contract: docs/IDE-MODE-CONTRACT.md §4 / §6. Only brutalist geometry: hard
+   corners, ruled borders, uppercase micro labels, one acid accent. */
+
+/* --- mode switch ---------------------------------------------------------- */
+body.ide-on #body,
+body.ide-on #footer {
+  display: none;
+}
+body.ide-on #app {
+  grid-template-rows: 58px minmax(0, 1fr);
+}
+body.ide-on #skip,
+body.ide-on .skip-link {
+  display: none;
+}
+
+#ideRoot[hidden] {
+  display: none !important;
+}
+
+#ideRoot {
+  /* INK (dark, default) — the workbench palette */
+  --ide-bg: #0c0d0e;
+  --ide-bg-2: #121411;
+  --ide-panel: #171914;
+  --ide-panel-2: #21241c;
+  --ide-panel-3: #2a2e24;
+  --ide-line: #3d4236;
+  --ide-line-soft: #24271f;
+  --ide-ink: #f3f2e9;
+  --ide-muted: #8d9384;
+  --ide-accent: #caff00;
+  --ide-accent-ink: #090a08;
+  --ide-sel: #303d13;
+  --ide-sel-ink: #eef9cd;
+  --ide-add: #5ad78f;
+  --ide-del: #ff6161;
+  --ide-add-bg: #132417;
+  --ide-del-bg: #2a1414;
+  --ide-mod: #a48cff;
+  --ide-warn: #ffb020;
+  --ide-err: #ff6161;
+  --ide-ok: #5ad78f;
+  --ide-radius: 0px;
+  --ide-font: var(--mono);
+  --ide-ui: var(--mono);
+  --ide-sidebar-w: 264px;
+  --ide-agent-w: 392px;
+  --ide-term-h: 230px;
+  --ide-status-h: 28px;
+
+  position: fixed;
+  top: 58px;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  z-index: 7;
+  background: var(--ide-bg);
+  color: var(--ide-ink);
+  font-family: var(--ide-ui);
+  font-size: 12px;
+  line-height: 1.45;
+  overflow: hidden;
+  contain: layout paint;
+}
+
+body[data-ide-theme="paper"] #ideRoot {
+  --ide-bg: #f3f2e9;
+  --ide-bg-2: #e9e9dd;
+  --ide-panel: #e2e3d4;
+  --ide-panel-2: #d7dac7;
+  --ide-panel-3: #c9cdb8;
+  --ide-line: #090a08;
+  --ide-line-soft: #b7bba8;
+  --ide-ink: #090a08;
+  --ide-muted: #5f6359;
+  --ide-accent: #4d00ff;
+  --ide-accent-ink: #ffffff;
+  --ide-sel: #d8d2ff;
+  --ide-sel-ink: #12005a;
+  --ide-add: #007a48;
+  --ide-del: #c81e1e;
+  --ide-add-bg: #e2f0e4;
+  --ide-del-bg: #f7e3e3;
+  --ide-mod: #4d00ff;
+  --ide-warn: #a35a00;
+  --ide-err: #c81e1e;
+  --ide-ok: #007a48;
+}
+
+#ideRoot *,
+#ideRoot *::before,
+#ideRoot *::after {
+  box-sizing: border-box;
+}
+
+/* Element resets are zero-specificity on purpose: author rules beat UA
+   defaults, but every module's `.xx-btn/.xx-input` class rule (0,1,0) still
+   wins over these for border/background/color/font. Do not raise these
+   selectors' specificity — pane styles depend on it. */
+:where(#ideRoot) button {
+  font: inherit;
+  color: inherit;
+  background: none;
+  border: 0;
+  cursor: pointer;
+  text-align: left;
+}
+
+:where(#ideRoot) :where(button:disabled) {
+  cursor: not-allowed;
+  opacity: 0.45;
+}
+
+:where(#ideRoot) :where(input, textarea, select) {
+  font-family: var(--ide-font);
+  font-size: 12px;
+  color: var(--ide-ink);
+  background: var(--ide-bg);
+  border: 1px solid var(--ide-line);
+  border-radius: 0;
+  outline: none;
+}
+
+:where(#ideRoot) :where(input, textarea)::placeholder {
+  color: var(--ide-muted);
+  opacity: 0.8;
+}
+
+#ideRoot :where(button, input, textarea, select, [tabindex]):focus-visible {
+  outline: 2px solid var(--ide-accent);
+  outline-offset: -2px;
+  z-index: 3;
+}
+
+/* ---------------------------------------------------------------------------
+   CLASSIC FORM-SKIN LEAK (reported: chat input unreadable when focused).
+   The classic shell skins `textarea:focus` / `input:focus` with an ACID
+   background + ink shadow + translate (brutalist.css). Those are element
+   selectors (0,1,1) and beat a module's class rule (0,1,0), so a focused IDE
+   input turned lime while keeping light text — the composer/agent input was
+   literally unreadable whenever it had focus. Pin the IDE form skin here
+   (modules still own border/outline) and give every IDE input a readable
+   selection. `.ce-input` is excluded: the editor overlay paints its own
+   transparent textarea + glyph selection in editor.css. */
+#ideRoot :where(input, textarea, select):not(.ce-input):hover {
+  background: var(--ide-bg);
+}
+#ideRoot :where(input, textarea, select):not(.ce-input):focus {
+  background: var(--ide-bg);
+  color: var(--ide-ink);
+  box-shadow: none;
+  transform: none;
+  font-weight: 400;
+}
+#ideRoot :where(input, textarea):not(.ce-input)::selection {
+  background: var(--ide-sel);
+  color: var(--ide-sel-ink);
+}
+
+:where(#ideRoot) ::selection {
+  background: var(--ide-sel);
+  color: var(--ide-sel-ink);
+}
+
+:where(#ideRoot) ::-webkit-scrollbar {
+  width: 11px;
+  height: 11px;
+}
+:where(#ideRoot) ::-webkit-scrollbar-track {
+  background: var(--ide-bg-2);
+  border-left: 1px solid var(--ide-line-soft);
+}
+:where(#ideRoot) ::-webkit-scrollbar-thumb {
+  background: var(--ide-panel-3);
+  border: 2px solid var(--ide-bg-2);
+}
+:where(#ideRoot) ::-webkit-scrollbar-thumb:hover {
+  background: var(--ide-accent);
+}
+:where(#ideRoot) ::-webkit-scrollbar-corner {
+  background: var(--ide-bg-2);
+}
+
+/* --- topbar toggle --------------------------------------------------------- */
+#topbar .ide-toggle {
+  align-self: center;
+  min-width: 48px;
+  height: 28px;
+  margin: 0 8px 0 4px;
+  padding: 0 9px;
+  border: 2px solid var(--paper-3);
+  background: transparent;
+  color: var(--paper);
+  font-size: 10px;
+  font-weight: 900;
+  letter-spacing: 1.4px;
+}
+#topbar .ide-toggle:hover {
+  border-color: var(--acid);
+  color: var(--acid);
+}
+body.ide-on #topbar .ide-toggle {
+  background: var(--acid);
+  border-color: var(--acid);
+  color: var(--ink);
+}
+
+/* --- shell grid ------------------------------------------------------------ */
+.ide-shell {
+  position: relative;
+  display: grid;
+  grid-template-columns: 52px var(--ide-sidebar-w) minmax(0, 1fr) var(--ide-agent-w);
+  grid-template-rows: minmax(0, 1fr);
+  height: 100%;
+  width: 100%;
+  background: var(--ide-bg);
+  overflow: hidden;
+}
+
+/* Explicit tracks: the narrow-window rules below pull the sidebar/agent out of
+   flow (absolute overlay drawers). Without explicit placement the remaining
+   in-flow child (.ide-main) auto-places into the now-0px sidebar column and the
+   editor collapses — this pinned track assignment keeps .ide-main in column 3
+   at every width, including the app's 880px minWidth. */
+.ide-rail {
+  grid-column: 1;
+  grid-row: 1;
+}
+.ide-sidebar {
+  grid-column: 2;
+  grid-row: 1;
+}
+.ide-main {
+  grid-column: 3;
+  grid-row: 1;
+}
+.ide-agent {
+  grid-column: 4;
+  grid-row: 1;
+}
+
+.ide-shell.no-sidebar {
+  --ide-sidebar-w: 0px;
+}
+.ide-shell.no-sidebar .ide-sidebar,
+.ide-shell.no-sidebar .ide-resizer-sidebar {
+  display: none;
+}
+
+.ide-shell.no-agent {
+  --ide-agent-w: 0px;
+}
+.ide-shell.no-agent .ide-agent,
+.ide-shell.no-agent .ide-resizer-agent {
+  display: none;
+}
+
+/* --- activity rail --------------------------------------------------------- */
+.ide-rail {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  min-height: 0;
+  background: var(--ide-bg-2);
+  border-right: 2px solid var(--ide-line);
+  overflow: hidden;
+  z-index: 3;
+}
+
+.ide-rail-top,
+.ide-rail-bottom {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+}
+
+.ide-rail-btn {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  height: 56px;
+  padding: 4px 2px;
+  color: var(--ide-muted);
+  border-left: 3px solid transparent;
+  border-bottom: 1px solid var(--ide-line-soft);
+  transition: color 90ms linear, background 90ms linear;
+}
+.ide-rail-btn:hover {
+  color: var(--ide-ink);
+  background: var(--ide-panel-2);
+}
+.ide-rail-btn:active {
+  transform: translateX(1px);
+}
+.ide-rail-btn.active {
+  color: var(--ide-accent);
+  border-left-color: var(--ide-accent);
+  background: var(--ide-panel);
+}
+.ide-rail-btn.active::after {
+  content: "";
+  position: absolute;
+  right: 0;
+  top: 8px;
+  bottom: 8px;
+  width: 2px;
+  background: var(--ide-accent);
+}
+.ide-rail-ico {
+  font-size: 17px;
+  line-height: 1;
+  font-weight: 400;
+}
+.ide-rail-lbl {
+  font-size: 8.5px;
+  font-weight: 800;
+  letter-spacing: 0.9px;
+}
+.ide-rail-bottom .ide-rail-btn {
+  height: 46px;
+  border-bottom: 0;
+  border-top: 1px solid var(--ide-line-soft);
+}
+
+/* --- sidebar --------------------------------------------------------------- */
+.ide-sidebar {
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+  background: var(--ide-bg-2);
+  border-right: 2px solid var(--ide-line);
+  overflow: hidden;
+}
+
+.ide-pane {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  width: 100%;
+  overflow: hidden;
+}
+.ide-pane[hidden] {
+  display: none !important;
+}
+
+/* shared sidebar header grammar — module CSS builds the content, this gives
+   every view the same hard ruled header strip */
+.ide-pane > :first-child {
+  flex: 0 0 auto;
+}
+
+/* --- editor column --------------------------------------------------------- */
+.ide-main {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto var(--ide-status-h);
+  min-width: 0;
+  min-height: 0;
+  background: var(--ide-bg);
+  overflow: hidden;
+}
+
+#ideTabstrip {
+  min-width: 0;
+  min-height: 34px;
+  max-height: 34px;
+  display: flex;
+  align-items: stretch;
+  background: var(--ide-bg-2);
+  border-bottom: 2px solid var(--ide-line);
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+}
+#ideTabstrip::-webkit-scrollbar {
+  height: 0;
+  display: none;
+}
+
+#ideEditorWrap {
+  position: relative;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--ide-bg);
+}
+
+#ideEditorHost {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+#ideTerminalHost {
+  min-width: 0;
+  height: var(--ide-term-h);
+  border-top: 2px solid var(--ide-line);
+  background: var(--ide-bg-2);
+  overflow: hidden;
+}
+#ideTerminalHost[hidden] {
+  display: none !important;
+}
+
+.ide-shell.term-open {
+  /* terminal visible: resizer row is the handle between editor and terminal */
+}
+
+/* --- statusbar ------------------------------------------------------------- */
+.ide-statusbar {
+  display: flex;
+  align-items: center;
+  gap: 0;
+  min-width: 0;
+  height: var(--ide-status-h);
+  padding: 0 4px;
+  background: var(--ide-panel);
+  border-top: 2px solid var(--ide-line);
+  color: var(--ide-muted);
+  font-size: 10px;
+  letter-spacing: 0.5px;
+  overflow: hidden;
+  white-space: nowrap;
+  user-select: none;
+}
+
+.ide-status-group {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  overflow: hidden;
+}
+.ide-status-group.right {
+  margin-left: auto;
+}
+.ide-status-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 20px;
+  padding: 0 7px;
+  border: 0;
+  border-right: 1px solid var(--ide-line-soft);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  letter-spacing: inherit;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 260px;
+}
+button.ide-status-item {
+  cursor: pointer;
+}
+button.ide-status-item:hover {
+  background: var(--ide-panel-2);
+  color: var(--ide-ink);
+}
+.ide-status-item b {
+  color: var(--ide-ink);
+  font-weight: 800;
+}
+.ide-status-item.accent b,
+.ide-status-item.accent {
+  color: var(--ide-accent);
+}
+.ide-status-item.err {
+  color: var(--ide-err);
+}
+.ide-status-item.agent-running {
+  color: var(--ide-accent);
+}
+.ide-status-item.agent-running::before {
+  content: "●";
+  font-size: 8px;
+  animation: idePulse 1.05s steps(2, end) infinite;
+}
+.ide-status-spacer {
+  flex: 1 1 auto;
+}
+
+@keyframes idePulse {
+  0%, 49% { opacity: 1; }
+  50%, 100% { opacity: 0.25; }
+}
+
+/* --- agent pane ------------------------------------------------------------ */
+.ide-agent {
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--ide-bg-2);
+  border-left: 2px solid var(--ide-line);
+  overflow: hidden;
+}
+
+/* --- resizers -------------------------------------------------------------- */
+.ide-resizer {
+  position: absolute;
+  z-index: 6;
+  background: transparent;
+  touch-action: none;
+}
+.ide-resizer::after {
+  content: "";
+  position: absolute;
+  background: transparent;
+  transition: background 90ms linear;
+}
+.ide-resizer:hover::after,
+body.ide-resizing .ide-resizer.active::after {
+  background: var(--ide-accent);
+}
+
+.ide-resizer-sidebar {
+  top: 0;
+  bottom: 0;
+  left: calc(52px + var(--ide-sidebar-w) - 3px);
+  width: 7px;
+  cursor: col-resize;
+}
+.ide-resizer-sidebar::after {
+  top: 0;
+  bottom: 0;
+  left: 3px;
+  width: 1px;
+}
+
+.ide-resizer-agent {
+  top: 0;
+  bottom: 0;
+  right: calc(var(--ide-agent-w) - 4px);
+  width: 7px;
+  cursor: col-resize;
+}
+.ide-resizer-agent::after {
+  top: 0;
+  bottom: 0;
+  left: 3px;
+  width: 1px;
+}
+
+.ide-resizer-terminal {
+  bottom: calc(var(--ide-term-h) + var(--ide-status-h) - 4px);
+  left: calc(52px + var(--ide-sidebar-w));
+  right: var(--ide-agent-w);
+  height: 8px;
+  cursor: row-resize;
+}
+.ide-resizer-terminal[hidden] {
+  display: none !important;
+}
+.ide-resizer-terminal::after {
+  top: 3px;
+  left: 0;
+  right: 0;
+  height: 1px;
+}
+
+body.ide-resizing {
+  cursor: col-resize;
+  user-select: none;
+}
+body.ide-resizing .ide-resizer-terminal {
+  cursor: row-resize;
+}
+
+/* --- boot / fault banner --------------------------------------------------- */
+.ide-boot {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  background: var(--ide-bg);
+  color: var(--ide-muted);
+  z-index: 20;
+  font-size: 11px;
+  letter-spacing: 2px;
+  text-transform: uppercase;
+}
+.ide-boot[hidden] {
+  display: none !important;
+}
+.ide-boot-card {
+  min-width: 300px;
+  padding: 22px 24px;
+  border: 2px solid var(--ide-line);
+  background: var(--ide-bg-2);
+  box-shadow: 8px 8px 0 var(--ide-line);
+  text-align: center;
+}
+.ide-boot-mark {
+  color: var(--ide-accent);
+  font-weight: 900;
+  font-size: 22px;
+  letter-spacing: 6px;
+  margin-bottom: 8px;
+}
+.ide-boot-line {
+  display: block;
+  color: var(--ide-ink);
+  letter-spacing: 1.5px;
+  margin-top: 6px;
+}
+.ide-boot-sub {
+  display: block;
+  color: var(--ide-muted);
+  letter-spacing: 1px;
+  font-size: 10px;
+  margin-top: 10px;
+}
+
+.ide-fault {
+  position: absolute;
+  left: 50%;
+  top: 12px;
+  transform: translateX(-50%);
+  z-index: 30;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  max-width: min(760px, calc(100% - 40px));
+  padding: 8px 12px;
+  border: 2px solid var(--ide-err);
+  background: var(--ide-bg-2);
+  color: var(--ide-ink);
+  font-size: 11px;
+  box-shadow: 5px 5px 0 rgba(0, 0, 0, 0.35);
+}
+.ide-fault b {
+  color: var(--ide-err);
+  letter-spacing: 1.2px;
+}
+.ide-fault[hidden] {
+  display: none !important;
+}
+.ide-fault-close {
+  border: 1px solid var(--ide-line) !important;
+  padding: 1px 7px !important;
+  font-size: 10px !important;
+  letter-spacing: 1px;
+  color: var(--ide-muted);
+}
+.ide-fault-close:hover {
+  color: var(--ide-ink);
+  border-color: var(--ide-ink) !important;
+}
+
+/* --- classic-UI doorway ----------------------------------------------------
+   IDE mode replaces the whole classic shell, so the topbar button alone is easy
+   to miss on first use. This nav item is the obvious doorway; the nav (and this
+   button) disappear once IDE mode is on. Classic chrome tokens on purpose. */
+#nav button.nav-ide-launch {
+  background: var(--acid);
+  color: var(--ink);
+  box-shadow: inset 4px 0 0 var(--ink);
+  border-bottom: 2px solid var(--ink);
+}
+#nav button.nav-ide-launch:hover {
+  background: var(--ink);
+  color: var(--acid);
+  transform: translateX(4px);
+}
+#nav button.nav-ide-launch:hover::after {
+  color: var(--acid);
+}
+#nav button.nav-ide-launch::before {
+  color: inherit;
+  border-right-color: var(--ink);
+}
+#nav button.nav-ide-launch::after {
+  color: var(--ink);
+  content: "»";
+}
+
+/* --- selection-state helpers shared by pane modules ------------------------ */
+:where(#ideRoot) ::-webkit-scrollbar-thumb {
+  border-radius: 0;
+}
+
+/* --- narrow windows -------------------------------------------------------
+   The desktop window can shrink to 880×600. Below ~1180px the fixed column
+   widths would starve the editor, so side panes become overlay drawers on top
+   of the editor (VSCode behaviour on narrow screens) instead of shrinking it. */
+@media (max-width: 1180px) {
+  #ideRoot {
+    --ide-sidebar-w: 236px !important;
+    --ide-agent-w: 330px !important;
+  }
+}
+
+@media (max-width: 980px) {
+  #ideRoot {
+    --ide-agent-w: 0px !important;
+  }
+  .ide-shell:not(.no-agent) .ide-agent {
+    position: absolute;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    width: 340px;
+    z-index: 8;
+    box-shadow: -7px 0 0 var(--ide-line);
+    /* Absolute ghost: drop the pinned track so its containing block is the
+       shell, not the (0px) column area. */
+    grid-column: auto;
+  }
+  .ide-resizer-agent {
+    display: none !important;
+  }
+}
+
+@media (max-width: 880px) {
+  #ideRoot {
+    --ide-sidebar-w: 0px !important;
+  }
+  .ide-shell:not(.no-sidebar) .ide-sidebar {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: 52px;
+    width: 252px;
+    z-index: 7;
+    box-shadow: 7px 0 0 var(--ide-line);
+    /* Same as the agent drawer: absolute ghost must not keep column 2 as its
+       containing block, or `left:52px` stacks on the column offset. */
+    grid-column: auto;
+  }
+  .ide-resizer-sidebar {
+    display: none !important;
+  }
+}

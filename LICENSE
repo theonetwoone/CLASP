@@ -1,0 +1,68 @@
+CLASP PROPRIETARY LICENSE
+=========================
+
+Copyright (c) 2026 theonetwoone (the "Author"). All rights reserved.
+
+CLASP is source-available proprietary software. It is NOT open-source software.
+No rights are granted except those expressly stated below.
+
+1. LIMITED PERSONAL EVALUATION LICENSE
+   The Author grants you a limited, revocable, non-exclusive, non-transferable
+   license to view the source code and to run the unmodified software for your
+   own personal, non-commercial evaluation and use.
+
+2. NO COMMERCIAL USE
+   You may not use CLASP, in whole or in part, for any commercial purpose.
+   "Commercial purpose" includes, without limitation:
+   - selling, licensing, renting, sublicensing, or monetizing the software;
+   - offering it, or any derivative or hosted version, as a paid or ad-supported
+     product or service;
+   - using it internally by a company or other organization for revenue-generating
+     activity, client delivery, or commercial product development;
+   - accepting payment, donations, sponsorship, or other consideration connected
+     to the software;
+   - including it in any commercial agent framework, coding harness, model
+     distribution, installer, or SaaS offering.
+
+3. NO REDISTRIBUTION, REBRANDING, OR PASSING OFF
+   You may not:
+   - publish, distribute, sublicense, mirror, or otherwise pass CLASP, its source,
+     compiled binaries, installers, prompts, harness, evaluation layers, or any
+     substantial part of them to any third party;
+   - rebrand, rename, remove or alter copyright notices, or present CLASP as your
+     own work or product;
+   - claim authorship of the harness, its architecture, evaluation system, or
+     implementation;
+   - incorporate CLASP into another product or publicly distributed agent harness.
+   Internal backup copies for your own personal evaluation are permitted only if
+   they retain this license and all notices.
+
+4. NO DERIVATIVES
+   You may not modify, translate, reverse-engineer for redistribution, create
+   derivative works from, or extract components of CLASP for use in another
+   product or published project. Local configuration and ordinary project files
+   you create with the software are not derivatives of the software.
+
+5. NO TRADEMARK RIGHTS
+   No right is granted to use the name "CLASP", its logos, trade dress, or other
+   brand identifiers except for truthful, descriptive reference to this software.
+
+6. WRITTEN PERMISSION
+   Any use outside this license — including any commercial use, redistribution,
+   publication, or sublicensing — requires the Author's prior written permission.
+
+7. NO WARRANTY
+   THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+   IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+   FITNESS FOR A PARTICULAR PURPOSE, AND NON-INFRINGEMENT. IN NO EVENT SHALL THE
+   AUTHOR BE LIABLE FOR ANY CLAIM, DAMAGES, OR OTHER LIABILITY, WHETHER IN AN
+   ACTION OF CONTRACT, TORT, OR OTHERWISE, ARISING FROM, OUT OF, OR IN CONNECTION
+   WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+8. TERMINATION
+   Any violation of this license immediately terminates all rights granted to
+   you. On termination you must stop using the software and destroy all copies
+   in your possession or control.
+
+This license is not legal advice. For permissions beyond this license, contact
+the Author through the project repository.

@@ -1,0 +1,67 @@
+{
+  "schemaVersion": 1,
+  "pack": "know-how",
+  "version": "1.0.0",
+  "entries": [
+    {
+      "id": "knowhow.output-quality.readable-output-defaults",
+      "domain": "output-quality",
+      "capsuleHint": "knowhow.output-quality",
+      "title": "Readable output: hierarchy, contrast, motion restraint, real content",
+      "tier": ["notch", "grasp", "enact"],
+      "receivers": [
+        { "band": "B0", "tier": "strong", "note": "the nudge names the three decisions a strong receiver otherwise makes by taste" },
+        { "band": "B1", "tier": "strong", "note": "one-thing-first is the orientation behind every step below" },
+        { "band": "B2", "tier": "weak", "note": "ordered steps with the measurement in each" },
+        { "band": "E", "tier": "weak", "note": "the numeric anchors: 4.5:1, 3:1, 16px, 1.4, 45-75 characters" }
+      ],
+      "cue": {
+        "triggers": [
+          "\"ui\"",
+          "\"user interface\"",
+          "\"layout\"",
+          "\"typography\"",
+          "\"contrast\"",
+          "\"animation\"",
+          "\"transition\"",
+          "\"readable\"",
+          "\"readability\"",
+          "\"landing page\"",
+          "\"dashboard\"",
+          "\"report\""
+        ],
+        "vetoes": [
+          "\"design doc\"",
+          "\"design tokens file\"",
+          "\"animation library\"",
+          "\"contrast test\""
+        ],
+        "when": "something a human will read or look at is produced — a page, panel, report, chart or slide. Not when the subject is a design document, a tokens file, or a test of these properties."
+      },
+      "grasp": "A reader gets one thing first, and that is a typographic decision before it is a colour decision. Motion is annotation and carries nothing when everything moves; placeholder text fills the space where the real number should be. The notch and most exact lines here are capped at 120 characters, so the anchors below are the numbers that do not fit there.",
+      "enact": [
+        "Name the one thing the reader must see first, then make it the only largest and highest-contrast element.",
+        "Set the type steps: body, one heading step, one caption step. A third heading size is a hierarchy that was never decided.",
+        "Measure contrast against the actual background rather than judging it: body text 4.5:1, large text 3:1, focus indicators 3:1.",
+        "Check the line: body 16px with line-height at least 1.4, and a measure of 45-75 characters per line at desktop width.",
+        "Keep only motion that carries information — state change, reveal, causality — make every animation interruptible, and gate it behind prefers-reduced-motion. A looping decorative animation is the first thing to cut.",
+        "Replace every lorem, placeholder or sample value with the real value or a labelled empty state; a placeholder number in a deliverable is a false claim about the data.",
+        "Look at the result at two named widths (390px and 1440px) before calling it done."
+      ],
+      "exact": [
+        { "kind": "threshold", "value": "WCAG 2.x contrast minimums: 4.5:1 body text, 3:1 large text (>= 24px, or >= 18.66px bold) and UI component boundaries, 3:1 focus indicators." },
+        { "kind": "threshold", "value": "Body text below 16px on the web triggers zoom behaviour on mobile; it is a readability defect, not a style choice." },
+        { "kind": "constant", "value": "Emphasis is countable: 5 bold elements, 2 colours and 3 boxes on one screen (10 decorated elements) is 0 emphasis — keep the smallest set." },
+        { "kind": "constant", "value": "Placeholder content that must never reach a deliverable: lorem ipsum, \"Your text here\", TODO, sample-data values, $0.00, 99.9%, user@example.com, John Doe." },
+        { "kind": "threshold", "value": "Interruptibility is a threshold, not a taste: any motion longer than 300ms must be interruptible and must sit behind prefers-reduced-motion." },
+        { "kind": "calibration", "value": "A layout decision measured at one width is unmeasured: 390px and 1440px are the two widths to name." }
+      ],
+      "links": [
+        { "id": "knowhow.honest-verification.green-test-boundary", "relation": "constrains", "statement": "a passing build says nothing about how the page renders or reads" },
+        { "id": "knowhow.coding-craft.naming-carries-the-contract", "relation": "explains", "statement": "the same one-thing-first rule, for an identifier" },
+        { "id": "knowhow.research-rigor.primary-source-first", "relation": "grounds", "statement": "a real number in a deliverable has to come from somewhere checkable" }
+      ],
+      "notch": "One thing wins the hierarchy; measure 4.5:1 contrast, 16px body; motion only if it means something."
+    }
+  ]
+}

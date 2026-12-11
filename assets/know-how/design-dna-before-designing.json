@@ -1,0 +1,116 @@
+{
+  "schemaVersion": 1,
+  "pack": "know-how",
+  "version": "1.0.0",
+  "entries": [
+    {
+      "id": "knowhow.coding-craft.design-dna-before-designing",
+      "domain": "coding-craft",
+      "capsuleHint": "knowhow.coding-craft",
+      "title": "Design work: the sources' behaviour is the design, not their values",
+      "tier": [
+        "notch",
+        "grasp",
+        "enact"
+      ],
+      "receivers": [
+        {
+          "band": "B0",
+          "tier": "strong",
+          "note": "the notch alone redirects a run that was about to build a safe page"
+        },
+        {
+          "band": "B1",
+          "tier": "strong",
+          "note": "surface vs behaviour is the whole orientation"
+        },
+        {
+          "band": "B2",
+          "tier": "weak",
+          "note": "ordered steps for a receiver that would otherwise reach for a hero-and-cards template"
+        },
+        {
+          "band": "E",
+          "tier": "weak",
+          "note": "the exact tool names, the refusal code, and where output belongs"
+        }
+      ],
+      "cue": {
+        "triggers": [
+          "\"redesign\"",
+          "\"look and feel\"",
+          "\"make it feel\"",
+          "\"feel like\"",
+          "\"impressive\"",
+          "\"inspiration\"",
+          "\"awwwards\"",
+          "\"portfolio site\"",
+          "\"landing page\"",
+          "\"homepage\"",
+          "\"website\"",
+          "\"screenshot\"",
+          "\"brutalist\"",
+          "\"editorial\"",
+          "\"typography\"",
+          "\"interaction\"",
+          "\"animation\"",
+          "\"3d\"",
+          "\"webgl\""
+        ],
+        "vetoes": [
+          "\"schema design\"",
+          "\"database design\"",
+          "\"api design\"",
+          "\"system design\"",
+          "\"design a test\"",
+          "\"design the interface for a cli flag\"",
+          "\"explain the design\"",
+          "\"review the design doc\"",
+          "\"design pattern\""
+        ],
+        "when": "the ask is to make something LOOK or FEEL a certain way, or to rebuild an existing design — not when 'design' names a schema, an API, an architecture, or a request to explain an existing one."
+      },
+      "grasp": "A page can carry a source's exact fonts, palette, grid and one easing and still be bland, because those are the surface, and a template can carry them too. What a source actually teaches is its BEHAVIOUR — the mask that reveals a line, the scrub that pins a section, the seam that welds two bands — plus one compositional risk taken deliberately. Research is not finished when you have values; it is finished when you can name two mechanisms you will build and one risk you will take.",
+      "enact": [
+        "Load the skill `look-and-feel-transfer` with skill_load — the mechanism protocol and what a source can and cannot prove live there. The served design handover names the tools with absolute paths for this install.",
+        "Measure the sources instead of skimming them: `read.cjs --urls=<source>` for a page's shipped bytes, `image-dna.cjs <shot.png>` for a screenshot (it writes an annotated overlay — check the boxes against the picture before trusting the numbers).",
+        "Abstract what you measured into ELEMENTS (nav? display mass? texture field? repeated items? which of those does the composition actually have) rather than into adjectives.",
+        "Compose behaviours with `compose.cjs --want=<ids> --stack=<react|vanilla>`; it resolves conflicts, orders initialisation by dependency and injects the reduced-motion and pointer-type guards. Read its REPORT.md before writing code.",
+        "State the ambition explicitly and in writing: ONE compositional risk (asymmetry, one oversized element, extreme negative space, a diagram as the hero, one colour doing all the work), ONE signature that could only belong to this subject, ONE real interaction that changes what is shown, and what this design REFUSES to be.",
+        "Delete the brand name from the result. If it could belong to another company unchanged, the subject was not used.",
+        "Keep the project's OWN identity when the brief is a transform of an existing product — the commitment to match the sources' values is not a licence to replace a brand's palette; take their mechanisms and keep your surface."
+      ],
+      "exact": [
+        {
+          "kind": "constant",
+          "value": "The finish gate refuses code `design-effects-unrealised` when the sources taught ≥2 mechanisms and the delivery implements fewer than required — a delivery that carries the source's surface and none of its behaviour. Naming which mechanism you refused, and why, is an allowed answer; silence is not."
+        },
+        {
+          "kind": "constant",
+          "value": "Tool output belongs inside the project: `<project>/.clasp/design-dna/` (`--out=` overrides). Results written into the app's own tree are lost to the user."
+        },
+        {
+          "kind": "threshold",
+          "value": "The `design-effects-unrealised` gate counts implemented families: require at least 2 when the sources teach >=2. Each family needs an implementation signature (sticky/scroll-driven, keyframes/marquee, clip-path/mask reveal, pointer tracking, blend/filter/canvas, video, transitions, audio), not an attempt."
+        },
+        {
+          "kind": "constant",
+          "value": "A single screenshot observes 1 viewport and 1 state: palette, layout geometry, section rhythm, line ladder and contrast. Motion, hover/focus states, exact typeface and unobserved breakpoints require separate evidence; mark them unobserved until checked."
+        }
+      ],
+      "links": [
+        {
+          "id": "knowhow.coding-craft.naming-carries-the-contract",
+          "relation": "explains",
+          "statement": "why naming the compositional risk is part of the work rather than decoration"
+        },
+        {
+          "id": "knowhow.honest-verification.green-test-boundary",
+          "relation": "constrains",
+          "statement": "limits what 'it looks like the reference' is allowed to be reported as proving"
+        }
+      ],
+      "notch": "Name two mechanisms you will build and one compositional risk before writing UI: behaviour is the design, values are"
+    }
+  ]
+}

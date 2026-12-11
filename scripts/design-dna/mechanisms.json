@@ -1,0 +1,966 @@
+{
+  "$schema": "internal",
+  "note": "MECHANISM SPECS — the abstraction layer between 'a site did this' and 'I can implement this anywhere'. A snippet is instance code: it works in its own DOM, with its own library versions, on its own subject. A spec is the contract underneath it: what the visitor perceives, the invariant that must hold for it to read correctly, the parameters and what moves when you turn them, what must exist for it to work, what it fights with, when NOT to use it, and a minimal portable implementation that does not depend on the source's stack. Read the spec, implement it in your own way; copy the snippet only as evidence of the numbers.",
+  "schema": {
+    "id": "kebab-case unique id",
+    "name": "human name",
+    "family": "text | scroll | cursor | transition | media | surface | layout | tokens",
+    "perceived": "what the visitor actually experiences (one sentence)",
+    "invariant": "the one thing that must hold or it reads wrong (the abstraction's core)",
+    "parameters": "[{name, default, range, effect}] — the knobs and what moving them does",
+    "requires": "what must exist: DOM structure, CSS, a library, a container",
+    "composesWith": "[ids] — combinations that are known-good, and what the combination buys",
+    "conflictsWith": "[{id, why, resolve}] — combinations that fight, why, and the resolution",
+    "avoidWhen": "[situations where the mechanism is the wrong answer]",
+    "portable": "{vanilla, react} — minimal dependency-free reimplementation of the SPEC",
+    "evidence": "[{source, where}] — the teardowns/values this was abstracted from",
+    "verify": "[how you would know it actually works]",
+    "guards": "[cross-cutting obligations: reduced motion, cleanup, pointer type, budget]",
+    "initAfter": "[ids] — mechanisms that must be initialised BEFORE this one (ordering, not conflict)"
+  },
+  "mechanisms": [
+    {
+      "id": "line-mask-reveal",
+      "name": "Line-mask reveal",
+      "family": "text",
+      "perceived": "Text arrives line by line from below as if sliding out from behind a blade, each line a beat after the last.",
+      "invariant": "The mask must be exactly the line box: overflow hidden on a wrapper whose height is the line, with the moving child inside. Pad for descenders or they are clipped mid-reveal.",
+      "parameters": [
+        {
+          "name": "--line-stagger",
+          "default": "0.1s",
+          "range": "0.03–0.2s",
+          "effect": "cadence between lines; below 0.05s it reads as one block"
+        },
+        {
+          "name": "in-duration",
+          "default": "1.5s",
+          "range": "0.6–2s",
+          "effect": "the arrival; long reads luxe, short reads functional"
+        },
+        {
+          "name": "in-ease",
+          "default": "cubic-bezier(.19,1,.22,1)",
+          "range": "expo/quart-out family",
+          "effect": "the tail is the whole effect: linear or ease-in reads cheap"
+        },
+        {
+          "name": "out-duration",
+          "default": "0.26s",
+          "range": "0.15–0.4s",
+          "effect": "leaving must be FASTER than arriving or the page feels sticky"
+        },
+        {
+          "name": "start-offset",
+          "default": "120%",
+          "range": "100–140%",
+          "effect": "how far below the mask the line waits; 100% risks a visible sliver"
+        }
+      ],
+      "requires": "Each visual line in its own wrapper (split by <br>, by a SplitText-style splitter, or by authoring); the wrapper masks, the child moves.",
+      "composesWith": [
+        "staggered-entrance (the same --line index drives both)",
+        "page-transition-curtain (reveal plays after the curtain lifts)",
+        "scroll-driven-reveal (trigger the same class instead of loading it)"
+      ],
+      "conflictsWith": [
+        {
+          "id": "splittext-chars-scramble",
+          "why": "both own the element's inner DOM; a char split inside a line mask must be re-split after the mask wraps",
+          "resolve": "split to lines first, wrap each line, then split that line's content to chars"
+        },
+        {
+          "id": "smooth-scroll-lenis",
+          "why": "not a real conflict, but a reveal triggered on load fires before Lenis has measured the page",
+          "resolve": "start the reveal after Lenis has initialised (or trigger it on first scroll)"
+        }
+      ],
+      "avoidWhen": [
+        "The text is user-generated or must be selectable mid-reveal (masking breaks selection and find-in-page)",
+        "Long body copy: masking 30 lines at 1.5s is a delay, not a design",
+        "The line count is unknown at paint time (reflow will re-mask and re-run)"
+      ],
+      "portable": {
+        "vanilla": "wrap each line: <span class=\"mask\"><span class=\"inner\">line</span></span>\n.mask{display:block;overflow:hidden;padding-bottom:.2lh;margin-bottom:-.2lh}\n.inner{display:block;transform:translate3d(0,120%,0);transition:transform .26s cubic-bezier(.55,.085,.68,.53)}\n.active .inner{transform:none;transition-duration:1.5s;transition-timing-function:cubic-bezier(.19,1,.22,1);transition-delay:calc(var(--line,0)*var(--line-stagger,.1s))}",
+        "react": "same CSS; set style={{'--line': i}} per line and toggle one `active` class on the wrapper — no per-line observers"
+      },
+      "evidence": [
+        {
+          "source": "milledollars",
+          "where": "research/design-dna/sites/milledollars.md — 805-byte stylesheet: translate3d(0,120%,0), 1.5s cubic-bezier(.19,1,.22,1) in / .26s cubic-bezier(.55,.085,.68,.53) out, margin-bottom:-.2lh descender guard"
+        }
+      ],
+      "verify": [
+        "Descenders of g/j/p/q/y are never clipped at any frame",
+        "Arriving is slower than leaving",
+        "Reduced-motion: text is simply visible, no transform"
+      ],
+      "guards": [
+        "prefers-reduced-motion → no transform, no stagger",
+        "no will-change on more than the animating lines"
+      ],
+      "initAfter": [
+        "smooth-scroll-lenis"
+      ]
+    },
+    {
+      "id": "splittext-chars-scramble",
+      "name": "Character split + scramble resolve",
+      "family": "text",
+      "perceived": "Words assemble from characters that flicker through wrong glyphs before locking in, left to right.",
+      "invariant": "The scramble must resolve to the ORIGINAL text and the layout must not shift while it runs — reserve the width of the final string before splitting.",
+      "parameters": [
+        {
+          "name": "split",
+          "default": "words, chars",
+          "range": "chars | words,chars | lines,words,chars",
+          "effect": "granularity; chars is expensive above ~200 characters"
+        },
+        {
+          "name": "stagger",
+          "default": "0.02",
+          "range": "0.008–0.05",
+          "effect": "per-character offset; this is the speed of the wave"
+        },
+        {
+          "name": "scramble-duration",
+          "default": "0.25s",
+          "range": "0.15–0.6s",
+          "effect": "how long a glyph lies"
+        },
+        {
+          "name": "alphabet",
+          "default": "abcdefghijklmnopqrstuvwxyz!@#$%^&*()_+",
+          "range": "brand-appropriate set",
+          "effect": "the texture of the lie; digits/monospace fit technical subjects"
+        }
+      ],
+      "requires": "A splitter (SplitText, SplitType, or a 20-line manual splitter) and a scramble implementation; text content must be known at run time.",
+      "composesWith": [
+        "line-mask-reveal (scene-level mask, char-level resolve inside it)",
+        "custom-cursor-lerp (both are pointer-reactive without fighting)",
+        "page-transition-curtain (resolve on the incoming page's heading)"
+      ],
+      "conflictsWith": [
+        {
+          "id": "line-mask-reveal",
+          "why": "same inner DOM; order matters",
+          "resolve": "lines → masks → chars"
+        }
+      ],
+      "avoidWhen": [
+        "The text must be readable immediately (headlines of a commercial page above the fold)",
+        "SEO/copy-paste matters and no aria/text fallback is provided",
+        "More than ~40 words: cost and noise both scale"
+      ],
+      "portable": {
+        "vanilla": "split(el) → spans with class 'ch'; animate each span's textContent through random glyphs for `duration`, then restore original; drive the start with index*stagger. Reserve width with `el.style.minWidth = el.getBoundingClientRect().width + 'px'` before splitting.",
+        "react": "same, in a useEffect; revert innerHTML on cleanup; skip entirely under prefers-reduced-motion"
+      },
+      "evidence": [
+        {
+          "source": "lisa-locomotive",
+          "where": "research/design-dna/sites/lisa-locomotive.md — tl.set(split.chars,{opacity:1,backgroundColor:'black',stagger:.02}), scrambleText duration .25"
+        },
+        {
+          "source": "pensatori-irrazionali",
+          "where": "research/design-dna/sites/pensatori-irrazionali.md — SplitText.create(...,{type:'words, lines'}) then per-line flex justify"
+        }
+      ],
+      "verify": [
+        "Final text === original text (assert it, do not eyeball)",
+        "No layout shift: container width before split equals width after resolve",
+        "Reduced motion: static text"
+      ],
+      "guards": [
+        "prefers-reduced-motion → render the text untouched",
+        "restore original markup on unmount"
+      ],
+      "initAfter": [
+        "smooth-scroll-lenis"
+      ]
+    },
+    {
+      "id": "scroll-scrub-pin",
+      "name": "Scrub-pinned section",
+      "family": "scroll",
+      "perceived": "A section holds still while the page keeps moving, and its content advances in step with the scrollbar rather than on a timer.",
+      "invariant": "Scroll distance must be converted into a 0→1 progress value that drives the animation, and the pinned element must be taken out of normal flow for exactly the pin duration — otherwise the page ends early or leaves a gap.",
+      "parameters": [
+        {
+          "name": "scrub",
+          "default": "true",
+          "range": "true | 0.5–3 (seconds of catch-up)",
+          "effect": "true binds to the scrollbar exactly; a number adds smoothing that decouples it slightly"
+        },
+        {
+          "name": "pin-distance",
+          "default": "100vh per stage",
+          "range": "60vh–300vh",
+          "effect": "the dwell time of the story"
+        },
+        {
+          "name": "start / end",
+          "default": "top top / bottom top",
+          "range": "any trigger geometry",
+          "effect": "when the pin engages and releases"
+        }
+      ],
+      "requires": "A scroll-linked timeline (ScrollTrigger, GSAP timeline + scroll listener, or a rAF progress loop). If smooth scrolling is present, it must be wired to the same ticker.",
+      "composesWith": [
+        "smooth-scroll-lenis (must be ticker-wired — see that spec's requires)",
+        "sticky-deck (sticky inside the pinned viewport, not on the pinning element)",
+        "line-mask-reveal (reveal stages inside the pinned viewport)"
+      ],
+      "conflictsWith": [
+        {
+          "id": "sticky-deck",
+          "why": "a pinned element inside a sticky container has no scroll left to stick with",
+          "resolve": "pin the outer, make cards sticky within the pinned viewport"
+        },
+        {
+          "id": "video-as-system",
+          "why": "scrubbing a video from scroll competes with autoplay/loop and buffers badly",
+          "resolve": "pick one owner per video: scroll-scrubbed OR autoplaying, never both"
+        }
+      ],
+      "avoidWhen": [
+        "The content does not reward dwell (a pin on a list of links is a tax)",
+        "Mobile: pinning plus dynamic viewport units is a known jank source — test on a real phone or degrade to a plain stack",
+        "The page must stay printable/accessible as one column"
+      ],
+      "portable": {
+        "vanilla": "const el=document.querySelector('[data-pin]'); const vh=()=>window.innerHeight;\nfunction frame(){const r=el.parentElement.getBoundingClientRect();const total=r.height-vh();const p=Math.min(1,Math.max(0,-r.top/total));el.style.setProperty('--p',p)}\nonScroll(frame) with rAF coalescing",
+        "react": "same in a useEffect with a rAF-throttled scroll listener; write to a CSS variable, never to React state per frame"
+      },
+      "evidence": [
+        {
+          "source": "cominvi",
+          "where": "research/design-dna/sites/cominvi.md — .story_content{height:400vh} + .story_content-inner{height:100vh;position:sticky;top:0}, scrollTrigger{start:'top top',end:'bottom top',scrub:!0}"
+        },
+        {
+          "source": "brikken",
+          "where": "research/design-dna/sites/brikken.md — 600vh pinned services video"
+        }
+      ],
+      "verify": [
+        "Progress reaches exactly 0 and 1 at the intended scroll offsets",
+        "No gap or jump when the pin releases",
+        "Refresh at mid-scroll restores the correct progress (invalidateOnRefresh / recompute on resize)",
+        "Reduced motion: the section renders as a normal stack"
+      ],
+      "guards": [
+        "recompute on resize and on font load",
+        "prefers-reduced-motion → no pin",
+        "kill the listener on unmount"
+      ],
+      "initAfter": [
+        "smooth-scroll-lenis"
+      ]
+    },
+    {
+      "id": "smooth-scroll-lenis",
+      "name": "Lerped smooth scroll (Lenis)",
+      "family": "scroll",
+      "perceived": "The page keeps drifting for a beat after the wheel stops — momentum that makes everything else on the page feel expensive.",
+      "invariant": "Scroll-linked animation must read from the SMOOTHED position, not the native one, or pinned/scrubbed work runs ahead of the visuals by the lerp amount.",
+      "parameters": [
+        {
+          "name": "lerp",
+          "default": "0.1",
+          "range": "0.04–0.15",
+          "effect": "the whole character: 0.05 is heavy/cinematic, 0.15 is nearly native"
+        },
+        {
+          "name": "wheelMultiplier",
+          "default": "1",
+          "range": "0.6–1.2",
+          "effect": "perceived speed of the wheel"
+        },
+        {
+          "name": "smoothTouch / syncTouch",
+          "default": "false",
+          "range": "false is the safe default",
+          "effect": "smoothing touch fights the OS; leave it off unless the design depends on it"
+        }
+      ],
+      "requires": "The library, one rAF loop, and — if any scroll-triggered animation exists — that library's update hook wired to the same loop.",
+      "composesWith": [
+        "scroll-scrub-pin (required wiring: update the trigger library from Lenis's scroll event)",
+        "custom-cursor-lerp (independent, both are rAF consumers)",
+        "marquee-ticker (pause on hover is unaffected)"
+      ],
+      "conflictsWith": [
+        {
+          "id": "page-transition-curtain",
+          "why": "during a route change the scroll position resets under the smoothing, so the incoming page animates from a stale offset",
+          "resolve": "stop the instance before the transition and start it at the top of the new route"
+        },
+        {
+          "id": "sticky-deck",
+          "why": "position:sticky still works, but it reacts to the native scroll while content is drawn at the smoothed offset",
+          "resolve": "acceptable if both are driven by the same loop; never mix a separate smooth implementation"
+        },
+        {
+          "id": "line-mask-reveal",
+          "why": "a reveal triggered on load fires before Lenis has measured the page, so the trigger offsets are computed against the wrong height",
+          "resolve": "start the reveal after Lenis has initialised, or trigger it on the first scroll event"
+        }
+      ],
+      "avoidWhen": [
+        "The page is a form, a dashboard, or anything where the user must land precisely",
+        "Accessibility is the priority: smoothed scrolling breaks the browser's own scroll anchoring and find-in-page behaviour more often than people admit",
+        "Another smooth-scroll library is already present (two implementations is the classic double-lerp bug)"
+      ],
+      "portable": {
+        "vanilla": "import Lenis from 'lenis';\nconst lenis=new Lenis({lerp:.1,wheelMultiplier:1,smoothWheel:true,syncTouch:false});\nfunction raf(t){lenis.raf(t);requestAnimationFrame(raf)} requestAnimationFrame(raf);\n// if a trigger library exists: lenis.on('scroll', Trigger.update); gsap.ticker.add(t=>lenis.raf(t*1000)); gsap.ticker.lagSmoothing(0)",
+        "react": "create once in a layout-level effect, expose the instance, destroy on unmount; never per-component"
+      },
+      "evidence": [
+        {
+          "source": "studio-lumio / brikken / cominvi",
+          "where": "digests: gsap.ticker.add + lenis.raf + lagSmoothing(0); Lenis options {wheelMultiplier:1,touchMultiplier:1,smoothWheel:true,syncTouch:false}"
+        },
+        {
+          "source": "px-push",
+          "where": "research/design-dna/sites/px-push.md — the only deliberate deviation from defaults is syncTouch:false"
+        }
+      ],
+      "verify": [
+        "A pinned section's progress matches the visual position (no drift after fast flicks)",
+        "Anchor links land exactly, and reduced-motion users get native scrolling",
+        "Only ONE smooth implementation exists in the bundle"
+      ],
+      "guards": [
+        "prefers-reduced-motion → do not instantiate",
+        "destroy on unmount",
+        "stop before route transitions"
+      ]
+    },
+    {
+      "id": "custom-cursor-lerp",
+      "name": "Lerped custom cursor",
+      "family": "cursor",
+      "perceived": "A small shape trails the pointer with a slight lag and changes state over interactive things — presence without noise.",
+      "invariant": "It must never be the only indication of interactivity, and it must not exist on touch: the native cursor stays for text and inputs.",
+      "parameters": [
+        {
+          "name": "lerp",
+          "default": "0.12",
+          "range": "0.06–0.3",
+          "effect": "trail length; below 0.1 it feels detached, above 0.25 laggy"
+        },
+        {
+          "name": "size / label",
+          "default": "8–20px dot, no label",
+          "range": "dot → chip with label",
+          "effect": "a label turns it into a UI control; a dot is decoration"
+        },
+        {
+          "name": "states",
+          "default": "default, hover, drag, hidden",
+          "range": "as many as the UI actually has",
+          "effect": "each state must mean something or it is noise"
+        }
+      ],
+      "requires": "A fixed, pointer-events:none element; pointer coordinates from pointermove; `cursor: none` only over the areas it covers.",
+      "composesWith": [
+        "sticky-deck / marquee-ticker (hover states can drive both)",
+        "page-transition-curtain (cursor hides during the curtain)"
+      ],
+      "conflictsWith": [
+        {
+          "id": "video-as-system",
+          "why": "`cursor:none` plus custom controls means the user loses native affordances on the video",
+          "resolve": "restore the native cursor over media controls"
+        }
+      ],
+      "avoidWhen": [
+        "Any touch-first audience (it does nothing there)",
+        "The UI depends on precise clicking (dense tables, canvases with pixel targeting)",
+        "Accessibility tooling or automation must find the pointer: it hides the system cursor"
+      ],
+      "portable": {
+        "vanilla": "const dot=document.querySelector('.cursor');let x=0,y=0,tx=0,ty=0;\naddEventListener('pointermove',e=>{tx=e.clientX;ty=e.clientY});\n(function raf(){x+=(tx-x)*.12;y+=(ty-y)*.12;dot.style.transform=`translate3d(${x}px,${y}px,0)`;requestAnimationFrame(raf)})();\nif(matchMedia('(pointer:fine)').matches===false) dot.remove()",
+        "react": "same in one effect at the app shell; guard with matchMedia('(pointer:fine)') and prefers-reduced-motion"
+      },
+      "evidence": [
+        {
+          "source": "brikken",
+          "where": "research/design-dna/sites/brikken.md — 8×8px #0009F2 dot on {damping:28,stiffness:350,mass:.5} with @media (pointer:fine){*{cursor:none!important}}"
+        },
+        {
+          "source": "lisa-locomotive",
+          "where": "1s square-wave blink: @keyframes lisaCursor{0%{opacity:1}49%{opacity:1}50%{opacity:0}100%{opacity:0}}"
+        }
+      ],
+      "verify": [
+        "Not present on touch (checked with a real device emulation, not by resizing a window)",
+        "Text selection and inputs still show the native cursor",
+        "Moves in one transform write per frame, no layout thrash"
+      ],
+      "guards": [
+        "pointer:fine only",
+        "prefers-reduced-motion → reduce to a non-following style or remove",
+        "restore cursor:none on unmount"
+      ]
+    },
+    {
+      "id": "sticky-deck",
+      "name": "Index-offset sticky deck",
+      "family": "scroll",
+      "perceived": "Cards stack on top of each other as you scroll, each peeking out from the one before, then the whole stack releases.",
+      "invariant": "Each card's resting offset must be a function of its index, and the container must be tall enough to hold every card's dwell — otherwise the deck finishes before the last card is read.",
+      "parameters": [
+        {
+          "name": "offset-step",
+          "default": "50px",
+          "range": "24–120px",
+          "effect": "how much of each card stays visible — the depth cue"
+        },
+        {
+          "name": "dwell",
+          "default": "100vh per card",
+          "range": "60–150vh",
+          "effect": "reading time per card"
+        }
+      ],
+      "requires": "`position: sticky` cards (or JS pinning), a per-card index available to CSS (`--i`), and a container whose height accounts for the total.",
+      "composesWith": [
+        "scroll-scrub-pin (the deck lives inside the pinned viewport)",
+        "custom-cursor-lerp"
+      ],
+      "conflictsWith": [
+        {
+          "id": "scroll-scrub-pin",
+          "why": "sticky inside a pin has no remaining scroll to stick with",
+          "resolve": "pin the outer, sticky the inner — never both on the same element"
+        },
+        {
+          "id": "smooth-scroll-lenis",
+          "why": "the deck sticks to the native scroll offset while the content is drawn at the smoothed one, so the stack drifts during fast flicks",
+          "resolve": "drive both from the same rAF loop, or keep the deck on native scrolling"
+        }
+      ],
+      "avoidWhen": [
+        "Fewer than three items (a deck of two is a glitch)",
+        "The items must be compared side by side",
+        "Content order matters for screen readers and the sticky order differs (keep DOM order = visual order)"
+      ],
+      "portable": {
+        "vanilla": ".deck{display:grid;gap:2rem}.deck>.card{position:sticky;top:12vh;left:calc(var(--i)*50px);right:calc(500px - var(--i)*400px)}",
+        "react": "same CSS, pass style={{'--i': i}}"
+      },
+      "evidence": [
+        {
+          "source": "void-messenger",
+          "where": "research/design-dna/sites/void-messenger.md — .scroll-slider>.item{position:sticky;min-width:901px;height:800px;left:calc(var(--i)*50px);right:calc(500px - var(--i)*400px)}"
+        }
+      ],
+      "verify": [
+        "Every card becomes readable before the deck releases",
+        "DOM order equals visual order",
+        "Works at 360px wide without horizontal scroll"
+      ],
+      "guards": [
+        "prefers-reduced-motion → plain stacked list"
+      ],
+      "initAfter": [
+        "smooth-scroll-lenis"
+      ]
+    },
+    {
+      "id": "marquee-ticker",
+      "name": "CSS marquee ticker",
+      "family": "surface",
+      "perceived": "A line of text or logos slides continuously, looping seamlessly, and stops when you point at it.",
+      "invariant": "The track must contain the content TWICE and travel exactly -50% — anything else produces a visible jump at the loop point.",
+      "parameters": [
+        {
+          "name": "duration",
+          "default": "38s",
+          "range": "12–60s",
+          "effect": "speed; long durations read as ambient, short as urgent"
+        },
+        {
+          "name": "direction",
+          "default": "left",
+          "range": "left | right",
+          "effect": "two opposing tickers is a common editorial device"
+        },
+        {
+          "name": "pause-on-hover",
+          "default": "on",
+          "range": "on | off",
+          "effect": "respecting the reader costs nothing and prevents a moving target"
+        }
+      ],
+      "requires": "Duplicated content in the DOM (aria-hidden on the copy) and transform-only animation.",
+      "composesWith": [
+        "line-mask-reveal",
+        "custom-cursor-lerp",
+        "crt-overlay-stack"
+      ],
+      "conflictsWith": [],
+      "avoidWhen": [
+        "The content is essential and must be readable at a glance (a ticker is unreadable by design)",
+        "Reduced-motion users: freeze it",
+        "Very wide content on mobile — duplicate the shorter set instead"
+      ],
+      "portable": {
+        "vanilla": ".track{display:flex;gap:3rem;width:max-content;animation:marquee 38s linear infinite}\n.track:hover{animation-play-state:paused}\n@keyframes marquee{to{transform:translate3d(-50%,0,0)}}",
+        "react": "render the list twice inside .track; second copy aria-hidden"
+      },
+      "evidence": [
+        {
+          "source": "hiroto-sato",
+          "where": "research/design-dna/sites/hiroto-sato.md — 38s CSS-only marquee paused on hover, 8-step nth-child size rhythm"
+        },
+        {
+          "source": "void-messenger",
+          "where": "marquee-move-text 12s linear infinite"
+        }
+      ],
+      "verify": [
+        "No visible seam at the loop point over 3+ cycles",
+        "Stops on hover",
+        "Frozen under reduced motion"
+      ],
+      "guards": [
+        "prefers-reduced-motion → animation: none",
+        "aria-hidden on the duplicate"
+      ]
+    },
+    {
+      "id": "page-transition-curtain",
+      "name": "Curtain / handover page transition",
+      "family": "transition",
+      "perceived": "Navigation is covered by a full-bleed element that carries the change — the new page appears to be underneath it rather than replacing it.",
+      "invariant": "The overlay must be visually continuous across the route change (one element carried over, not two that swap), and the scroll position must be reset underneath it.",
+      "parameters": [
+        {
+          "name": "in-duration",
+          "default": "0.6s",
+          "range": "0.3–1s",
+          "effect": "cover"
+        },
+        {
+          "name": "hold",
+          "default": "0.2s",
+          "range": "0–0.5s",
+          "effect": "the beat where the new content is prepared"
+        },
+        {
+          "name": "out-duration",
+          "default": "0.5s",
+          "range": "0.25–0.8s",
+          "effect": "uncover; symmetric reads calm, faster-out reads eager"
+        },
+        {
+          "name": "ease",
+          "default": "power3.inOut",
+          "range": "expo/quart in-out",
+          "effect": "the personality of the wipe"
+        }
+      ],
+      "requires": "A persistent overlay outside the route content (layout-level), a router hook for navigation start/end, and control of scroll smoothing across the change.",
+      "composesWith": [
+        "line-mask-reveal (reveal the incoming heading as the curtain lifts)",
+        "smooth-scroll-lenis (with stop/start — see conflicts)"
+      ],
+      "conflictsWith": [
+        {
+          "id": "smooth-scroll-lenis",
+          "why": "the smoothed position leaks into the new route",
+          "resolve": "lenis.stop() before, scrollTo(0,{immediate:true}) during, lenis.start() after"
+        }
+      ],
+      "avoidWhen": [
+        "Back/forward navigation: a 600ms curtain on the back button is hostility — keep it under 300ms or disable it",
+        "Deep links and shared anchors (a transition must never delay comprehension)",
+        "Reduced motion: replace with an instant swap or a plain fade"
+      ],
+      "portable": {
+        "vanilla": "const cover=document.querySelector('.curtain');\nlink.addEventListener('click',async e=>{e.preventDefault();cover.dataset.state='in';await wait(600);history.pushState({},'',link.href);window.scrollTo(0,0);cover.dataset.state='out';await wait(500)})",
+        "react": "a layout-level overlay + router events; animate with CSS classes so the visual state survives the route swap"
+      },
+      "evidence": [
+        {
+          "source": "nine-to-five",
+          "where": "research/design-dna/sites/nine-to-five.md — GSAP Flip hands the yellow curtain between loader and page via data-flip-id on BOTH layers"
+        },
+        {
+          "source": "bleibtgleich",
+          "where": "digests: barba.js page transitions + data-barba containers"
+        }
+      ],
+      "verify": [
+        "No flash of the old page during the change",
+        "Scroll lands at the top of the new route",
+        "Back button is not delayed beyond ~300ms"
+      ],
+      "guards": [
+        "prefers-reduced-motion → instant swap",
+        "never trap focus behind the overlay"
+      ],
+      "initAfter": [
+        "smooth-scroll-lenis"
+      ]
+    },
+    {
+      "id": "video-as-system",
+      "name": "Video as a first-class system",
+      "family": "media",
+      "perceived": "Film plays inline as part of the page surface — not a player, not a poster with a play button, and it never stalls the page while it loads.",
+      "invariant": "Every video needs a poster, a preload tier and a retry policy decided in advance; a grid of autoplaying videos without tiers is a bandwidth incident.",
+      "parameters": [
+        {
+          "name": "preload tier",
+          "default": "metadata for all, auto for the one in view",
+          "range": "none | metadata | auto",
+          "effect": "the difference between a page that loads and one that does not"
+        },
+        {
+          "name": "retry policy",
+          "default": "3 attempts, 3s apart, only when readyState===0",
+          "range": "0–5 attempts",
+          "effect": "survives flaky mobile connections without a busy loop"
+        },
+        {
+          "name": "poster source",
+          "default": "frame 0 drawn to canvas at 0.7 quality",
+          "range": "authored still | generated frame",
+          "effect": "generated posters always match the cut and remove 20+ image assets"
+        }
+      ],
+      "requires": "`muted playsInline loop` for autoplay; a poster for every video; a visibility check before playing.",
+      "composesWith": [
+        "duotone-video-plane (the shader consumes the same video element)",
+        "scroll-scrub-pin (only if the video is scrub-driven — never both)"
+      ],
+      "conflictsWith": [
+        {
+          "id": "scroll-scrub-pin",
+          "why": "one video cannot be both autoplaying and scroll-scrubbed",
+          "resolve": "choose the owner per video; scrub needs a short, keyframe-dense clip"
+        },
+        {
+          "id": "custom-cursor-lerp",
+          "why": "`cursor:none` plus a custom cursor removes the native affordances on video controls, and controls are where users expect the system pointer",
+          "resolve": "restore the native cursor over any element with controls, and never put custom cursor states on the control bar"
+        }
+      ],
+      "avoidWhen": [
+        "The audience is on metered mobile and the video is decorative",
+        "The content must be searchable/translatable (a video is opaque to both)"
+      ],
+      "portable": {
+        "vanilla": "<video muted playsinline loop preload=\"metadata\" poster=\"poster.jpg\"><source src=\"v.mp4\" type=\"video/mp4\"></video>\n// poster from the film itself:\nv.addEventListener('loadeddata',()=>{const c=document.createElement('canvas');c.width=v.videoWidth;c.height=v.videoHeight;c.getContext('2d').drawImage(v,0,0);v.poster=c.toDataURL('image/jpeg',.7)},{once:true})",
+        "react": "a <Video> component owning preload tier + retry + IntersectionObserver play/pause; never recreate the element per render"
+      },
+      "evidence": [
+        {
+          "source": "love-and-money",
+          "where": "research/design-dna/sites/love-and-money.md — poster from frame 0 via canvas toDataURL('image/jpeg',.7) cached in a Map; preload metadata ×21 vs auto ×2; 3-attempt autoplay retry; rAF reverse playback; no HLS"
+        },
+        {
+          "source": "void-messenger",
+          "where": "13 mp4s + 22 stills carrying the site's entire sense of depth"
+        }
+      ],
+      "verify": [
+        "Total video bytes on first load are stated and bounded",
+        "No video plays off-screen",
+        "Poster appears before any video data arrives"
+      ],
+      "guards": [
+        "prefers-reduced-motion → do not autoplay",
+        "pause when off-screen or when the tab is hidden"
+      ]
+    },
+    {
+      "id": "duotone-video-plane",
+      "name": "Duotone video plane (shader)",
+      "family": "surface",
+      "perceived": "Footage is pulled into two brand colours with a soft radial falloff, so moving images read as one surface instead of a video wall.",
+      "invariant": "The two colours must map from luminance with a controllable mix, and the effect must be bypassable to a real grayscale + blend CSS fallback.",
+      "parameters": [
+        {
+          "name": "duotone mix",
+          "default": "0.85",
+          "range": "0–1",
+          "effect": "how much of the brand mapping survives over the source"
+        },
+        {
+          "name": "radius strength",
+          "default": "0.4",
+          "range": "0–1",
+          "effect": "the vignette that hides the plane's edge"
+        },
+        {
+          "name": "parallax x/y",
+          "default": "0.02",
+          "range": "0–0.1",
+          "effect": "pointer-driven drift that makes the still frame feel alive"
+        }
+      ],
+      "requires": "A texture source (video or image), a shader material with the uniforms exposed, and a CSS fallback path.",
+      "composesWith": [
+        "video-as-system (same element as the texture)",
+        "crt-overlay-stack (grain over the plane)",
+        "smooth-scroll-lenis (uniform driven from the smoothed scroll)"
+      ],
+      "conflictsWith": [],
+      "avoidWhen": [
+        "The footage carries brand colour already (duotone destroys it)",
+        "You cannot afford a WebGL context on the target devices"
+      ],
+      "portable": {
+        "vanilla": "uniforms: tMap, tDuotone, uDuotoneOpacity, uRadiusStrength, uParallaxX, uParallaxY\nfrag: vec3 base=texture2D(tMap,vUv).rgb; float l=dot(base,vec3(.299,.587,.114));\nvec3 duo=mix(uColorA,uColorB,l); gl_FragColor=vec4(mix(base,duo,uDuotoneOpacity),1.0);\n// fallback: filter:grayscale(1) + a color layer with mix-blend-mode",
+        "react": "same, in a useMemo'd material; update uniforms in useFrame, never through state"
+      },
+      "evidence": [
+        {
+          "source": "milledollars",
+          "where": "research/design-dna/sites/milledollars.md — SITE-AUTHORED plane shader: uniforms uRadiusStrength/uThumbnailOpacity/uDuotoneOpacity/uBottomGradientOpacity/uParallaxX/uParallaxY + tMap/tDuotone, black #181818 / white #FFFFFF"
+        }
+      ],
+      "verify": [
+        "Colours are exactly the tokens",
+        "Runs at 60fps on the target device",
+        "CSS fallback renders acceptably with WebGL disabled"
+      ],
+      "guards": [
+        "respect reduced motion for parallax only",
+        "dispose the texture and material on unmount"
+      ]
+    },
+    {
+      "id": "crt-overlay-stack",
+      "name": "CRT / print overlay stack",
+      "family": "surface",
+      "perceived": "The whole page sits behind a screen: faint grain, a travelling scanline, a vignette — the surface has a physical quality.",
+      "invariant": "Every layer must be pointer-events:none, fixed, and cheap; the stack is decoration and must be removable in one line.",
+      "parameters": [
+        {
+          "name": "grain opacity",
+          "default": "0.08–0.3",
+          "range": "0.03–0.4",
+          "effect": "more than 0.3 stops reading as texture and starts reading as dirt"
+        },
+        {
+          "name": "scanline period",
+          "default": "8s",
+          "range": "4–20s",
+          "effect": "a slow pass is atmosphere, a fast one is a distraction"
+        },
+        {
+          "name": "intensity per layer",
+          "default": "one layer = one job",
+          "range": "grain | scanline | interlace | vignette",
+          "effect": "four layers is the ceiling before it costs frames"
+        }
+      ],
+      "requires": "Fixed, full-bleed, pointer-events:none pseudo-elements; transform/opacity animation only; a `data-crt=\"off\"` escape hatch.",
+      "composesWith": [
+        "duotone-video-plane",
+        "marquee-ticker",
+        "scroll-scrub-pin"
+      ],
+      "conflictsWith": [],
+      "avoidWhen": [
+        "Text contrast matters more than mood (measure the contrast THROUGH the overlay)",
+        "Low-end mobile: four composited full-screen layers is real cost"
+      ],
+      "portable": {
+        "vanilla": ".crt{position:fixed;inset:0;pointer-events:none;z-index:60}\n.crt::before{content:'';position:absolute;inset:0;background-image:url(noise.png);mix-blend-mode:overlay;opacity:.3;animation:grain .5s steps(1) infinite}\n.crt::after{content:'';position:absolute;inset:0;background:#000000b3;height:clamp(2px,.1vw,3px);animation:scan 8s linear infinite}",
+        "react": "one component rendered once at the shell; never per route"
+      },
+      "evidence": [
+        {
+          "source": "px-push",
+          "where": "research/design-dna/sites/px-push.md — .wrapper:after noise mix-blend-mode:overlay opacity .3 animation foreground .5s steps(1) over 10 translate3d stops; .scanlines:before clamp(2px,.1vw,3px) #000000b3 8s linear (110vh→-200vh); :after interlace comb background-size:100% .4vw steps(60); .gloom:before backdrop-filter blur(10px) opacity .15"
+        }
+      ],
+      "verify": [
+        "Contrast of body text measured THROUGH the overlay still passes",
+        "Layer count and frame cost stated",
+        "One flag removes the whole stack"
+      ],
+      "guards": [
+        "prefers-reduced-motion → freeze the scanline, keep static grain",
+        "never intercept pointer events"
+      ]
+    },
+    {
+      "id": "fluid-type-scale",
+      "name": "Fluid type scale with px floors",
+      "family": "tokens",
+      "perceived": "Type grows and shrinks with the viewport without ever becoming unreadable or colliding — the page feels sized to the screen.",
+      "invariant": "Every fluid value needs a hard floor (and usually a ceiling); a pure vw scale passes below legibility on a small phone.",
+      "parameters": [
+        {
+          "name": "root",
+          "default": "min(12px, .694vw)",
+          "range": "min(10px,.6vw)–min(16px,.9vw)",
+          "effect": "the whole page's scale in one number"
+        },
+        {
+          "name": "floor",
+          "default": "max(<px>, <rem>)",
+          "range": "any",
+          "effect": "the accessibility floor; this is non-negotiable"
+        },
+        {
+          "name": "steps",
+          "default": "8 steps",
+          "range": "5–10",
+          "effect": "fewer steps = more discipline; more steps = more room"
+        }
+      ],
+      "requires": "A root font-size rule and one wrapper per value: `max(<px floor>, <fluid value>)`.",
+      "composesWith": [
+        "axis-driven-layout (same philosophy, different driver)",
+        "line-mask-reveal (line heights must be unitless so they follow)"
+      ],
+      "conflictsWith": [],
+      "avoidWhen": [
+        "Numbers or code that must align (fluid breaks monospace alignment) — fix those to px"
+      ],
+      "portable": {
+        "vanilla": "html{font-size:min(12px,.6944444444vw)}\n:root{--gutter:max(15px,3rem);--h1:max(52px,6.4rem)}\n/* 1rem = 12px @1728w, 10px @1440w */",
+        "react": "globals.css only; expose the steps as --step-N tokens"
+      },
+      "evidence": [
+        {
+          "source": "studio-lumio",
+          "where": "research/design-dna/sites/studio-lumio.md — html{font-size:min(12px,.6944444444vw)} with every consumer in max(<px>,<rem>)"
+        },
+        {
+          "source": "cominvi",
+          "where": "research/design-dna/sites/cominvi.md — --size-container:clamp(992px,100vw,1920px) and --size-font:calc(container/(1440/16)); 11.75em display"
+        },
+        {
+          "source": "bleibtgleich",
+          "where": "one ratio (14.4) drives every value: calc(<design-px>rem/ratio)"
+        }
+      ],
+      "verify": [
+        "Nothing below 12px effective at 320px wide",
+        "200% browser zoom does not break layout",
+        "Fluid values never produce a fractional-pixel blur on body text"
+      ],
+      "guards": [
+        "px floors",
+        "test at 320px and 2560px, and at 200% zoom"
+      ]
+    },
+    {
+      "id": "axis-driven-layout",
+      "name": "One-number layout driver",
+      "family": "layout",
+      "perceived": "Everything on the page is visibly the same system — spacing, type and components all move together, so the design reads as designed rather than assembled.",
+      "invariant": "One number defines the design width; every size is a function of it. Change the number and the whole design scales coherently.",
+      "parameters": [
+        {
+          "name": "scale-ratio",
+          "default": "14.4 (= design width ÷ 100)",
+          "range": "8–20",
+          "effect": "the single source of truth"
+        },
+        {
+          "name": "ratio size",
+          "default": "0.25rem (stroke)",
+          "range": "1–4px equivalent",
+          "effect": "hairlines scale with everything else or they look pasted on"
+        }
+      ],
+      "requires": "CSS custom properties and the discipline to express EVERY length as calc(<design-px>rem / ratio).",
+      "composesWith": [
+        "fluid-type-scale (complementary: one sets the driver, the other the floors)"
+      ],
+      "conflictsWith": [],
+      "avoidWhen": [
+        "Third-party components ship fixed px (they will not scale with the system — accept or wrap)"
+      ],
+      "portable": {
+        "vanilla": "html{font-size:1vw}\n:root{--ratio:14.4;--cell:calc(162rem/var(--ratio));--stroke:calc(.25rem/var(--ratio));--h1:calc(90rem/var(--ratio))}\n@media(max-width:768px){:root{--ratio:3.93}}",
+        "react": "tokens only; no component awareness needed"
+      },
+      "evidence": [
+        {
+          "source": "bleigtgleich",
+          "where": "---global--scale-ratio:14.4 desktop / 3.93 mobile with html{font-size:1vw} and ---h1--size:calc(90rem/ratio)"
+        }
+      ],
+      "verify": [
+        "Changing the ratio rescales the entire page coherently",
+        "No hard-coded px lengths outside the token block"
+      ],
+      "guards": [
+        "a px floor for small text",
+        "document the design width the ratio assumes"
+      ]
+    },
+    {
+      "id": "token-easing-library",
+      "name": "Named easing/duration token library",
+      "family": "tokens",
+      "perceived": "Nothing is inconsistent — every transition on the page shares a small family of curves, which is what 'polished' actually is.",
+      "invariant": "Motion values are TOKENS, not literals: the same bezier is reused by CSS and by any JS animation library by name.",
+      "parameters": [
+        {
+          "name": "n family",
+          "default": "4–6 curves",
+          "range": "3–18",
+          "effect": "fewer is more disciplined; >8 and nobody can tell them apart"
+        },
+        {
+          "name": "durations",
+          "default": "fast .21s / default .42s / slow 1.32s",
+          "range": "any",
+          "effect": "three speeds covers almost every interaction"
+        },
+        {
+          "name": "enter/leave asymmetry",
+          "default": "enter slower than leave",
+          "range": "e.g. .45s in / .2s out",
+          "effect": "an under-appreciated tell of quality"
+        }
+      ],
+      "requires": "`:root` custom properties, and — where a JS library animates — that library reading the same names.",
+      "composesWith": [
+        "every motion mechanism: they consume the tokens instead of inventing curves"
+      ],
+      "conflictsWith": [],
+      "avoidWhen": [
+        "Nothing — this is the cheapest quality upgrade available"
+      ],
+      "portable": {
+        "vanilla": ":root{--ease-out:cubic-bezier(.19,1,.22,1);--ease-in-out:cubic-bezier(.76,0,.24,1);--t-fast:.21s;--t-base:.42s;--t-slow:1.32s}\n.btn{transition:transform var(--t-fast) var(--ease-out)}",
+        "react": "same tokens; read them via getComputedStyle when a JS animation needs the curve"
+      },
+      "evidence": [
+        {
+          "source": "studio-lumio",
+          "where": "research/design-dna/sites/studio-lumio.md — 18-entry --ease-* library that GSAP then calls BY NAME (defaults:{duration:1.35,ease:'ease-in-out-quint'})"
+        },
+        {
+          "source": "milledollars",
+          "where": "18 named easing tokens, --ease-in-quad … --ease-in-out-circ"
+        },
+        {
+          "source": "lisa-locomotive",
+          "where": "enter .45s / leave .2s with cubic-bezier(.23,1,.32,1)"
+        }
+      ],
+      "verify": [
+        "grep for cubic-bezier literals in components returns nothing outside the token block",
+        "Every JS animation references a token or a documented library ease"
+      ],
+      "guards": [
+        "reduced motion overrides the durations, not the curves"
+      ]
+    }
+  ]
+}

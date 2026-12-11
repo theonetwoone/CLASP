@@ -1,0 +1,66 @@
+{
+  "schemaVersion": 1,
+  "pack": "know-how",
+  "version": "1.0.0",
+  "entries": [
+    {
+      "id": "knowhow.debugging-discipline.reproduce-then-isolate",
+      "domain": "debugging-discipline",
+      "capsuleHint": "knowhow.debugging-discipline",
+      "title": "Reproduce, isolate, then falsify exactly one hypothesis",
+      "tier": ["notch", "grasp", "enact"],
+      "receivers": [
+        { "band": "B0", "tier": "strong", "note": "one line names the discipline that a strong receiver otherwise skips" },
+        { "band": "B1", "tier": "strong", "note": "why one hypothesis per edit is the whole method" },
+        { "band": "B2", "tier": "weak", "note": "the ordered loop: reproduce, halve, predict, falsify, revert" },
+        { "band": "B3", "tier": "weak", "note": "the failure modes (flaky, masked error, stale output) that waste a debugging run" }
+      ],
+      "cue": {
+        "triggers": [
+          "\"debug\"",
+          "\"debugging\"",
+          "\"not working\"",
+          "\"doesn't work\"",
+          "\"broken\"",
+          "\"failing\"",
+          "\"bug\"",
+          "\"flaky\"",
+          "\"crash\"",
+          "\"stack trace\"",
+          "\"why does\""
+        ],
+        "vetoes": [
+          "\"write a test\"",
+          "\"test plan\"",
+          "\"install\"",
+          "\"configure\"",
+          "\"research why\""
+        ],
+        "when": "something observable is wrong and the cause is not yet known. Not when the ask is to author a test, install, configure, or research a topic."
+      },
+      "grasp": "Understanding the cause is a separate step from removing the symptom, and the only thing separating them is a reproducer you ran twice. One hypothesis, one edit, one result: an edit that fixes two suspected causes attributes nothing.",
+      "enact": [
+        "Reproduce it manually and capture the exact failing input and the exact wrong output or error. No reproducer means no diagnosis — say that first.",
+        "Run the reproducer again: the same failure twice is a deterministic bug; different failures mean the flake is the subject, which is a different task.",
+        "Cut the input in half until the failure disappears; the last input that still fails is the minimal case, and it usually names the cause.",
+        "Write ONE hypothesis as a sentence with a prediction: \"if X is the cause, then changing Y alone makes the failure move or succeed\".",
+        "Run the cheapest read that would show the hypothesis false — a log line, one print, one focused read. Finding what would DISPROVE it is the work.",
+        "Fix, then run the same reproducer: it must pass. Revert the fix and run again: the failure must return. Two runs, or you fixed something else.",
+        "Only then widen: re-read the original report and check whether the symptom you removed is the one that was reported."
+      ],
+      "exact": [
+        { "kind": "constant", "value": "Three changes in one edit means no attribution: if the reproducer goes green you cannot say which of the 3 mattered, and 1 of them is now unverified." },
+        { "kind": "constant", "value": "\"It fails on the second run\" is a state or ordering bug, not a flake; \"it fails 1 in 20\" needs a loop count, not another re-run." },
+        { "kind": "constant", "value": "A fix that moves the symptom (error → a 2nd error, crash → wrong value) is a partial cause: the 1st error was masking the 2nd." },
+        { "kind": "constant", "value": "Cache, stale build output, and a previous run's artifact produce a failure that a re-run does not reproduce; delete the artifact and re-run before believing the green." },
+        { "kind": "calibration", "value": "\"It works now\" with no reproducer re-run is a claim about an unobserved run — report it as unverified." }
+      ],
+      "links": [
+        { "id": "knowhow.coding-craft.test-that-catches-the-bug", "relation": "grounds", "statement": "the reproducer becomes permanent evidence only as a test that can fail" },
+        { "id": "knowhow.honest-verification.green-test-boundary", "relation": "constrains", "statement": "caps what a post-fix green is allowed to claim" },
+        { "id": "knowhow.research-rigor.primary-source-first", "relation": "recovers", "statement": "when the cause is external behaviour, the primary source is the recovery move" }
+      ],
+      "notch": "Twice-reproduced, one hypothesis, one edit; revert the fix to prove the cause."
+    }
+  ]
+}

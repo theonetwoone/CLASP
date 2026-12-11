@@ -1,0 +1,64 @@
+{
+  "schemaVersion": 1,
+  "pack": "know-how",
+  "version": "1.0.0",
+  "entries": [
+    {
+      "id": "knowhow.research-rigor.primary-source-first",
+      "domain": "research-rigor",
+      "capsuleHint": "knowhow.research-rigor",
+      "title": "Primary beats secondary, and a snippet proves almost nothing",
+      "tier": ["notch", "grasp", "enact"],
+      "receivers": [
+        { "band": "B0", "tier": "strong", "note": "the nudge tells a strong receiver which artifact to open first" },
+        { "band": "B1", "tier": "strong", "note": "why a snippet is not a source" },
+        { "band": "B2", "tier": "weak", "note": "the ordered search → open → anchor → attack loop" },
+        { "band": "E", "tier": "weak", "note": "what an anchor has to contain to be checkable" }
+      ],
+      "cue": {
+        "triggers": [
+          "\"source\"",
+          "\"sources\"",
+          "\"research\"",
+          "\"cite\"",
+          "\"citation\"",
+          "\"verify the claim\"",
+          "\"fact check\"",
+          "\"search snippet\"",
+          "\"which version\"",
+          "\"is it true\"",
+          "\"look up\""
+        ],
+        "vetoes": [
+          "\"source file\"",
+          "\"source code in this repo\"",
+          "\"data source config\""
+        ],
+        "when": "an external claim, version, or figure is established from sources. Not when the source in question is a local file or a configured data source."
+      },
+      "grasp": "A search snippet is selected from a page for query relevance, so it drops the negation, the version and the date. The primary artifact — the standard, the changelog, the source line, the raw response — is the claim; anything reporting on it is a reading of the claim.",
+      "enact": [
+        "Name what would be primary for THIS claim: the spec or RFC, the changelog, the source line, the raw API response, the filing, the dataset.",
+        "Open the full page and find the sentence in context. A snippet showing a thing exists does not show how it behaves.",
+        "Record the anchor: the exact quoted sentence, the URL or path, the version or date, and today's date for a living page.",
+        "Attack the claim — what would make it false? Look for that first. Two sources agreeing because both copy one origin is one source.",
+        "Separate observation from inference in the answer, and say which claims could not be checked and why.",
+        "If the primary is unreachable, say so and mark the claim secondary; never silently promote the secondary to proof."
+      ],
+      "exact": [
+        { "kind": "quote", "value": "Search snippets are query-biased and frequently omit \"not\", \"deprecated as of\", \"only for\", and beta or release conditions." },
+        { "kind": "constant", "value": "Two links that share wording are 1 source with 2 URLs: find the origin, then say what the second one actually adds." },
+        { "kind": "constant", "value": "For version behaviour the release note or changelog is primary; a tutorial written 6 months before the release is a guess with a date on it." },
+        { "kind": "constant", "value": "For a living page, record the access date: an undated claim about software behaviour is unfalsifiable 1 year later." },
+        { "kind": "constant", "value": "\"Exists\" and \"works\" are 2 different claims: a snippet can prove a page mentions a feature, and that is all it proves." },
+        { "kind": "uncertainty", "value": "A claim not found in any primary source after 2 independent searches is reported as unverified, never as verified-by-absence." }
+      ],
+      "links": [
+        { "id": "knowhow.honest-verification.green-test-boundary", "relation": "explains", "statement": "the same boundary rule, for a source instead of a test result" },
+        { "id": "knowhow.debugging-discipline.reproduce-then-isolate", "relation": "implements", "statement": "\"attack the claim\" is falsification applied to a document" },
+        { "id": "knowhow.output-quality.readable-output-defaults", "relation": "constrains", "statement": "an answer that cites without anchors fails the same standard as an unreadable one" }
+      ],
+      "notch": "Open the full source; a snippet drops the negation, version and date — anchor the claim."
+    }
+  ]
+}

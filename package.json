@@ -1,0 +1,119 @@
+{
+  "name": "clasp",
+  "version": "0.1.0",
+  "private": true,
+  "license": "SEE LICENSE IN LICENSE",
+  "description": "CLASP — model-driven coding/agent framework (Electron desktop)",
+  "main": "dist/main/index.js",
+  "scripts": {
+    "build": "tsc && node scripts/build-windows-desktop.js && node scripts/build-provenance.js",
+    "start": "npm run build && node scripts/start-electron.js",
+    "sidecar": "node dist/server/headless-server.js",
+    "dev:mcp": "npm run build && node scripts/start-electron.js --mcp-dev-full-control",
+    "launch": "node scripts/ensure-and-launch.js",
+    "sync:installed": "node scripts/sync-installed.js",
+    "shortcut": "node scripts/ensure-icon-ico.js && powershell -NoProfile -ExecutionPolicy Bypass -File scripts/install-shortcuts.ps1",
+    "install:shell": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/install-shell.ps1",
+    "dist": "npm run build && node scripts/ensure-icon-ico.js && electron-builder --win && npm run install:shell",
+    "pack": "npm run build && node scripts/ensure-icon-ico.js && electron-builder --dir && npm run install:shell && node scripts/sync-installed.js",
+    "icon": "node scripts/build-icon-svg.js && tsc -p tsconfig.json && electron dist/scripts/render-icon.js && node scripts/ensure-icon-ico.js",
+    "smoke": "node dist/scripts/smoke.js",
+    "verify:harness": "node scripts/verify-harness.js",
+    "probe:memory": "node --expose-gc scripts/engine-memory-probe.cjs",
+    "smoke:ui": "node dist/scripts/smoke-ui.js",
+    "smoke:scout": "node dist/scripts/smoke-scout.js",
+    "smoke:benchmark": "node dist/scripts/smoke-benchmark.js",
+    "check:contracts": "node dist/scripts/contract-check.js",
+    "check:ingest": "node dist/scripts/ingest-job-check.js",
+    "benchmark:validate": "node dist/scripts/benchmark.js validate",
+    "benchmark:prepare": "node dist/scripts/benchmark.js prepare",
+    "benchmark:configure": "node dist/scripts/benchmark.js configure",
+    "benchmark:execute": "node dist/scripts/benchmark-execute.js execute",
+    "benchmark:judge": "node dist/scripts/benchmark-execute.js judge",
+    "benchmark:report": "node dist/scripts/benchmark.js report",
+    "benchmark:serve": "node dist/scripts/benchmark.js serve",
+    "calibration:mcp": "node dist/scripts/benchmark-execute.js calibrate",
+    "calibration:status:mcp": "node dist/scripts/benchmark-execute.js peel-status",
+    "calibration:abort:mcp": "node dist/scripts/benchmark-execute.js peel-abort",
+    "calibration:preflight": "node dist/scripts/calibration-preflight.js",
+    "mcp:live": "node dist/scripts/mcp-live.js",
+    "shots": "npm run build && electron dist/scripts/screenshot.js",
+    "shots:ide": "npm run build && electron dist/scripts/ide-shot.js"
+  },
+  "devDependencies": {
+    "@types/express": "^5.0.6",
+    "@types/node": "^20.11.0",
+    "@types/pdf-parse": "^1.1.5",
+    "@types/sql.js": "^1.4.11",
+    "electron": "^31.0.0",
+    "electron-builder": "^24.13.3",
+    "typescript": "^5.4.0"
+  },
+  "build": {
+    "appId": "it.cystyle.clasp",
+    "productName": "CLASP",
+    "electronDist": "node_modules/electron/dist",
+    "files": [
+      "dist/**",
+      "src/renderer/**",
+      "assets/**",
+      "LICENSE",
+      "RELEASE.md",
+      "scripts/ensure-and-launch.js",
+      "scripts/launch-clasp.vbs",
+      "scripts/launch-clasp.cmd",
+      "scripts/install-shortcuts.ps1",
+      "scripts/install-shell.ps1",
+      "scripts/clasp.cmd",
+      "scripts/ensure-icon-ico.js"
+    ],
+    "directories": {
+      "buildResources": "assets",
+      "output": "release"
+    },
+    "extraResources": [
+      {
+        "from": "scripts/clasp.cmd",
+        "to": "clasp.cmd"
+      },
+      {
+        "from": "scripts/design-dna",
+        "to": "design-dna"
+      }
+    ],
+    "win": {
+      "target": [
+        "nsis",
+        "dir"
+      ],
+      "icon": "assets/icon.ico"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "CLASP",
+      "installerIcon": "assets/icon.ico",
+      "uninstallerIcon": "assets/icon.ico",
+      "include": "build/installer.nsh"
+    },
+    "mac": {
+      "icon": "assets/icon.png"
+    },
+    "linux": {
+      "icon": "assets/icon.png",
+      "category": "Development"
+    }
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.30.0",
+    "ajv": "^8.20.0",
+    "docx": "^9.10.0",
+    "exceljs": "^4.4.0",
+    "pdf-parse": "^2.4.5",
+    "pptxgenjs": "^4.0.1",
+    "sql.js": "^1.14.1",
+    "zod": "^4.4.3"
+  }
+}

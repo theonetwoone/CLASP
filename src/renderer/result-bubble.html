@@ -1,0 +1,233 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>CLASP</title>
+  <style>
+    :root { color-scheme: dark; }
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0; height: 100%; overflow: hidden;
+      background: transparent;
+      font-family: "Cascadia Mono", "JetBrains Mono", Consolas, monospace;
+    }
+    body {
+      display: grid;
+      place-items: stretch;
+      padding: 10px 12px 18px;
+      opacity: 1;
+      transition: opacity 700ms ease;
+    }
+    body.is-fading { opacity: 0; pointer-events: none; }
+    .bubble {
+      position: relative;
+      display: grid;
+      grid-template-rows: auto minmax(0, 1fr) auto;
+      gap: 8px;
+      min-height: 0;
+      padding: 12px 12px 10px;
+      background: #12140f;
+      color: #e6e7da;
+      border: 3px solid #caff00;
+      box-shadow: 6px 6px 0 #090a08;
+    }
+    .bubble::after {
+      content: "";
+      position: absolute;
+      width: 18px; height: 18px;
+      background: #12140f;
+      border-right: 3px solid #caff00;
+      border-bottom: 3px solid #caff00;
+      transform: rotate(45deg);
+    }
+    /* Above mascot → tail points down toward HUD */
+    body[data-side="above"] {
+      padding: 10px 12px 18px;
+    }
+    body[data-side="above"] .bubble::after {
+      bottom: -12px;
+      top: auto;
+      left: 50%;
+      margin-left: -9px;
+    }
+    /* Below mascot → tail points up toward HUD */
+    body[data-side="below"] {
+      padding: 18px 12px 10px;
+    }
+    body[data-side="below"] .bubble::after {
+      top: -12px;
+      bottom: auto;
+      left: 50%;
+      margin-left: -9px;
+      border-right: none;
+      border-bottom: none;
+      border-left: 3px solid #caff00;
+      border-top: 3px solid #caff00;
+    }
+    .top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .eyebrow {
+      font: 900 10px/1 monospace;
+      letter-spacing: 1.6px;
+      text-transform: uppercase;
+      color: #caff00;
+    }
+    .auto-toggle {
+      border: 2px solid #353830;
+      background: #1a1c16;
+      color: #c8cbbf;
+      font: 900 9px/1 monospace;
+      letter-spacing: 0.6px;
+      text-transform: uppercase;
+      padding: 5px 7px;
+      cursor: pointer;
+      box-shadow: 2px 2px 0 #353830;
+    }
+    .auto-toggle.on {
+      background: #caff00;
+      color: #090a08;
+      border-color: #090a08;
+      box-shadow: 2px 2px 0 #090a08;
+    }
+    #text {
+      margin: 0;
+      min-height: 0;
+      overflow: auto;
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+      font: 13px/1.45 inherit;
+      color: #d5d8cc;
+    }
+    .actions {
+      display: flex;
+      justify-content: flex-end;
+      gap: 6px;
+    }
+    button.act {
+      border: 2px solid #090a08;
+      background: #e6e7da;
+      color: #090a08;
+      font: 900 10px/1 monospace;
+      letter-spacing: .8px;
+      text-transform: uppercase;
+      padding: 7px 10px;
+      cursor: pointer;
+      box-shadow: 3px 3px 0 #caff00;
+    }
+    button.act:hover { background: #caff00; }
+    button.act:active { transform: translate(2px, 2px); box-shadow: none; }
+    button.act.primary { background: #caff00; }
+  </style>
+</head>
+<body data-side="above">
+  <div class="bubble" role="status" aria-live="polite">
+    <div class="top">
+      <div class="eyebrow" id="eyebrow">RESULT</div>
+      <button type="button" class="auto-toggle" id="autoHide" title="Fade away after ~18s unless you hover">Auto-hide</button>
+    </div>
+    <pre id="text"></pre>
+    <div class="actions">
+      <button type="button" class="act" id="dismiss">Dismiss</button>
+      <button type="button" class="act primary" id="sandbox" hidden>Open Live</button>
+    </div>
+  </div>
+  <script>
+    (() => {
+      const AUTO_KEY = "clasp.bubble.autoHide";
+      const FADE_MS = 18000;
+      let payload = { text: "", title: "Result", url: "", side: "above" };
+      let autoHide = localStorage.getItem(AUTO_KEY) !== "0";
+      let hideTimer = null;
+      let fading = false;
+
+      const textEl = document.getElementById("text");
+      const eye = document.getElementById("eyebrow");
+      const sandboxBtn = document.getElementById("sandbox");
+      const autoBtn = document.getElementById("autoHide");
+
+      function paintAuto() {
+        autoBtn.classList.toggle("on", autoHide);
+        autoBtn.setAttribute("aria-pressed", autoHide ? "true" : "false");
+        autoBtn.textContent = autoHide ? "Auto-hide · on" : "Auto-hide · off";
+      }
+
+      function cancelFade() {
+        fading = false;
+        document.body.classList.remove("is-fading");
+        if (hideTimer) {
+          clearTimeout(hideTimer);
+          hideTimer = null;
+        }
+      }
+
+      function scheduleHide() {
+        cancelFade();
+        if (!autoHide) return;
+        hideTimer = setTimeout(() => {
+          fading = true;
+          document.body.classList.add("is-fading");
+          setTimeout(() => {
+            if (fading) window.close();
+          }, 750);
+        }, FADE_MS);
+      }
+
+      function bumpActivity() {
+        if (fading) {
+          document.body.classList.remove("is-fading");
+          fading = false;
+        }
+        scheduleHide();
+      }
+
+      document.getElementById("dismiss").onclick = () => window.close();
+      sandboxBtn.onclick = () => {
+        if (payload.url) {
+          try {
+            window.open(payload.url, "_blank", "noopener,noreferrer");
+          } catch (_) {}
+        }
+        document.title = "CLASP_BUBBLE_OPEN_LIVE";
+        window.close();
+      };
+
+      autoBtn.onclick = () => {
+        autoHide = !autoHide;
+        localStorage.setItem(AUTO_KEY, autoHide ? "1" : "0");
+        paintAuto();
+        bumpActivity();
+      };
+
+      document.body.addEventListener("mouseenter", bumpActivity);
+      document.body.addEventListener("mousemove", bumpActivity);
+      document.body.addEventListener("mousedown", bumpActivity);
+      document.body.addEventListener("keydown", bumpActivity);
+      document.body.addEventListener("focusin", bumpActivity);
+
+      window.__presentBubble = (p) => {
+        payload = {
+          text: String(p?.text || ""),
+          title: String(p?.title || "Result"),
+          url: String(p?.url || ""),
+          side: p?.side === "below" ? "below" : "above",
+        };
+        eye.textContent = payload.title;
+        textEl.textContent = payload.text || "(empty)";
+        document.body.dataset.side = payload.side;
+        sandboxBtn.hidden = !payload.url;
+        document.title = payload.title + " — CLASP";
+        document.body.classList.remove("is-fading");
+        fading = false;
+        paintAuto();
+        scheduleHide();
+      };
+
+      paintAuto();
+    })();
+  </script>
+</body>
+</html>

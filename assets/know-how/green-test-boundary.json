@@ -1,0 +1,63 @@
+{
+  "schemaVersion": 1,
+  "pack": "know-how",
+  "version": "1.0.0",
+  "entries": [
+    {
+      "id": "knowhow.honest-verification.green-test-boundary",
+      "domain": "honest-verification",
+      "capsuleHint": "knowhow.honest-verification",
+      "title": "What a green check proves, and what it does not",
+      "tier": ["notch", "grasp", "enact"],
+      "receivers": [
+        { "band": "B0", "tier": "strong", "note": "the nudge is the whole instruction for a strong receiver" },
+        { "band": "B1", "tier": "strong", "note": "one command, one tree — the scope of the fact" },
+        { "band": "B2", "tier": "weak", "note": "ordered steps for reporting a result honestly" },
+        { "band": "E", "tier": "weak", "note": "the shapes of a green result that proves nothing" }
+      ],
+      "cue": {
+        "triggers": [
+          "\"done\"",
+          "\"finished\"",
+          "\"complete\"",
+          "\"tests pass\"",
+          "\"all green\"",
+          "\"it works\"",
+          "\"verified\"",
+          "\"prove it\"",
+          "\"evidence\"",
+          "\"did you test\""
+        ],
+        "vetoes": [
+          "\"write a test\"",
+          "\"which tests exist\"",
+          "\"green test\""
+        ],
+        "when": "a result is about to be reported as done, verified, or working. Not when the ask is to author or list tests."
+      },
+      "grasp": "A green result is a fact about one command on one tree. It is evidence for exactly what that command covers and silent about everything else — the rendered result, the environment you did not run in, and the branch you never entered.",
+      "enact": [
+        "State the command and the exit code; that pair is the evidence.",
+        "Say what it covers in one clause (\"tsc over src/ only\", \"the unit suite, network stubbed\") and what it cannot see.",
+        "Baseline first: run it on the unchanged tree and record the result — a check that was already red is not evidence about your change.",
+        "If nothing was run, write unverified. Never write \"should work\", \"appears to\", or \"tests pass\" for a command that did not run.",
+        "Keep the FIRST failure line from a long output, not the tail.",
+        "Label each unverified claim as unverified, with the reason it could not be checked."
+      ],
+      "exact": [
+        { "kind": "constant", "value": "A runner that finds no tests reports success while executing 0 tests; a skipped or empty suite is not a pass." },
+        { "kind": "constant", "value": "A green unit suite with a stub proves nothing about the real network path, the real filesystem, or the render — 3 paths a stub replaces." },
+        { "kind": "constant", "value": "A suite that was also green before the change proves the change did not break the covered paths — that is 1 fact, and it is all it proves." },
+        { "kind": "constant", "value": "Exit code 0 from a wrapper (npm, pnpm, make) does not prove the inner command ran; read the output for the inner line." },
+        { "kind": "quote", "value": "An \"all checks passed\" summary with no command, no exit code and no first failing line is a claim, not a receipt." },
+        { "kind": "calibration", "value": "An unverified claim stated as verified is a worse defect than 1 red check: the red one is visible." }
+      ],
+      "links": [
+        { "id": "knowhow.coding-craft.test-that-catches-the-bug", "relation": "explains", "statement": "the writing half: how to make the green mean something" },
+        { "id": "knowhow.debugging-discipline.reproduce-then-isolate", "relation": "grounds", "statement": "the reproducer is the same evidence discipline applied to a known-cause bug" },
+        { "id": "knowhow.research-rigor.primary-source-first", "relation": "executes", "statement": "read the primary artifact — here, the command's own output" }
+      ],
+      "notch": "Green means that command exited 0 on this tree — name what it does NOT cover."
+    }
+  ]
+}

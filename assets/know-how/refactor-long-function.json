@@ -1,0 +1,62 @@
+{
+  "schemaVersion": 1,
+  "pack": "know-how",
+  "version": "1.0.0",
+  "entries": [
+    {
+      "id": "knowhow.coding-craft.refactor-long-function",
+      "domain": "coding-craft",
+      "capsuleHint": "knowhow.coding-craft",
+      "title": "Refactor a long function without moving the bug",
+      "tier": ["notch", "grasp", "enact"],
+      "receivers": [
+        { "band": "B0", "tier": "strong", "note": "the cue is the whole nudge for a receiver that reconstructs from cue+grasp" },
+        { "band": "B1", "tier": "strong", "note": "grasp alone names the proof obligation" },
+        { "band": "B2", "tier": "weak", "note": "ordered steps the weak receiver executes instead of inventing a seam order" },
+        { "band": "E", "tier": "weak", "note": "anchors stay cold unless the seam choice is disputed" }
+      ],
+      "cue": {
+        "triggers": [
+          "\"refactor\"",
+          "\"extract method\"",
+          "\"extract function\"",
+          "refactoring",
+          "\"long function\"",
+          "\"300-line\"",
+          "\"split\"",
+          "\"break up\"",
+          "\"clean up\"",
+          "\"too long\""
+        ],
+        "vetoes": [
+          "\"refactor the test suite\"",
+          "\"explain the function\"",
+          "\"review the function\"",
+          "\"rename only\""
+        ],
+        "when": "the ask moves statements inside one function into named pieces. Not when the ask only reads, explains, reviews, renames, or sizes it."
+      },
+      "grasp": "Extraction moves statements, so the only proof it was behaviour-preserving is that the check gave the same result before and after. Choose the seams against that check, not against taste, and put one guard at the call site instead of scattering early returns.",
+      "enact": [
+        "Run the project's own check and record its exact result as the baseline before the first edit; a check that was already red is not evidence.",
+        "Find the write points: which locals the function assigns more than once, and at which statement. A parameter and a return value replace ONE assignment — a second write point is either returned through a struct or the extracted piece is wrong.",
+        "Write every throw/early-return path as `<condition> → <effect>` in execution order. If one effect is missing after extraction, the check has nothing to catch it and you changed behaviour.",
+        "Name one seam by what it returns and one by what it does; pass exactly the inputs that seam reads, never the whole function's variable set.",
+        "Check the call site: exactly one validation block, one progress line or counter update, one exit. An extracted function that validates again is a refusal the user did not ask for.",
+        "Run the SAME command from step 1 and compare exit codes and first failing line, not prose. If it cannot be run, say so in the report and say the refactor is unverified."
+      ],
+      "exact": [
+        { "kind": "threshold", "value": "300 lines is a size observation, not a criterion: 300 lines that are one data pipeline with two clear phases already has its seams." },
+        { "kind": "constant", "value": "Pure move vs behaviour change: a pure extraction adds 1 call frame and 1 name; anything that also adds a null check, a retry, or a log line is a behaviour change and must be reported as one." },
+        { "kind": "constant", "value": "A seam that wraps one statement and is called once buys a name, not a smaller function — the statement count at the call site must go DOWN." },
+        { "kind": "threshold", "value": "Nesting depth, not length, is the countable number: `else if` chains and callback pyramids are counted by depth; a function longer than one screen is a readability claim." }
+      ],
+      "links": [
+        { "id": "knowhow.coding-craft.test-that-catches-the-bug", "relation": "grounds", "statement": "the before/after check that proves the extraction is only evidence if it can fail" },
+        { "id": "knowhow.honest-verification.green-test-boundary", "relation": "constrains", "statement": "limits what the green result is allowed to be reported as proving" },
+        { "id": "knowhow.coding-craft.naming-carries-the-contract", "relation": "explains", "statement": "why the extracted seam's name is the seam's interface" }
+      ],
+      "notch": "Move one seam, one guard at the call site, same check green before and after."
+    }
+  ]
+}

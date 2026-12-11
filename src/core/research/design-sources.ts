@@ -1,0 +1,258 @@
+/**
+ * Curated frontend / app-design research routing (from clasp-ide Variated
+ * research-sources, itself distilled from deep-research-report.md).
+ * Galleries for style-first, pattern libs for UI problems, design systems for
+ * implementation fidelity, niche libs for verticals.
+ */
+
+export type DesignResearchCategory =
+  | "gallery"
+  | "patterns"
+  | "design-systems"
+  | "typography"
+  | "color"
+  | "motion"
+  | "accessibility"
+  | "ecommerce"
+  | "dashboards"
+  | "forms";
+
+export interface DesignResearchRoute {
+  category: DesignResearchCategory;
+  label: string;
+  reason: string;
+  domains: string[];
+  whenToUse: string[];
+  bestFor: string[];
+}
+
+interface DesignSourceBucket {
+  label: string;
+  reason: string;
+  domains: string[];
+  whenToUse: string[];
+  bestFor: string[];
+}
+
+export const DESIGN_RESEARCH_CATALOG: Record<DesignResearchCategory, DesignSourceBucket> = {
+  gallery: {
+    label: "Design Galleries & Awards",
+    reason: "Style language, visual tone, and standout craft references.",
+    domains: [
+      "godly.website",
+      "bestwebsite.gallery",
+      "awwwards.com",
+      "cssdesignawards.com",
+      "siteinspire.com",
+      "land-book.com",
+      "onepagelove.com",
+    ],
+    whenToUse: [
+      "Style-first or aesthetic-first briefs",
+      "Need strong visual references before components",
+    ],
+    bestFor: ["overall visual direction", "hero mood", "art direction"],
+  },
+  patterns: {
+    label: "UI Pattern Libraries & Flows",
+    reason: "UI problems, page types, and interaction patterns.",
+    domains: [
+      "mobbin.com",
+      "pageflows.com",
+      "ui-patterns.com",
+      "uipatterns.io",
+      "refero.design",
+      "unsection.com",
+      "navbar.gallery",
+    ],
+    whenToUse: [
+      "Pattern-first or flow-first briefs",
+      "Onboarding, checkout, nav, pricing, dashboard, components",
+    ],
+    bestFor: ["flows", "components", "page types", "interaction patterns"],
+  },
+  "design-systems": {
+    label: "Design Systems",
+    reason: "Implementation-adjacent component behavior and system patterns.",
+    domains: [
+      "m3.material.io",
+      "fluent2.microsoft.design",
+      "primer.style",
+      "atlassian.design",
+      "spectrum.adobe.com",
+      "designsystem.dk",
+    ],
+    whenToUse: [
+      "App-like, dashboard-heavy, or system-oriented work",
+      "Need reliable component/layout behavior over pure aesthetic",
+    ],
+    bestFor: ["component behavior", "layout systems", "tokens", "product UI"],
+  },
+  typography: {
+    label: "Typography References",
+    reason: "Font pairing, editorial tone, type personality.",
+    domains: ["fonts.google.com", "typewolf.com", "fontsinuse.com", "fonts.adobe.com"],
+    whenToUse: [
+      "Editorial, luxury, Swiss, magazine, or strong brand tone",
+      "Need concrete font names and pairings",
+    ],
+    bestFor: ["font pairings", "brand tone", "editorial direction"],
+  },
+  color: {
+    label: "Color Systems & Palette Tools",
+    reason: "Palette, contrast, token-ready color scales.",
+    domains: ["color.adobe.com", "coolors.co", "radix-ui.com", "m3.material.io"],
+    whenToUse: [
+      "Color/palette/gradient mentioned",
+      "Need accessible or systematic color choices",
+    ],
+    bestFor: ["palette direction", "color systems", "contrast-aware scales"],
+  },
+  motion: {
+    label: "Motion & Interaction References",
+    reason: "Motion language and interaction craft.",
+    domains: ["tympanus.net", "gsap.com", "lottiefiles.com", "web.dev"],
+    whenToUse: [
+      "Animation, scroll effects, hover, microinteractions",
+      "Need how-it-moves references, not just static visuals",
+    ],
+    bestFor: ["microinteractions", "scroll behavior", "hover effects"],
+  },
+  accessibility: {
+    label: "Accessibility Guidance",
+    reason: "A11y, contrast, keyboard, reduced motion — standards-backed.",
+    domains: [
+      "w3.org",
+      "webaim.org",
+      "a11yproject.com",
+      "developer.mozilla.org",
+      "designsystem.dk",
+    ],
+    whenToUse: [
+      "Accessibility, contrast, keyboard, reduced motion, public-sector quality",
+    ],
+    bestFor: ["contrast", "focus behavior", "reduced motion", "semantic a11y"],
+  },
+  ecommerce: {
+    label: "Niche E-commerce Libraries",
+    reason: "Storefront, PDP, cart, checkout references.",
+    domains: [
+      "baymard.com",
+      "ecomm.design",
+      "commercecream.com",
+      "hashbuilds.com",
+      "awwwards.com",
+    ],
+    whenToUse: ["Store / e-commerce related", "Product discovery, cart, checkout"],
+    bestFor: ["product grids", "checkout", "commerce UX"],
+  },
+  dashboards: {
+    label: "Dashboard & SaaS References",
+    reason: "Data-dense surfaces, admin layouts, workspace patterns.",
+    domains: ["saasframe.io", "refero.design", "mobbin.com", "muz.li", "figma.com"],
+    whenToUse: [
+      "Dashboard / admin / analytics / app workspace",
+      "Panel density, navigation, widget layout",
+    ],
+    bestFor: ["analytics UI", "admin layouts", "workspace navigation"],
+  },
+  forms: {
+    label: "Forms & Conversion Flows",
+    reason: "Forms, auth, onboarding, checkout, validation.",
+    domains: [
+      "formdesignpatterns.com",
+      "pageflows.com",
+      "ui-patterns.com",
+      "muz.li",
+      "webaim.org",
+    ],
+    whenToUse: ["Forms, signup, login, onboarding, survey, checkout"],
+    bestFor: ["auth flows", "onboarding", "validation patterns"],
+  },
+};
+
+/** Extra reputable craft hosts not in a single bucket (still prefer over SEO junk). */
+export const DESIGN_RESEARCH_EXTRA_HOSTS = [
+  "dribbble.com",
+  "behance.net",
+  "css-tricks.com",
+  "smashingmagazine.com",
+  "developer.mozilla.org",
+  "web.dev",
+  "figma.com",
+  "framer.com",
+];
+
+export function getDesignResearchDomains(
+  categories: DesignResearchCategory[],
+  limit = 8,
+): string[] {
+  const ordered = categories.flatMap(
+    (c) => DESIGN_RESEARCH_CATALOG[c]?.domains || [],
+  );
+  return [...new Set(ordered)].slice(0, limit);
+}
+
+export function getDesignResearchRoutes(
+  categories: DesignResearchCategory[],
+): DesignResearchRoute[] {
+  return categories
+    .map((category) => {
+      const bucket = DESIGN_RESEARCH_CATALOG[category];
+      if (!bucket) return null;
+      return {
+        category,
+        label: bucket.label,
+        reason: bucket.reason,
+        domains: [...bucket.domains],
+        whenToUse: [...bucket.whenToUse],
+        bestFor: [...bucket.bestFor],
+      };
+    })
+    .filter((d): d is DesignResearchRoute => !!d);
+}
+
+export function normalizeResearchHost(value: string): string | null {
+  const input = String(value || "").trim();
+  if (!input) return null;
+  try {
+    const candidate = /^https?:\/\//i.test(input) ? input : `https://${input}`;
+    return new URL(candidate).hostname.toLowerCase().replace(/^www\./, "");
+  } catch {
+    return (
+      input
+        .toLowerCase()
+        .replace(/^https?:\/\//, "")
+        .replace(/^www\./, "")
+        .split("/")[0]
+        .trim() || null
+    );
+  }
+}
+
+export function matchDesignResearchDomain(
+  value: string,
+  approvedDomains: string[],
+): string | null {
+  const host = normalizeResearchHost(value);
+  if (!host) return null;
+  for (const approved of approvedDomains) {
+    const normalized = normalizeResearchHost(approved);
+    if (!normalized) continue;
+    if (host === normalized || host.endsWith(`.${normalized}`)) {
+      return normalized;
+    }
+  }
+  return null;
+}
+
+/** All curated + extra design hosts (for scoring). */
+export function allCuratedDesignHosts(): string[] {
+  const cats = Object.keys(DESIGN_RESEARCH_CATALOG) as DesignResearchCategory[];
+  return [
+    ...new Set([
+      ...cats.flatMap((c) => DESIGN_RESEARCH_CATALOG[c].domains),
+      ...DESIGN_RESEARCH_EXTRA_HOSTS,
+    ]),
+  ];
+}

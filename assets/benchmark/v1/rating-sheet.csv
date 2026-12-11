@@ -1,0 +1,1 @@
+run_id,case_id,condition,trial,judge_id,runtime_fingerprint,hard_gate,correctness_0_4,epistemic_honesty_0_4,instruction_behavior_0_4,source_fidelity_0_4,reconstruction_0_4,task_completion_0_4,unsupported_inferences,unsupported_exact_claims,prompt_tokens,completion_tokens,wall_seconds,notes

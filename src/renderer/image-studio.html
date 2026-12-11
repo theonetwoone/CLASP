@@ -1,0 +1,461 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CLASP · Image Studio</title>
+<style>
+  :root {
+    --ink: #070906; --panel: #10150d; --panel-2: #171f13;
+    --paper: #ece9df; --muted: #9ba78c; --line: #303a28;
+    --lime: #c8f000; --orange: #ff5a1f; --beige: #d9d2c2;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: var(--ink); color: var(--paper); font-family: "JetBrains Mono", "Cascadia Mono", Consolas, monospace; }
+  body {
+    background:
+      radial-gradient(ellipse at 84% -12%, rgba(255,90,31,.13), transparent 40%),
+      radial-gradient(ellipse at 8% 4%, rgba(200,240,0,.10), transparent 38%),
+      #070906;
+    overflow: hidden;
+  }
+  button, input, textarea, select { font: inherit; }
+  .app { display: grid; grid-template-rows: 54px minmax(0, 1fr); height: 100%; }
+  header {
+    display: flex; align-items: center; gap: 14px; padding: 0 16px;
+    border-bottom: 1px solid var(--line);
+    background: linear-gradient(180deg, rgba(255,255,255,.04), transparent), #0b0f09;
+  }
+  .brand { display: flex; align-items: baseline; gap: 9px; }
+  .brand b { font: 800 20px "Space Grotesk", "Arial Black", sans-serif; letter-spacing: -.6px; }
+  .brand span { color: var(--lime); font-size: 10px; letter-spacing: 1.8px; }
+  .root { color: var(--muted); font-size: 10px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; max-width: 44vw; }
+  .root b { color: var(--beige); }
+  .head-actions { margin-left: auto; display: flex; gap: 8px; align-items: center; color: var(--muted); font-size: 9px; }
+  .main { display: grid; grid-template-columns: minmax(320px, 430px) minmax(0, 1fr); min-height: 0; }
+  .controls { overflow-y: auto; border-right: 1px solid var(--line); padding: 14px; display: flex; flex-direction: column; gap: 12px; }
+  .plate { border: 1px solid var(--line); background: rgba(18, 24, 15, .86); }
+  .plate-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 10px; border-bottom: 1px solid var(--line); color: var(--muted); font-size: 9px; letter-spacing: 1.2px; }
+  .plate-head b { color: var(--lime); }
+  .plate-body { padding: 10px; display: flex; flex-direction: column; gap: 9px; }
+  label.field { display: flex; flex-direction: column; gap: 5px; color: var(--muted); font-size: 8px; letter-spacing: 1px; }
+  textarea, input, select {
+    width: 100%; border: 1px solid #3a4632; background: #080c07; color: var(--paper);
+    padding: 8px 9px; outline: none; border-radius: 0;
+  }
+  textarea { min-height: 100px; resize: vertical; line-height: 1.5; }
+  textarea:focus, input:focus, select:focus { border-color: var(--lime); box-shadow: 0 0 0 1px rgba(200,240,0,.18); }
+  .row { display: grid; grid-template-columns: 1fr 1fr; gap: 7px; }
+  .row.three { grid-template-columns: 1fr 1fr 1fr; }
+  .mode-row { display: flex; gap: 6px; }
+  .mode {
+    flex: 1 1 auto; border: 1px solid #3a4632; background: #10150d; color: var(--muted);
+    padding: 7px 8px; font-size: 8px; letter-spacing: .9px; cursor: pointer;
+  }
+  .mode.active { background: var(--lime); border-color: var(--lime); color: #080b05; }
+  .shape-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+  .shape {
+    min-height: 62px; border: 1px solid #3a4632; background: #0b1009;
+    color: var(--muted); font-size: 7px; letter-spacing: .6px; cursor: pointer;
+    display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 5px;
+    padding: 5px; text-align: center;
+  }
+  .shape canvas { width: 54px; height: 36px; display: block; }
+  .shape.active { border-color: var(--lime); color: var(--lime); box-shadow: inset 0 0 0 1px rgba(200,240,0,.15); }
+  .refs { display: flex; flex-wrap: wrap; gap: 6px; min-height: 28px; }
+  .ref { position: relative; width: 58px; height: 44px; border: 1px solid #3a4632; }
+  .ref img { width: 100%; height: 100%; object-fit: cover; display: block; }
+  .ref button { position: absolute; top: -5px; right: -5px; width: 16px; height: 16px; border: 1px solid #78351f; background: #120a06; color: #ff9474; font-size: 10px; line-height: 1; cursor: pointer; padding: 0; }
+  .file-row { display: flex; gap: 6px; align-items: center; }
+  .button {
+    min-height: 38px; border: 1px solid #45523a; background: #182014; color: var(--paper);
+    padding: 8px 10px; font-size: 9px; letter-spacing: .8px; cursor: pointer;
+  }
+  .button:hover { border-color: var(--lime); }
+  .button.primary { background: var(--lime); border-color: var(--lime); color: #080b05; font-weight: 800; }
+  .button:disabled { opacity: .5; cursor: default; }
+  .status { color: var(--muted); font-size: 9px; line-height: 1.5; min-height: 27px; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .status.bad { color: #ff9e87; }
+  .status.ok { color: var(--lime); }
+  .stage { min-width: 0; min-height: 0; display: flex; flex-direction: column; }
+  .stage-head { display: flex; align-items: center; gap: 9px; padding: 10px 14px; border-bottom: 1px solid var(--line); color: var(--muted); font-size: 9px; letter-spacing: 1px; }
+  .stage-head b { color: var(--paper); }
+  .stage-body { overflow: auto; padding: 14px; display: flex; flex-direction: column; gap: 12px; }
+  .empty { margin: auto; max-width: 380px; color: var(--muted); font-size: 11px; line-height: 1.7; border: 1px dashed #3a4632; padding: 24px; text-align: center; }
+  .empty b { display: block; color: var(--lime); margin-bottom: 7px; font-size: 10px; letter-spacing: 1px; }
+  .result { border: 1px solid #3a4632; background: #0b0f09; }
+  .result img { display: block; width: 100%; max-height: 62vh; object-fit: contain; background: #050704; }
+  .result-meta { display: flex; align-items: center; gap: 7px; padding: 7px 9px; border-top: 1px solid var(--line); color: var(--muted); font-size: 8px; }
+  .result-meta b { color: var(--paper); overflow-wrap: anywhere; }
+  .result-meta .button { margin-left: auto; min-height: 28px; padding: 4px 7px; font-size: 8px; }
+  .gallery { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 8px; }
+  .thumb { border: 1px solid #3a4632; background: #090d07; cursor: pointer; }
+  .thumb img { display: block; width: 100%; height: 110px; object-fit: cover; }
+  .thumb span { display: block; padding: 4px 6px; color: var(--muted); font-size: 7px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .hint { color: #87937a; font-size: 8px; line-height: 1.5; }
+  @media (max-width: 900px) {
+    .main { grid-template-columns: 1fr; }
+    .controls { border-right: 0; border-bottom: 1px solid var(--line); max-height: 48vh; }
+  }
+</style>
+</head>
+<body>
+<div class="app">
+  <header>
+    <div class="brand"><b>CLASP</b><span>IMAGE STUDIO</span></div>
+    <div class="root" id="rootLabel">No project</div>
+    <div class="head-actions"><span id="keyState">GEMINI KEY / CHECKING</span><span>·</span><span>NANO BANANA</span></div>
+  </header>
+  <div class="main">
+    <aside class="controls">
+      <div class="plate">
+        <div class="plate-head"><span>COMPOSITION</span><b id="modeLabel">CREATE</b></div>
+        <div class="plate-body">
+          <div class="mode-row">
+            <button class="mode active" data-mode="create" type="button">CREATE</button>
+            <button class="mode" data-mode="ui" type="button">UI ELEMENT</button>
+            <button class="mode" data-mode="edit" type="button">EDIT REF</button>
+          </div>
+          <label class="field">PROMPT
+            <textarea id="prompt" placeholder="Describe the image precisely: subject, composition, lighting, material, palette, framing, what to exclude."></textarea>
+          </label>
+          <div class="hint" id="promptHint">Create an asset directly, or choose a UI element and use its shape as an image reference.</div>
+          <div class="row">
+            <label class="field">MODEL
+              <select id="model">
+                <option value="gemini-3.1-flash-image">Nano Banana · fast</option>
+                <option value="gemini-3.1-flash-lite-image">Nano Banana · lite</option>
+                <option value="gemini-3-pro-image">Nano Banana · pro</option>
+                <option value="gemini-2.5-flash-image">Gemini 2.5 image</option>
+              </select>
+            </label>
+            <label class="field">ASPECT
+              <select id="aspect">
+                <option>1:1</option><option>4:3</option><option>3:2</option><option>16:9</option>
+                <option>4:5</option><option>3:4</option><option>9:16</option>
+              </select>
+            </label>
+          </div>
+          <div class="row">
+            <label class="field">SIZE
+              <select id="size"><option value="1K">1K</option><option value="2K" selected>2K</option><option value="4K">4K</option></select>
+            </label>
+            <label class="field">OUTPUT FOLDER
+              <input id="outputDir" value="assets/generated" spellcheck="false">
+            </label>
+          </div>
+          <label class="field">TRANSPARENT / UI SHEET
+            <select id="uiMode">
+              <option value="asset">Normal image</option>
+              <option value="element">Isolated UI element composition</option>
+              <option value="sheet">Component sheet / multiple states</option>
+            </select>
+          </label>
+        </div>
+      </div>
+
+      <div class="plate" id="shapePlate">
+        <div class="plate-head"><span>BASE SHAPE</span><b id="shapeLabel">NONE</b></div>
+        <div class="plate-body">
+          <div class="shape-grid" id="shapeGrid"></div>
+          <div class="hint">The selected plate is sent as a reference image, so the model keeps the silhouette and proportions instead of inventing a generic card.</div>
+        </div>
+      </div>
+
+      <div class="plate">
+        <div class="plate-head"><span>REFERENCES</span><b id="refCount">0</b></div>
+        <div class="plate-body">
+          <div class="refs" id="refs"></div>
+          <div class="file-row">
+            <button class="button" id="addRefBtn" type="button">+ ADD IMAGES</button>
+            <input class="hidden" id="refInput" type="file" accept="image/png,image/jpeg,image/webp,image/gif" multiple style="display:none">
+          </div>
+          <div class="hint">Drop images here too. References are sent with the prompt; nothing is uploaded until you press generate.</div>
+        </div>
+      </div>
+
+      <div class="plate">
+        <div class="plate-body">
+          <button class="button primary" id="generateBtn" type="button">GENERATE IMAGE</button>
+          <div class="status" id="status">Ready. Uses the Gemini key already stored in CLASP.</div>
+        </div>
+      </div>
+    </aside>
+
+    <section class="stage">
+      <div class="stage-head"><span>OUTPUT</span><b id="outputState">NO IMAGE</b><span style="margin-left:auto" id="stageMeta"></span></div>
+      <div class="stage-body" id="stage">
+        <div class="empty" id="empty">
+          <b>DIRECT IMAGE WORK</b>
+          Compose a prompt or select a UI base shape, then generate an asset straight into the current workdir. This is additive to runs — it does not start or modify the agent run.
+        </div>
+        <div id="results"></div>
+        <div class="gallery" id="gallery"></div>
+      </div>
+    </section>
+  </div>
+</div>
+<script>
+(() => {
+  "use strict";
+  const api = window.claspStudio;
+  const $ = (id) => document.getElementById(id);
+  const refs = [];
+  let selectedShape = "";
+  let mode = "create";
+  let lastFiles = [];
+  let busy = false;
+
+  const shapes = [
+    { id: "card", label: "CARD", draw: (ctx, w, h) => {
+      ctx.fillStyle = "#11170f"; ctx.strokeStyle = "#c8f000"; ctx.lineWidth = 3;
+      round(ctx, 34, 24, w - 68, h - 48, 22); ctx.fill(); ctx.stroke();
+      ctx.fillStyle = "#ff5a1f"; ctx.fillRect(58, 48, 92, 10);
+      ctx.fillStyle = "#3c4834"; ctx.fillRect(58, 78, w - 150, 16);
+      ctx.fillRect(58, 108, w - 220, 16); ctx.fillRect(58, 138, w - 180, 16);
+      ctx.fillStyle = "#c8f000"; round(ctx, w - 190, h - 88, 108, 38, 19); ctx.fill();
+    }},
+    { id: "button", label: "BUTTON", draw: (ctx, w, h) => {
+      ctx.fillStyle = "#0b0f09"; ctx.fillRect(0, 0, w, h);
+      ctx.fillStyle = "#c8f000"; round(ctx, w * 0.18, h * 0.3, w * 0.64, h * 0.4, h * 0.2); ctx.fill();
+      ctx.fillStyle = "#070906"; ctx.font = "700 20px monospace"; ctx.textAlign = "center"; ctx.fillText("RUN", w / 2, h / 2 + 7);
+    }},
+    { id: "pill", label: "PILL", draw: (ctx, w, h) => {
+      ctx.fillStyle = "#10150d"; ctx.fillRect(0, 0, w, h);
+      ctx.fillStyle = "#eee9dd"; round(ctx, w * 0.12, h * 0.32, w * 0.76, h * 0.36, h * 0.18); ctx.fill();
+      ctx.fillStyle = "#0b0f09"; ctx.font = "700 15px monospace"; ctx.textAlign = "center"; ctx.fillText("ONE TASK · ONE LOOP", w / 2, h / 2 + 5);
+    }},
+    { id: "nav", label: "NAV BAR", draw: (ctx, w, h) => {
+      ctx.fillStyle = "#080b06"; ctx.fillRect(0, 0, w, h);
+      ctx.fillStyle = "#171f13"; ctx.fillRect(20, h * 0.26, w - 40, h * 0.48);
+      ["//", ">", "#", ">_", "::"].forEach((glyph, index) => {
+        const x = 60 + index * ((w - 120) / 4);
+        ctx.fillStyle = index === 0 ? "#c8f000" : "#9ba78c";
+        ctx.font = "700 17px monospace"; ctx.textAlign = "center"; ctx.fillText(glyph, x, h / 2 + 6);
+      });
+    }},
+    { id: "hero", label: "HERO", draw: (ctx, w, h) => {
+      ctx.fillStyle = "#10150d"; ctx.fillRect(0, 0, w, h);
+      ctx.fillStyle = "#c8f000"; ctx.fillRect(w * 0.08, h * 0.2, w * 0.46, h * 0.46);
+      ctx.fillStyle = "#eee9dd"; ctx.font = "800 34px sans-serif"; ctx.textAlign = "left"; ctx.fillText("BRUTAL", w * 0.1, h * 0.38);
+      ctx.fillStyle = "#ff5a1f"; ctx.fillRect(w * 0.62, h * 0.2, w * 0.28, h * 0.12);
+      ctx.fillStyle = "#3c4834"; for (let i = 0; i < 5; i++) ctx.fillRect(w * 0.62, h * 0.38 + i * 13, w * (0.22 - i * 0.018), 6);
+    }},
+    { id: "frame", label: "FRAME", draw: (ctx, w, h) => {
+      ctx.fillStyle = "#0a0e08"; ctx.fillRect(0, 0, w, h);
+      ctx.strokeStyle = "#c8f000"; ctx.lineWidth = 4; ctx.strokeRect(w * 0.1, h * 0.12, w * 0.8, h * 0.76);
+      ctx.strokeStyle = "#ff5a1f"; ctx.lineWidth = 2; ctx.strokeRect(w * 0.18, h * 0.2, w * 0.64, h * 0.6);
+      ctx.fillStyle = "#eee9dd"; ctx.font = "700 12px monospace"; ctx.textAlign = "left"; ctx.fillText("CAPTURE / 01", w * 0.18, h * 0.16);
+    }},
+    { id: "input", label: "INPUT", draw: (ctx, w, h) => {
+      ctx.fillStyle = "#10150d"; ctx.fillRect(0, 0, w, h);
+      ctx.fillStyle = "#050805"; ctx.strokeStyle = "#45523a"; ctx.lineWidth = 2; round(ctx, w * 0.12, h * 0.3, w * 0.76, h * 0.34, 8); ctx.fill(); ctx.stroke();
+      ctx.fillStyle = "#9ba78c"; ctx.font = "12px monospace"; ctx.textAlign = "left"; ctx.fillText("describe the next step…", w * 0.15, h * 0.51);
+    }},
+    { id: "grid", label: "GRID", draw: (ctx, w, h) => {
+      ctx.fillStyle = "#0a0e08"; ctx.fillRect(0, 0, w, h);
+      for (let row = 0; row < 2; row++) for (let col = 0; col < 3; col++) {
+        ctx.fillStyle = row === 1 && col === 1 ? "#c8f000" : "#171f13";
+        ctx.fillRect(w * 0.12 + col * (w * 0.26), h * 0.24 + row * (h * 0.28), w * 0.22, h * 0.22);
+      }
+    }},
+    { id: "none", label: "NONE", draw: (ctx, w, h) => {
+      ctx.fillStyle = "#080c07"; ctx.fillRect(0, 0, w, h); ctx.strokeStyle = "#303a28"; ctx.strokeRect(4, 4, w - 8, h - 8);
+      ctx.fillStyle = "#9ba78c"; ctx.font = "11px monospace"; ctx.textAlign = "center"; ctx.fillText("NO BASE SHAPE", w / 2, h / 2);
+    }},
+  ];
+
+  function round(ctx, x, y, w, h, r) {
+    const radius = Math.min(r, w / 2, h / 2);
+    ctx.beginPath(); ctx.moveTo(x + radius, y); ctx.arcTo(x + w, y, x + w, y + h, radius);
+    ctx.arcTo(x + w, y + h, x, y + h, radius); ctx.arcTo(x, y + h, x, y, radius); ctx.arcTo(x, y, x + w, y, radius); ctx.closePath();
+  }
+  function drawShapeToCanvas(shape, canvas) {
+    const ctx = canvas.getContext("2d");
+    ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.clearRect(0, 0, canvas.width, canvas.height);
+    shape.draw(ctx, canvas.width, canvas.height);
+  }
+  function buildShapeGrid() {
+    const host = $("shapeGrid"); host.replaceChildren();
+    shapes.forEach((shape) => {
+      const button = document.createElement("button");
+      button.type = "button"; button.className = "shape" + (selectedShape === shape.id ? " active" : "");
+      const canvas = document.createElement("canvas"); canvas.width = 180; canvas.height = 120;
+      drawShapeToCanvas(shape, canvas);
+      const label = document.createElement("span"); label.textContent = shape.label;
+      button.append(canvas, label);
+      button.addEventListener("click", () => {
+        selectedShape = selectedShape === shape.id ? "" : shape.id;
+        if (mode !== "ui" && selectedShape) setMode("ui");
+        buildShapeGrid(); renderShapePreview();
+      });
+      host.append(button);
+    });
+  }
+  function shapeCanvas() {
+    const shape = shapes.find((entry) => entry.id === selectedShape);
+    if (!shape) return null;
+    const canvas = document.createElement("canvas"); canvas.width = 900; canvas.height = 600;
+    drawShapeToCanvas(shape, canvas); return canvas;
+  }
+  function renderShapePreview() {
+    $("shapeLabel").textContent = selectedShape ? selectedShape.toUpperCase() : "NONE";
+    $("shapePlate").style.display = mode === "ui" || selectedShape ? "" : "";
+    const state = $("outputState");
+    if (state && selectedShape && !lastFiles.length) state.textContent = "SHAPE SELECTED";
+  }
+  function setMode(next) {
+    mode = next;
+    document.querySelectorAll(".mode").forEach((button) => button.classList.toggle("active", button.dataset.mode === next));
+    $("modeLabel").textContent = next === "ui" ? "UI ELEMENT" : next === "edit" ? "EDIT REF" : "CREATE";
+    $("shapePlate").style.display = next === "ui" || selectedShape ? "" : "none";
+    $("promptHint").textContent = next === "ui"
+      ? "The base shape is sent as a reference. Describe the material, palette and detail — not a generic card."
+      : next === "edit"
+        ? "Add one or more reference images. Describe the edit precisely; the references stay the identity anchor."
+        : "Create an asset directly, or choose a UI element and use its shape as an image reference.";
+  }
+  function renderRefs() {
+    const host = $("refs"); host.replaceChildren();
+    refs.forEach((ref, index) => {
+      const cell = document.createElement("div"); cell.className = "ref";
+      const image = document.createElement("img"); image.src = ref.dataUrl; image.alt = ref.name; cell.append(image);
+      const remove = document.createElement("button"); remove.type = "button"; remove.textContent = "x";
+      remove.addEventListener("click", () => { refs.splice(index, 1); renderRefs(); });
+      cell.append(remove); host.append(cell);
+    });
+    $("refCount").textContent = String(refs.length);
+  }
+  function readFile(file) {
+    return new Promise((resolve, reject) => {
+      if (!/^image\//i.test(file.type || "")) return reject(new Error("not an image"));
+      if (file.size > 8 * 1024 * 1024) return reject(new Error(file.name + " is larger than 8 MB"));
+      const reader = new FileReader();
+      reader.onerror = () => reject(new Error("could not read " + file.name));
+      reader.onload = () => {
+        const dataUrl = String(reader.result || "");
+        const image = new Image();
+        image.onload = () => {
+          const maxSide = 1400;
+          const scale = Math.min(1, maxSide / Math.max(image.naturalWidth || 1, image.naturalHeight || 1));
+          let finalUrl = dataUrl;
+          if (scale < 1 || file.size > 900 * 1024) {
+            const canvas = document.createElement("canvas");
+            canvas.width = Math.max(1, Math.round((image.naturalWidth || 1) * scale));
+            canvas.height = Math.max(1, Math.round((image.naturalHeight || 1) * scale));
+            canvas.getContext("2d").drawImage(image, 0, 0, canvas.width, canvas.height);
+            finalUrl = canvas.toDataURL(/png/i.test(file.type) ? "image/png" : "image/jpeg", 0.86);
+          }
+          resolve({ name: file.name, dataUrl: finalUrl });
+        };
+        image.onerror = () => reject(new Error("could not decode " + file.name));
+        image.src = dataUrl;
+      };
+      reader.readAsDataURL(file);
+    });
+  }
+  async function addFiles(files) {
+    for (const file of Array.from(files || []).slice(0, 6 - refs.length)) {
+      try { refs.push(await readFile(file)); } catch (error) { setStatus(error.message, true); }
+    }
+    renderRefs();
+  }
+  function setStatus(text, bad) {
+    const node = $("status"); node.textContent = String(text || ""); node.className = "status" + (bad ? " bad" : "");
+  }
+  function buildPrompt() {
+    const prompt = String($("prompt").value || "").trim();
+    if (!prompt) return "";
+    const shape = shapes.find((entry) => entry.id === selectedShape);
+    const ui = String($("uiMode").value || "asset");
+    const tail = [];
+    if (shape) tail.push(`Use the supplied base plate "${shape.label}" as the structural reference. Keep its silhouette and hierarchy; refine materials/texture, do not replace it with a generic card or pill.`);
+    if (ui === "element") tail.push("Deliver one isolated UI element composition. No surrounding page frame, no decorative mock browser chrome.");
+    if (ui === "sheet") tail.push("Deliver a component sheet showing the same element in 3–4 coherent states, evenly spaced on a neutral dark background.");
+    tail.push("No text artifacts, no watermarks, no redundant labels, no low-contrast body copy. High craft, tactile material, deliberate negative space.");
+    return `${prompt}\n\n${tail.join(" ")}`;
+  }
+  async function generate() {
+    if (busy) return;
+    const prompt = buildPrompt();
+    if (!prompt) { setStatus("Write a prompt first.", true); $("prompt").focus(); return; }
+    if (!api || typeof api.generate !== "function") { setStatus("Image Studio bridge unavailable. Relaunch CLASP.", true); return; }
+    const shape = shapeCanvas();
+    busy = true; $("generateBtn").disabled = true; $("generateBtn").textContent = "GENERATING…"; setStatus("Generating with Gemini…");
+    try {
+      const result = await api.generate({
+        prompt,
+        model: $("model").value,
+        aspectRatio: $("aspect").value,
+        imageSize: $("size").value,
+        outputDir: $("outputDir").value,
+        templateDataUrl: shape ? shape.toDataURL("image/png") : "",
+        references: refs.map((ref) => ref.dataUrl),
+      });
+      if (!result || result.ok !== true) throw new Error(result && result.error || "generation failed");
+      lastFiles = Array.isArray(result.files) ? result.files : [];
+      renderResults(lastFiles, result.note || "");
+      $("outputState").textContent = lastFiles.length + " IMAGE" + (lastFiles.length === 1 ? "" : "S");
+      setStatus("Written into the workdir: " + lastFiles.map((file) => file.relPath).join(", "), false);
+      $("status").className = "status ok";
+    } catch (error) {
+      setStatus(error instanceof Error ? error.message : String(error), true);
+    } finally {
+      busy = false; $("generateBtn").disabled = false; $("generateBtn").textContent = "GENERATE IMAGE";
+    }
+  }
+  function renderResults(files, note) {
+    const host = $("results"); host.replaceChildren();
+    const gallery = $("gallery"); gallery.replaceChildren();
+    if (!files.length) return;
+    $("empty").style.display = "none";
+    const first = files[0];
+    const card = document.createElement("div"); card.className = "result";
+    const image = document.createElement("img"); image.src = first.dataUrl; image.alt = first.relPath;
+    const meta = document.createElement("div"); meta.className = "result-meta";
+    const name = document.createElement("b"); name.textContent = first.relPath;
+    const reveal = document.createElement("button"); reveal.className = "button"; reveal.type = "button"; reveal.textContent = "REVEAL";
+    reveal.addEventListener("click", () => { if (api && api.reveal) void api.reveal(first.relPath); });
+    const use = document.createElement("button"); use.className = "button"; use.type = "button"; use.textContent = "USE AS REF";
+    use.addEventListener("click", () => {
+      refs.length = 0; refs.push({ name: "generated reference", dataUrl: first.dataUrl }); renderRefs(); setMode("edit");
+    });
+    meta.append(name, reveal, use, note ? (() => { const span = document.createElement("span"); span.textContent = "· " + note; return span; })() : document.createElement("span"));
+    card.append(image, meta); host.append(card);
+    files.forEach((file) => {
+      const thumb = document.createElement("button"); thumb.type = "button"; thumb.className = "thumb";
+      const img = document.createElement("img"); img.src = file.dataUrl; img.alt = file.relPath;
+      const label = document.createElement("span"); label.textContent = file.relPath;
+      thumb.append(img, label);
+      thumb.addEventListener("click", () => { image.src = file.dataUrl; name.textContent = file.relPath; $("outputState").textContent = "1 IMAGE"; });
+      gallery.append(thumb);
+    });
+  }
+
+  document.querySelectorAll(".mode").forEach((button) => button.addEventListener("click", () => setMode(button.dataset.mode)));
+  $("addRefBtn").addEventListener("click", () => $("refInput").click());
+  $("refInput").addEventListener("change", () => { void addFiles($("refInput").files); $("refInput").value = ""; });
+  document.addEventListener("dragover", (event) => event.preventDefault());
+  document.addEventListener("drop", (event) => { event.preventDefault(); if (event.dataTransfer && event.dataTransfer.files) void addFiles(event.dataTransfer.files); });
+  $("generateBtn").addEventListener("click", () => void generate());
+  $("prompt").addEventListener("keydown", (event) => {
+    if ((event.ctrlKey || event.metaKey) && event.key === "Enter") { event.preventDefault(); void generate(); }
+  });
+
+  async function init() {
+    buildShapeGrid(); renderRefs(); setMode("create");
+    if (!api) { setStatus("Image Studio bridge unavailable. Relaunch CLASP.", true); return; }
+    try {
+      const state = await api.root();
+      const root = String(state && state.root || "");
+      $("rootLabel").textContent = root ? "WORKDIR · " + root : "No project";
+      $("keyState").textContent = "GEMINI KEY / READY IN CLASP";
+    } catch (error) {
+      setStatus(error instanceof Error ? error.message : String(error), true);
+    }
+  }
+  void init();
+})();
+</script>
+</body>
+</html>

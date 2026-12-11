@@ -1,0 +1,61 @@
+{
+  "schemaVersion": 1,
+  "pack": "know-how",
+  "version": "1.0.0",
+  "entries": [
+    {
+      "id": "knowhow.coding-craft.test-that-catches-the-bug",
+      "domain": "coding-craft",
+      "capsuleHint": "knowhow.coding-craft",
+      "title": "A test that would actually catch the bug",
+      "tier": ["notch", "grasp", "enact"],
+      "receivers": [
+        { "band": "B0", "tier": "strong", "note": "the mutate-restore nudge is the whole instruction for a strong receiver" },
+        { "band": "B1", "tier": "strong", "note": "why a green suite proves nothing without the red" },
+        { "band": "B2", "tier": "weak", "note": "the ordered red → mutate → green sequence" },
+        { "band": "E", "tier": "weak", "note": "the shapes of assertion that cannot fail" }
+      ],
+      "cue": {
+        "triggers": [
+          "\"write a test\"",
+          "\"add a test\"",
+          "\"unit test\"",
+          "\"regression test\"",
+          "\"test coverage\"",
+          "\"test this\"",
+          "\"prove the fix\"",
+          "\"failing test\""
+        ],
+        "vetoes": [
+          "\"run the test\"",
+          "\"list the tests\"",
+          "\"test plan\"",
+          "\"which tests exist\""
+        ],
+        "when": "a test is authored or extended to cover a specific bug or branch. Not when existing tests are being run, listed, or planned."
+      },
+      "grasp": "Break the code on purpose, then run the test: if it stays green the test proves nothing about the fix. A suite whose assertion count is identical before and after the mutation never entered the code under repair.",
+      "enact": [
+        "Write the failing assertion first and run it against the unfixed code — the failure message must name the real wrong value.",
+        "Make the smallest mutation to the code under test (flip the comparison, drop the null guard, return early) and run again: the test must go red.",
+        "Restore the code and run again: green. Two runs, two different results from one test, is what makes it evidence.",
+        "Assert a value, not a shape that is true either way — `toBeDefined()`, `len(rows) >= 0`, `response is not None` pass in both worlds.",
+        "Reach the guard you claim to cover: stubbing the network away and asserting the fail-closed branch proves your own mock, not the code.",
+        "Record the command, exit code, and first failing line of the run BEFORE the fix — a later green means nothing without that red."
+      ],
+      "exact": [
+        { "kind": "constant", "value": "Assertions that cannot fail: `assert x is not None` on a non-optional return, `toBeTruthy()` on an object literal, `assertTrue(True)`, a `try/except: pass` around the call under test." },
+        { "kind": "constant", "value": "A test with no assertion at all is a smoke run: it proves the call did not throw, and proves 0 about the value." },
+        { "kind": "threshold", "value": "A test that passes both before and after the fix has an assertion-shape or branch problem, not a coverage problem: 0 of its assertions moved." },
+        { "kind": "constant", "value": "One behaviour per test: a test asserting 3 unrelated things reports the first failure and hides the other 2." },
+        { "kind": "constant", "value": "A test depending on wall-clock time, network, or file order is flaky — run it 5 times to see it; a flaky test is not evidence for or against the change." }
+      ],
+      "links": [
+        { "id": "knowhow.honest-verification.green-test-boundary", "relation": "explains", "statement": "what the resulting green is and is not allowed to claim" },
+        { "id": "knowhow.debugging-discipline.reproduce-then-isolate", "relation": "activates", "statement": "a failing test is the reproducer the debugging entry requires" },
+        { "id": "knowhow.coding-craft.error-handling-shape", "relation": "executes", "statement": "the failure branch is the one this test exists to enter" }
+      ],
+      "notch": "Mutate the code, watch the test go red, restore, watch it go green — else it proves nothing."
+    }
+  ]
+}
