@@ -1512,7 +1512,7 @@ export class EngineHost {
           llama?: { localNoTokenCap?: boolean };
         };
         const localNoTokenCap =
-          localCfg.provider?.provider === "llamacpp" && localCfg.llama?.localNoTokenCap !== false;
+          (localCfg.provider?.provider === "llamacpp" || localCfg.provider?.provider === "ninfer") && localCfg.llama?.localNoTokenCap !== false;
         const effectiveRunTokens = localNoTokenCap
           ? 0
           : Number.isFinite(runTokRaw) ? runTokRaw : undefined;
@@ -1912,6 +1912,20 @@ export class EngineHost {
         return await s.llamaStart();
       case "llamaStop":
         return s.llamaStop();
+      case "ninferStatus":
+        return await s.ninferStatus();
+      case "saveNinferConfig":
+        return await s.saveNinferConfig({
+          exePath: params.exePath != null ? String(params.exePath) : undefined,
+          modelPath: params.modelPath != null ? String(params.modelPath) : undefined,
+          engramPath: params.engramPath != null ? String(params.engramPath) : undefined,
+          port: params.port != null ? Number(params.port) : undefined,
+          maxContext: params.maxContext != null ? Number(params.maxContext) : undefined,
+        });
+      case "ninferStart":
+        return await s.ninferStart();
+      case "ninferStop":
+        return s.ninferStop();
       case "llamaServerConsole":
         return s.llamaServerConsole({
           lines: params.lines != null ? Number(params.lines) : undefined,

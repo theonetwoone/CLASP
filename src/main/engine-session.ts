@@ -239,6 +239,13 @@ import { registerTodoTool, TodoStore } from "../core/tools/todo";
 import { registerPlanTools } from "../core/tools/plan";
 import { registerVerifyUiTool } from "../core/tools/verify_ui";
 import { registerWindowsDesktopTools } from "../core/tools/windows-desktop";
+import {
+  stopNinfer,
+  startNinfer,
+  ninferStatus,
+  normalizeNinferConfig,
+  type NinferConfig,
+} from "../core/integrations/ninfer";
 import { registerElevatedTools } from "../core/tools/elevated";
 import { registerEvidenceTool } from "../core/kernel/evidence-store";
 import { registerSemanticSearchTool } from "../core/search/hybrid";
@@ -1730,7 +1737,28 @@ export class EngineSession {
       if (this.active === active) this.active = null;
     };
 
-    if ((this.config as ClaspConfig).provider.provider === "llamacpp" && !planMode) {
+    if ((this.config as ClaspConfig).provider.provider === "ninfer" && !planMode) {
+      // Same quick-start contract as llama.cpp: RUN starts the engine and
+      // loads the model instead of making the user open SETUP first.
+      const activeConfig = this.config as ClaspConfig;
+      const boostCfg = normalizeNinferConfig(activeConfig.ninfer, this.root);
+      const boostStatus = await ninferStatus(boostCfg, this.root);
+      this.emit(annotateEvent("status", {
+        message: boostStatus.healthy ? "Local NInfer ready — starting run…" : "Starting local NInfer boost server…",
+      }));
+      if (!boostStatus.healthy) {
+        try { stopLlama(); } catch { /* not running */ }
+        await new Promise((resolve) => setTimeout(resolve, 1_500));
+        const started = await startNinfer(boostCfg, this.root);
+        if (!started.ok || !started.healthy) {
+          this.active = null;
+          throw new Error(`NINFER_DOWN: Oops — local NInfer boost server is not running. ${started.message}`);
+        }
+      }
+      const liveCfg = this.config as ClaspConfig;
+      this.provider = makeProvider(liveCfg.provider);
+      runProvider = this.provider;
+    } else if ((this.config as ClaspConfig).provider.provider === "llamacpp" && !planMode) {
       const activeConfig = this.config as ClaspConfig;
       const llamaCfg = normalizeLlamaConfig({
         ...activeConfig.llama,
@@ -3770,7 +3798,7 @@ export class EngineSession {
     ) {
       incoming.reasoningEffort = provider.reasoningEffort;
     }
-    if (provider.provider !== "llamacpp") {
+    if (provider.provider !== "llamacpp" && provider.provider !== "ninfer") {
       // Frontier sampling is provider-native. Do not persist legacy low
       // temperatures from old CLASP builds or internal schema helpers.
       incoming.temperature = 1.0;
@@ -3814,13 +3842,13 @@ export class EngineSession {
       }
     } else {
       const asked = String(provider.baseUrl || "").trim();
-      if (asked && !(provider.provider !== "openai" && isLocalLoopbackBaseUrl(asked))) {
-        if (provider.provider === "openai" || !isLocalLoopbackBaseUrl(asked)) {
+      if (asked && !(provider.provider !== "openai" && provider.provider !== "ninfer" && isLocalLoopbackBaseUrl(asked))) {
+        if (provider.provider === "openai" || provider.provider === "ninfer" || !isLocalLoopbackBaseUrl(asked)) {
           incoming.baseUrl = asked;
         }
       }
       // API keys → encrypted vault (not config.json). Blank keeps prior vault key.
-      if (provider.apiKey && provider.apiKey !== "••••••••") {
+      if (provider.apiKey && provider.apiKey !== "••••••••" && provider.provider !== "ninfer") {
         setProviderApiKey(provider.provider, provider.apiKey);
       }
       // Strip any leftover plaintext key from the on-disk provider object.
@@ -4237,6 +4265,8 @@ export class EngineSession {
         effective.apiKey =
           provider.provider === "llamacpp"
             ? "llamacpp"
+            : provider.provider === "ninfer"
+              ? "ninfer"
             : getProviderApiKey(provider.provider) ||
               (this.config?.provider.provider === provider.provider
                 ? this.config?.provider.apiKey
@@ -8058,8 +8088,48 @@ export class EngineSession {
     return stopLlama();
   }
 
+  async ninferStatus() {
+    this.ensureInit();
+    return ninferStatus((this.config as ClaspConfig).ninfer, this.root);
+  }
+
+  async saveNinferConfig(patch: Partial<NinferConfig>) {
+    this.ensureInit();
+    const current = normalizeNinferConfig((this.config as ClaspConfig).ninfer, this.root);
+    const next = normalizeNinferConfig({ ...current, ...patch }, this.root);
+    saveGlobalConfig({ ninfer: next });
+    this.config = loadConfig(this.root);
+    // Keep the active NInfer provider endpoint in step with a changed port.
+    const active = (this.config as ClaspConfig).provider;
+    if (active?.provider === "ninfer") {
+      const baseUrl = `http://127.0.0.1:${next.port}/v1`;
+      if (String(active.baseUrl || "") !== baseUrl) {
+        saveGlobalConfig({ provider: { ...active, baseUrl } });
+        this.config = loadConfig(this.root);
+      }
+    }
+    return { ok: true, config: next, status: await ninferStatus(next, this.root) };
+  }
+
+  async ninferStart() {
+    this.ensureInit();
+    // The two local engines compete for the same VRAM and system RAM. Starting
+    // the boost server is an explicit provider switch, so stop llama first.
+    try { stopLlama(); } catch { /* not running */ }
+    await new Promise((resolve) => setTimeout(resolve, 1_500));
+    const cfg = normalizeNinferConfig((this.config as ClaspConfig).ninfer, this.root);
+    return startNinfer(cfg, this.root);
+  }
+
+  ninferStop() {
+    return stopNinfer();
+  }
+
   async llamaEnsure() {
     this.ensureInit();
+    // Boost and llama are mutually exclusive at 200K: never leave NInfer
+    // holding the GPU/RAM while trying to start the managed llama server.
+    try { stopNinfer(); } catch { /* not managed by this process */ }
     const llama = normalizeLlamaConfig((this.config as ClaspConfig).llama);
     if (llama.autoTune !== false && llama.modelPath) {
       await this.llamaAutoTune({ force: true });

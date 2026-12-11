@@ -208,6 +208,14 @@ export async function runContractChecks(): Promise<void> {
   assert.equal(sanitizeProviderConfig({ provider: "anthropic", model: "claude-sonnet", temperature: 0.1 }).temperature, 1);
   assert.equal(sanitizeProviderConfig({ provider: "openai", model: "gpt-5.6", temperature: 0 }).temperature, 1);
   assert.equal(sanitizeProviderConfig({ provider: "llamacpp", model: "local.gguf", temperature: 0.6 }).temperature, 0.6);
+  {
+    const ninfer = sanitizeProviderConfig({ provider: "ninfer", model: "", contextWindow: 0 });
+    assert.equal(ninfer.provider, "ninfer");
+    assert.equal(ninfer.baseUrl, "http://127.0.0.1:8090/v1");
+    assert.equal(ninfer.model, "qwen4-35b-a3b");
+    assert.equal(ninfer.contextWindow, 204800);
+    assert.equal(ninfer.apiKey, "ninfer");
+  }
   assert.equal(archiveFileName("zip"), "package.zip");
   assert.equal(compactContextWindow({ provider: "gemini", model: "gemini-test", contextWindow: 1_000_000 }), 48_000);
   assert.equal(archiveFileName("tar.gz"), "package.tar.gz");

@@ -3,7 +3,7 @@
 
 export const RECENT_MODELS_MAX = 5;
 
-export type ProfileProvider = "anthropic" | "openai" | "gemini" | "deepseek" | "llamacpp";
+export type ProfileProvider = "anthropic" | "openai" | "gemini" | "deepseek" | "llamacpp" | "ninfer";
 
 export interface ProviderProfile {
   /** Custom base URL; omit/empty = provider default. */
@@ -27,6 +27,7 @@ const PROFILE_PROVIDERS: ProfileProvider[] = [
   "gemini",
   "deepseek",
   "llamacpp",
+  "ninfer",
 ];
 
 export function defaultBaseUrlHint(provider: string): string {
@@ -40,7 +41,8 @@ export function defaultBaseUrlHint(provider: string): string {
     case "deepseek":
       return "https://api.deepseek.com";
     case "llamacpp":
-      return "http://127.0.0.1:8080/v1";
+    case "ninfer":
+      return "http://127.0.0.1:8090/v1";
     default:
       return "";
   }

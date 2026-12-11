@@ -5,6 +5,33 @@ import type { CapabilityManifest, TaskContract } from "./contracts";
 import { EvidenceStore } from "./evidence-store";
 import { RunLedger } from "./run-ledger";
 
+/**
+ * Turn a rejected evidence-kind check into a concrete next move. The old
+ * rationale only repeated the accepted kinds ("need tool|code|semantic-audit"),
+ * so a model could re-call finish with the same refs indefinitely.
+ */
+function evidenceKindRemedy(kind: string): string {
+  switch (kind) {
+    case "tool":
+      return "run one workspace tool whose result is recorded as tool evidence (read_file, list_files, search_files, run_command, verify_ui, inspect_artifact) and attach that new evidence reference";
+    case "code":
+      return "write or edit the artifact (or reopen it with a focused read_file) so this run records code evidence, then attach that reference";
+    case "semantic-audit":
+      return "run judge_artifact, verify_states or craft review so a semantic-audit evidence entry is recorded, then attach its reference";
+    case "test":
+      return "run the project's checks/tests (run_tests or run_command) and attach the test evidence reference";
+    case "render":
+      return "capture the running artifact with verify_ui/inspect_artifact and attach the render evidence reference";
+    case "browser-state":
+      return "run verify_states and attach the browser-state evidence reference";
+    case "source":
+    case "document":
+      return "open the source/document with evidence_open or read_file and attach that evidence reference";
+    default:
+      return `produce evidence of kind ${kind || "unknown"} and attach its reference`;
+  }
+}
+
 /** Privileged invariant owner. Extensions receive registrations and leases, never the authority itself. */
 export class CoreKernel {
   readonly ledger: RunLedger;
@@ -94,7 +121,20 @@ export class CoreKernel {
         const allowed = new Set(criterion.acceptableEvidence.map(String));
         const kinds = support.map((item) => item.kind).filter(Boolean) as string[];
         if (!kinds.some((kind) => allowed.has(kind))) {
-          return [{ id: criterion.id, status: "unknown", rationale: `the recorded evidence kind cannot support this criterion (need ${criterion.acceptableEvidence.join("|")})` }];
+          const recordedRefs = support.map((item) => String(item.ref || "")).filter(Boolean).slice(0, 4);
+          const recorded = kinds.length ? [...new Set(kinds)].join("|") : "none";
+          const remedies = [...new Set(criterion.acceptableEvidence.map(String))].map(evidenceKindRemedy);
+          const fix =
+            `${criterion.id} has ${recorded} evidence` +
+            (recordedRefs.length ? ` (${recordedRefs.join(", ")})` : "") +
+            `, but accepts only ${criterion.acceptableEvidence.join("|")}. Fix before calling finish again: ${remedies.join(" OR ")}. ` +
+            "Then call finish with the new reference included; do not call finish again with the same refs.";
+          return [{
+            id: criterion.id,
+            status: "unknown",
+            rationale: `recorded evidence kind ${recorded} cannot support this criterion (need ${criterion.acceptableEvidence.join("|")})`,
+            action: fix,
+          }];
         }
       }
       return [];
@@ -108,7 +148,10 @@ export class CoreKernel {
         ? {
             nextAction: {
               criterionId: first.id,
-              action: first.rationale || "collect or produce the missing criterion evidence",
+              action:
+                (first as { action?: string }).action ||
+                first.rationale ||
+                "collect or produce the missing criterion evidence",
             },
           }
         : {}),

@@ -39,7 +39,7 @@ export async function judgeThinkingDose(opts: {
         reasoning: { level: "off", guidance: "" },
         maxTokens: 120,
         // Local: no hard timeout; cloud judges still get a modest bound via default.
-        timeoutMs: opts.provider.name === "llamacpp" ? 0 : 60_000,
+        timeoutMs: opts.provider.name === "llamacpp" || opts.provider.name === "ninfer" ? 0 : 60_000,
       },
     );
     const text = String(res.text || "").trim();

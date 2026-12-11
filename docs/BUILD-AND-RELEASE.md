@@ -33,8 +33,8 @@ npm run dist
 
 Outputs:
 
-- `release/CLASP Setup 0.1.0.exe`
-- `release/CLASP Setup 0.1.0.exe.blockmap`
+- `release/CLASP Setup 0.2.0.exe`
+- `release/CLASP Setup 0.2.0.exe.blockmap`
 - `release/win-unpacked/CLASP.exe`
 
 `npm run dist` also installs shell/context-menu integration for the current user.
@@ -54,7 +54,7 @@ reinstalling. It is for development only.
 node_modules/electron/dist/electron.exe --no-sandbox --disable-gpu dist/scripts/ide-shot.js
 ```
 
-Expected harness result for this snapshot: **86 PASS Â· 0 FAIL Â· 0 WARN**.
+Expected harness result for this snapshot: **86 PASS Ã‚Â· 0 FAIL Ã‚Â· 0 WARN**.
 
 Run all check suites:
 
@@ -85,10 +85,10 @@ The engine release bundle is built from the compiled engine plus production deps
 npm install --omit=dev --ignore-scripts
 mkdir -p dist
 cp -r ../dist/server ../dist/core ../dist/main dist/
-tar -czf clasp-sidecar-0.1.0.tar.gz .
+tar -czf clasp-sidecar-0.2.0.tar.gz .
 ```
 
-The bundle is attached to the GitHub Release as `clasp-sidecar-0.1.0.tar.gz`.
+The bundle is attached to the GitHub Release as `clasp-sidecar-0.2.0.tar.gz`.
 
 Running it manually is still supported for debugging:
 
@@ -103,7 +103,7 @@ Omit `--trusted` to require per-tool approvals. The sidecar binds loopback only.
 The release repository is curated separately from the development workspace.
 
 - Commit source, docs, screenshots and installer metadata.
-- The installer (`CLASP Setup 0.1.0.exe`) is **not committed** because GitHub
+- The installer (`CLASP Setup 0.2.0.exe`) is **not committed** because GitHub
   rejects files above its 100 MB per-file limit.
 - Upload the installer as a GitHub Release asset.
 
@@ -111,11 +111,11 @@ Typical flow:
 
 ```powershell
 git add .
-git commit -m "CLASP 0.1.0 release"
+git commit -m "CLASP 0.2.0 release"
 git remote add origin https://github.com/theonetwoone/CLASP.git
 git push -u origin main
-gh release create v0.1.0 "installer/CLASP Setup 0.1.0.exe" `
-  --title "CLASP 0.1.0" `
+gh release create v0.2.0 "installer/CLASP Setup 0.2.0.exe" `
+  --title "CLASP 0.2.0" `
   --notes "Source, documentation and compiled Windows installer."
 ```
 

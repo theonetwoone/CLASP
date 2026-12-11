@@ -13,7 +13,7 @@ import { OpenAIProvider } from "./openai";
 import { Provider } from "./types";
 import { withRuntimeContract } from "./runtime";
 
-const REAL_PROVIDERS = new Set(["anthropic", "openai", "gemini", "deepseek", "llamacpp"]);
+const REAL_PROVIDERS = new Set(["anthropic", "openai", "gemini", "deepseek", "llamacpp", "ninfer"]);
 
 function mockAllowed(): boolean {
   return process.env.CLASP_ALLOW_MOCK === "1";
@@ -118,6 +118,29 @@ function makeRawProvider(
         thinking: llamaCfg.thinking,
       }, "llamacpp", applySamp ? { preset: run.preset, agentic: true } : undefined);
     }
+    case "ninfer": {
+      // Local NInfer boost server: OpenAI-compatible transport, no cloud key,
+      // model metadata and the 200K context come from SETUP.
+      return new OpenAIProvider({
+        provider: "openai",
+        model: clean.model || "qwen4-35b-a3b",
+        apiKey: clean.apiKey || "ninfer",
+        baseUrl: clean.baseUrl || "http://127.0.0.1:8090/v1",
+        contextWindow: Math.max(8192, Number(clean.contextWindow) || 204800),
+        vision: clean.vision !== false,
+        toolMode: clean.toolMode ?? "auto",
+        useServerDefaults: clean.useServerDefaults ?? false,
+        // Match the Qwen4 llama.cpp profile used for this same model:
+        // temp 1.0, top_p .95, top_k 20, min_p 0, no presence/repeat penalty.
+        temperature: clean.temperature ?? 1.0,
+        topP: clean.topP ?? 0.95,
+        topK: clean.topK ?? 20,
+        minP: clean.minP ?? 0,
+        presencePenalty: clean.presencePenalty ?? 0,
+        repeatPenalty: clean.repeatPenalty ?? 1,
+        thinking: clean.thinking !== false,
+      }, "ninfer", undefined, true);
+    }
     case "mock":
       if (mockAllowed()) return new MockProvider();
       throw new Error(
@@ -142,6 +165,9 @@ export function compactContextWindow(
   if (config.provider === "llamacpp") {
     const llamaCfg = normalizeLlamaConfig(extras?.llama);
     return Math.min(COMPACT_ACTIVE_CONTEXT, llamaCompactWindow(llamaCfg.contextSize));
+  }
+  if (config.provider === "ninfer") {
+    return Math.min(COMPACT_ACTIVE_CONTEXT, config.contextWindow ?? 204800);
   }
   const providerDefault = config.provider === "deepseek"
     ? 1_000_000

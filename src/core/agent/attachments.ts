@@ -7,7 +7,7 @@ import * as crypto from "crypto";
 import { EvidenceStore } from "../kernel/evidence-store";
 import { ChatImageAttachment } from "../providers/types";
 
-export const MAX_ATTACHMENTS = 6;
+export const MAX_ATTACHMENTS = 12;
 export const MAX_BYTES_EACH = 4 * 1024 * 1024;
 export const MAX_BYTES_TOTAL = 12 * 1024 * 1024;
 

@@ -28,6 +28,7 @@ export async function runCompactionCheck(
     await import("../core/agent/compaction-receipt");
   const { maybeCompact, deterministicCapsules } = await import("../core/agent/compaction");
   const { MockProvider } = await import("../core/providers/mock");
+  const { emergencyContextShrink } = await import("../core/agent/loop");
 
   type ChatRole = "system" | "user" | "assistant" | "tool";
   const msg = (role: ChatRole, content: string): { role: ChatRole; content: string } => ({ role, content });
@@ -1274,6 +1275,35 @@ export async function runCompactionCheck(
         (m) => m.content === repeatedBody,
       ).length,
     ),
+  );
+  checkFn(
+    "(m) a protected, over-stuffed hot tail can still be emergency-shrunk without losing user authority",
+    (() => {
+      const huge = "measured source text ".repeat(4_000);
+      const window = [
+        msg("system", "You are CLASP."),
+        msg("user", "Build the tide desk."),
+        msg("assistant", "Reading config."),
+        msg("tool", huge),
+        msg("assistant", "Reading styles."),
+        msg("tool", huge),
+        msg("user", "Keep the print stylesheet."),
+        msg("assistant", "Applying."),
+        msg("tool", huge),
+      ] as never;
+      const shrunk = emergencyContextShrink(window, 4);
+      const bytes = (rows: Array<{ content: string }>) => rows.reduce((sum, row) => sum + row.content.length, 0);
+      const roles = shrunk.map((row) => row.role);
+      return (
+        bytes(shrunk) < bytes(window) / 2 &&
+        roles.includes("system") &&
+        roles.includes("user") &&
+        shrunk.some((row) => row.role === "user" && row.content === "Build the tide desk.") &&
+        shrunk.some((row) => row.role === "user" && row.content === "Keep the print stylesheet.") &&
+        shrunk.length >= 3
+      );
+    })(),
+    "emergency shrink of an over-protected hot tail",
   );
   const compactionSource = fs.readFileSync(
     path.join(__dirname, "../../src/core/agent/compaction.ts"),

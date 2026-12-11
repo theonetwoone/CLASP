@@ -252,7 +252,7 @@ window.Screens = (() => {
         run.setComposeAttachments(pendingAttachments);
       }
     };
-    const MAX_UI_ATTACH = 6;
+    const MAX_UI_ATTACH = 12;
     const ATTACH_TARGET_PIXELS = 500_000;
     const ATTACH_MAX_BYTES = 4 * 1024 * 1024;
     const thumbStrip = el("div", {
@@ -4923,16 +4923,19 @@ window.Screens = (() => {
     gemini: "https://generativelanguage.googleapis.com/v1beta",
     deepseek: "https://api.deepseek.com",
     llamacpp: "managed — http://127.0.0.1:<port>/v1 (read-only unless advanced)",
+    ninfer: "NInfer boost server — http://127.0.0.1:8090/v1",
   };
-  const PROVIDERS = ["anthropic", "openai", "gemini", "deepseek", "llamacpp"];
+  const PROVIDERS = ["anthropic", "openai", "gemini", "deepseek", "llamacpp", "ninfer"];
   const PROVIDER_MODEL_SEEDS = {
     deepseek: ["deepseek-flash", "deepseek-v4-flash", "deepseek-v4-pro", "deepseek-v4-flash-vision-exp"],
+    ninfer: ["qwen4-35b-a3b"],
   };
   const PROVIDER_CONTEXT_DEFAULTS = {
     anthropic: 200000,
     openai: 128000,
     gemini: 1048576,
     deepseek: 1000000,
+    ninfer: 204800,
   };
 
   async function renderSetup(host, ctx) {
@@ -4993,18 +4996,25 @@ window.Screens = (() => {
     });
     /** Cached per-provider prefs from getConfig (no secrets). */
     let providerProfiles = {};
+    /** Filled once the NInfer panel exists; provider switches can call it safely. */
+    let refreshNinferPanel = async () => {};
     let modelHistoryWrite = Promise.resolve();
     let apiKeyByProvider = {};
     let apiKeyStateByProvider = {};
     /** Fallback when vault flags are missing but active provider still has a key. */
     let activeProviderHasKey = false;
     const providerHasStoredKey = (provider) => {
-      if (provider === "llamacpp") return true;
+      if (provider === "llamacpp" || provider === "ninfer") return true;
       if (apiKeyByProvider && apiKeyByProvider[provider]) return true;
       if (provider === providerSel.value && activeProviderHasKey) return true;
       return false;
     };
     const syncApiKeyStatus = (provider = providerSel.value) => {
+      if (provider === "ninfer") {
+        apiKeyInput.placeholder = "no key — local NInfer server";
+        apiKeyStatus.replaceChildren(el("span", { class: "ok" }, "local server — no API key"));
+        return;
+      }
       const hasKey = providerHasStoredKey(provider);
       const unavailable = apiKeyStateByProvider[provider] === "unavailable";
       apiKeyInput.placeholder = unavailable ? "stored key unreadable — enter it again and Save" : hasKey
@@ -5146,7 +5156,7 @@ window.Screens = (() => {
       const enabled = !!selected;
       fields.hidden = !enabled;
       save.hidden = !enabled;
-      const local = selected === "llamacpp";
+      const local = selected === "llamacpp" || selected === "ninfer";
       const baseField = fields.querySelector("[data-specialist-base]") || fields;
       baseField.hidden = local;
     };
@@ -5252,6 +5262,7 @@ window.Screens = (() => {
       }
       if (p === "gemini" || p === "anthropic") return true;
       if (p === "deepseek") return /deepseek-flash|deepseek-v4-flash|vision/i.test(m);
+      if (p === "ninfer") return true; // Qwen4 NInfer packs carry the Vision tower
       if (p === "openai") return false;
       return null;
     };
@@ -6633,11 +6644,13 @@ window.Screens = (() => {
     };
     const syncLlamaVisibility = () => {
       const isLlama = providerSel.value === "llamacpp";
+      const isNinfer = providerSel.value === "ninfer";
+      const isLocalNoKey = isLlama || isNinfer;
       const isOpenAiCompatible = providerSel.value === "openai";
       const apiKeyField = apiKeyInput.closest("label.field");
       const baseUrlField = baseUrlInput.closest("label.field");
       const ctxWinField = ctxWindowInput.closest("label.field");
-      if (apiKeyField) apiKeyField.style.display = isLlama ? "none" : "";
+      if (apiKeyField) apiKeyField.style.display = isLocalNoKey ? "none" : "";
       if (baseUrlField) baseUrlField.style.display = isLlama ? "none" : "";
       if (ctxWinField) ctxWinField.style.display = isLlama ? "none" : "";
       serverDefaultsRow.hidden = !isOpenAiCompatible;
@@ -6647,6 +6660,10 @@ window.Screens = (() => {
         serverDefaultsInput.checked = true;
         if (!toolModeSel.value || toolModeSel.value === "native") toolModeSel.value = "auto";
         modelInput.placeholder = "GGUF filename (set below)";
+      } else if (isNinfer) {
+        baseUrlInput.readOnly = false;
+        baseUrlInput.placeholder = BASE_URL_HINTS.ninfer;
+        modelInput.placeholder = "qwen4-35b-a3b";
       } else {
         baseUrlInput.readOnly = false;
         modelInput.placeholder = "model id";
@@ -6657,6 +6674,12 @@ window.Screens = (() => {
         llamaPanel.hidden = !isLlama;
         llamaPanel.style.outline = "";
       }
+      const ninferPanel = document.getElementById("setupNinferPanel");
+      if (ninferPanel) {
+        ninferPanel.style.display = isNinfer ? "" : "none";
+        ninferPanel.hidden = !isNinfer;
+      }
+      if (isNinfer) void refreshNinferPanel();
     };
     providerSel.addEventListener("change", () => {
       const prev = providerSel.dataset.prevProvider || "";
@@ -6670,6 +6693,7 @@ window.Screens = (() => {
       applyVisionGuess({ force: true });
       syncSpecialistProviderFields("plan");
       syncSpecialistProviderFields("audit");
+      if (next === "ninfer") void refreshNinferPanel();
       // Leaving llama → frontier restores provider-native sampling.
       if (prev === "llamacpp" && next !== "llamacpp") {
         serverDefaultsInput.checked = false;
@@ -6764,7 +6788,11 @@ window.Screens = (() => {
         model: modelInput.value.trim(),
         baseUrl,
         apiKey: apiKeyInput.value || undefined, // blank = keep stored
-        contextWindow: Number(ctxWindowInput.value) > 0 ? Number(ctxWindowInput.value) : undefined,
+        // llama.cpp context is owned by the llama panel/server config, never by
+        // a context value left over from NInfer.
+        contextWindow: provider === "llamacpp"
+          ? undefined
+          : Number(ctxWindowInput.value) > 0 ? Number(ctxWindowInput.value) : undefined,
         toolMode: toolModeSel.value,
         useServerDefaults: serverDefaultsInput.checked,
         vision: !!visionInput.checked,
@@ -6909,7 +6937,7 @@ window.Screens = (() => {
       try {
         const payload = gather();
         if (!PROVIDERS.includes(payload.provider)) {
-          throw new Error("Choose anthropic, openai, gemini, deepseek, or llamacpp");
+          throw new Error("Choose anthropic, openai, gemini, deepseek, llamacpp, or ninfer");
         }
         if (!payload.model) {
           throw new Error(
@@ -6924,7 +6952,7 @@ window.Screens = (() => {
         await rpc("saveConfig", { provider: payload });
         apiKeyInput.value = "";
         // Optimistic: typed key was just written to the vault.
-        if (payload.apiKey && payload.provider !== "llamacpp") {
+        if (payload.apiKey && payload.provider !== "llamacpp" && payload.provider !== "ninfer") {
           apiKeyByProvider[payload.provider] = true;
           activeProviderHasKey = true;
         }
@@ -7535,6 +7563,13 @@ window.Screens = (() => {
         "display:none;margin-top:16px;padding-top:14px;" +
         "border-top:1px solid color-mix(in srgb, currentColor 18%, transparent)",
     });
+    const ninferInlineHost = el("div", {
+      id: "setupNinferPanel",
+      class: "setup-llama-inline",
+      style:
+        "display:none;margin-top:16px;padding-top:14px;" +
+        "border-top:1px solid color-mix(in srgb, currentColor 18%, transparent)",
+    });
     const embeddingProviderHost = el("section", {
       id: "setupEmbeddingProvider",
       class: "setup-subsection setup-provider-embeddings setup-model-role setup-model-role-embedding",
@@ -7622,7 +7657,8 @@ window.Screens = (() => {
           el("div", { class: "action-row", style: "margin-top:12px" }, testBtn, saveBtn),
           testResult,
           embeddingProviderHost,
-          llamaInlineHost),
+          llamaInlineHost,
+          ninferInlineHost),
         setupSection("baseline", "QUALITY EXAMPLES (BASELINE)", false,
           el("p", { class: "sub" },
             "A folder of examples that show what “good” looks like (sites, apps, papers — whatever you care about). " +
@@ -9880,6 +9916,7 @@ window.Screens = (() => {
             el("option", { value: "anthropic" }, "anthropic"),
             el("option", { value: "deepseek" }, "deepseek"),
             el("option", { value: "llamacpp" }, "llamacpp"),
+            el("option", { value: "ninfer" }, "ninfer"),
           );
           const judgeModelInput = el("input", {
             type: "text",
@@ -10496,6 +10533,87 @@ window.Screens = (() => {
       setupGrid.before(setupOverview, setupMap);
     }
 
+    async function buildNinferPanel(config) {
+      if (ninferInlineHost.dataset.built === "1") { await refreshNinferPanel(); return; }
+      ninferInlineHost.dataset.built = "1";
+      const cfg = config?.ninfer || {};
+      const exeInput = el("input", { type: "text", "aria-label": "NInfer executable", placeholder: "…\\ninfer-serve.exe" });
+      const modelInput = el("input", { type: "text", "aria-label": "NInfer model pack", placeholder: "…\\Qwen4-…-DFlash2.ninfer" });
+      const engramInput = el("input", { type: "text", "aria-label": "NInfer Engram table", placeholder: "…\\Qwen4-Engram-IQ4_NL.ninfer" });
+      const portInput = el("input", { type: "text", inputmode: "numeric", "aria-label": "NInfer port" });
+      const ctxInput = el("input", { type: "text", inputmode: "numeric", "aria-label": "NInfer context" });
+      exeInput.value = cfg.exePath || "";
+      modelInput.value = cfg.modelPath || "";
+      engramInput.value = cfg.engramPath || "";
+      portInput.value = String(cfg.port || 8090);
+      ctxInput.value = String(cfg.maxContext || 204800);
+      const statusEl = el("p", { class: "sub", style: "margin:8px 0 0" }, "Checking NInfer…");
+      const buttons = {
+        save: el("button", { class: "btn mini", type: "button" }, "SAVE NINFER SETTINGS"),
+        start: el("button", { class: "btn primary mini", type: "button" }, "START NINFER"),
+        stop: el("button", { class: "btn mini btn-ghost", type: "button" }, "STOP NINFER"),
+      };
+      const values = () => ({
+        exePath: exeInput.value.trim(),
+        modelPath: modelInput.value.trim(),
+        engramPath: engramInput.value.trim(),
+        port: Number(portInput.value) || 8090,
+        maxContext: Number(ctxInput.value) || 204800,
+      });
+      const paint = (status) => {
+        const c = status?.config || {};
+        if (!exeInput.value && c.exePath) exeInput.value = c.exePath;
+        if (!modelInput.value && c.modelPath) modelInput.value = c.modelPath;
+        if (!engramInput.value && c.engramPath) engramInput.value = c.engramPath;
+        statusEl.textContent = status?.message || "NInfer status unavailable";
+        statusEl.className = `sub ${status?.healthy ? "ok" : status?.ok ? "warn" : "fail"}`;
+        buttons.start.disabled = !status?.installed || !!status?.healthy;
+        buttons.stop.disabled = !status?.managed;
+      };
+      refreshNinferPanel = async () => {
+        try { paint(await rpc("ninferStatus")); }
+        catch (err) { statusEl.textContent = `NInfer status failed: ${err.message || err}`; statusEl.className = "sub fail"; }
+      };
+      buttons.save.addEventListener("click", async () => {
+        buttons.save.disabled = true;
+        try { await rpc("saveNinferConfig", values()); await refreshNinferPanel(); notify("NInfer settings saved", { tone: "ok", title: "NInfer" }); }
+        catch (err) { notify(err.message || String(err), { tone: "error", title: "NInfer" }); }
+        finally { buttons.save.disabled = false; }
+      });
+      buttons.start.addEventListener("click", async () => {
+        buttons.start.disabled = true;
+        try {
+          await rpc("saveNinferConfig", values());
+          statusEl.textContent = "Starting NInfer… llama.cpp is stopped first to free the GPU and RAM.";
+          const status = await rpc("ninferStart");
+          paint(status);
+          if (status?.healthy) notify(`NInfer ready at ${status.url}`, { tone: "ok", title: "NInfer" });
+          else notify(status?.message || "NInfer did not start", { tone: "error", title: "NInfer" });
+        } catch (err) { notify(err.message || String(err), { tone: "error", title: "NInfer" }); }
+        finally { buttons.start.disabled = false; }
+      });
+      buttons.stop.addEventListener("click", async () => {
+        buttons.stop.disabled = true;
+        try { await rpc("ninferStop"); await refreshNinferPanel(); notify("NInfer stop requested", { tone: "ok", title: "NInfer" }); }
+        catch (err) { notify(err.message || String(err), { tone: "error", title: "NInfer" }); }
+        finally { buttons.stop.disabled = false; }
+      });
+      setChildren(ninferInlineHost,
+        el("p", { class: "lbl", style: "margin:0 0 6px" }, "NINFER BOOST (LOCAL)"),
+        el("p", { class: "sub", style: "margin:0 0 10px" },
+          "Uncensored Qwen4 boost server. It uses port 8090 so the managed llama.cpp server keeps 8080. " +
+          "Starting NInfer stops llama.cpp first; starting llama.cpp stops a CLASP-managed NInfer."),
+        el("div", { class: "form-grid" },
+          el("label", { class: "field wide" }, el("span", { class: "lbl" }, "NINFER EXECUTABLE"), exeInput),
+          el("label", { class: "field wide" }, el("span", { class: "lbl" }, "MODEL PACK (.ninfer)"), modelInput),
+          el("label", { class: "field wide" }, el("span", { class: "lbl" }, "ENGRAM TABLE (.ninfer)"), engramInput),
+          el("label", { class: "field" }, el("span", { class: "lbl" }, "PORT"), portInput),
+          el("label", { class: "field" }, el("span", { class: "lbl" }, "CONTEXT"), ctxInput)),
+        el("div", { class: "action-row", style: "margin-top:10px" }, buttons.save, buttons.start, buttons.stop),
+        statusEl);
+      await refreshNinferPanel();
+    }
+
     try {
       const [state, config] = await Promise.all([rpc("getState"), rpc("getConfig")]);
       const savedProvider = String(config.provider.provider || "");
@@ -10512,7 +10630,7 @@ window.Screens = (() => {
       if (!PROVIDERS.includes(savedProvider)) {
         testResult.replaceChildren(
           el("span", { class: "fail" }, "not configured — "),
-          "pick anthropic, openai, gemini, deepseek, or llamacpp, enter a model (+ API key for cloud), then Save.");
+          "pick anthropic, openai, gemini, deepseek, llamacpp, or ninfer, enter a model (+ API key for cloud), then Save.");
       }
       baseUrlInput.value = config.provider.baseUrl || "";
       // Prefer per-provider stored base URL when active provider has a profile.
@@ -10533,6 +10651,7 @@ window.Screens = (() => {
       }
       syncVisionUi();
       syncLlamaVisibility();
+      await buildNinferPanel(config);
       syncApiKeyStatus(providerSel.value);
       syncRecentModelsList(providerSel.value);
       setRootPath(state.projectRoot);

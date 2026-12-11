@@ -23,6 +23,7 @@ const SECRET_PROVIDERS: SecretProvider[] = [
   "gemini",
   "deepseek",
   "llamacpp",
+  "ninfer",
 ];
 
 function secretsPath(): string {

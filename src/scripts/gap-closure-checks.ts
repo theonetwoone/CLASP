@@ -203,7 +203,13 @@ function completionEvidence(): void {
     version: 1, objective: "ship",
     criteria: [{ id: "c1", statement: "done", origin: "user", required: true, status: "satisfied", evidenceRefs: [newer.ref], acceptableEvidence: ["render"] }],
   });
-  assert.equal(kernel.assessCompletion(wrongKind).accepted, false);
+  const wrongKindVerdict = kernel.assessCompletion(wrongKind);
+  assert.equal(wrongKindVerdict.accepted, false);
+  assert.match(
+    String(wrongKindVerdict.nextAction?.action || ""),
+    /Fix before calling finish again|capture the running artifact/i,
+    "wrong-kind rejection must name the tool/action that produces acceptable evidence",
+  );
   const bench = TaskContractSchema.parse({
     version: 1, objective: "ship",
     criteria: [

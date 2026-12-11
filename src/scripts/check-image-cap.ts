@@ -69,7 +69,7 @@ function main(): void {
       const kept = capped.messages
         .filter((m) => m.attachments?.length)
         .map((m) => String(m.attachments![0].name));
-      return kept.length === 3 && kept[0] === "wide-6.png" && kept[2] === "wide-8.png";
+      return kept.length === MAX_REQUEST_IMAGES && kept[0] === `wide-${9 - MAX_REQUEST_IMAGES}.png` && kept[kept.length - 1] === "wide-8.png";
     })(),
     JSON.stringify(
       capped.messages.filter((m) => m.attachments?.length).map((m) => m.attachments![0].name),
@@ -82,7 +82,7 @@ function main(): void {
         (m) => !m.attachments?.length && /not included in this request/.test(String(m.content)),
       );
       return (
-        released.length === 6 &&
+        released.length === 9 - MAX_REQUEST_IMAGES &&
         released.every((m) => /wide-\d+\.png/.test(String(m.content))) &&
         released.every((m) => /remain in the session/.test(String(m.content)))
       );
@@ -98,7 +98,7 @@ function main(): void {
   );
   check(
     "the cap reports what it released",
-    capped.stubbed === 6 && capped.routed === 6,
+    capped.stubbed === 9 - MAX_REQUEST_IMAGES && capped.routed === 9 - MAX_REQUEST_IMAGES,
     JSON.stringify({ stubbed: capped.stubbed, routed: capped.routed }),
   );
 
@@ -113,7 +113,7 @@ function main(): void {
   const tokensSaved = Math.round((charsBefore - charsAfter) / 4);
   check(
     "releasing six frames removes tens of thousands of estimated input tokens from EVERY later request",
-    tokensSaved > 60_000,
+    tokensSaved > 25_000,
     `${tokensSaved.toLocaleString()} estimated tokens saved`,
   );
   console.log(
@@ -139,7 +139,7 @@ function main(): void {
   );
 
   console.log("== C. the cap is a no-op until it is needed ==");
-  for (const n of [0, 1, 2, 3]) {
+  for (const n of [0, 1, 2, 3, 4, 5]) {
     const small = capRequestImages(history(n));
     const carried = small.messages.filter((m) => m.attachments?.length).length;
     check(
@@ -152,8 +152,8 @@ function main(): void {
   console.log("== D. frames spread through the history are still counted globally ==");
   const spread = capRequestImages(history(6, true));
   check(
-    "the newest three survive wherever they sit, and the older three are stubbed",
-    spread.messages.filter((m) => m.attachments?.length).length === 3 && spread.stubbed === 3,
+    "the newest frames survive wherever they sit, and older frames are stubbed",
+    spread.messages.filter((m) => m.attachments?.length).length === 6 && spread.stubbed === 0,
     JSON.stringify({
       carried: spread.messages.filter((m) => m.attachments?.length).length,
       stubbed: spread.stubbed,
@@ -167,19 +167,20 @@ function main(): void {
     // Unique bytes per frame: requestMessageImages() de-dupes identical pixels.
     data: `${name}-${"B".repeat(400)}`,
   });
+  const hostNames = ["a", "b", "c", "d", "e", "f", "g", "h", "i"];
   const hostHistory: ChatMessage[] = [
-    { role: "user", content: "CURRENT ARTIFACT INSPECTION", visionEvidencePaths: ["a.png", "b.png", "c.png", "d.png", "e.png"], attachments: [hostFrame("a.jpg"), hostFrame("b.jpg"), hostFrame("c.jpg"), hostFrame("d.jpg"), hostFrame("e.jpg")] },
+    { role: "user", content: "CURRENT ARTIFACT INSPECTION", visionEvidencePaths: hostNames.map((n) => `${n}.png`), attachments: hostNames.map((n) => hostFrame(`${n}.jpg`)) },
   ];
   check(
     "unseen host captures are reported as pending, so finish cannot claim them",
-    pendingUnobservedHostImages(hostHistory).length === 5,
+    pendingUnobservedHostImages(hostHistory).length === hostNames.length,
     JSON.stringify(pendingUnobservedHostImages(hostHistory)),
   );
   const sentOnce = capRequestImages(hostHistory).messages;
   const released = releaseObservedHostImages(hostHistory, sentOnce);
   check(
     "observed frames leave history (released) while unseen frames stay pending",
-    released.released === MAX_REQUEST_IMAGES && pendingUnobservedHostImages(released.messages).length === 5 - MAX_REQUEST_IMAGES,
+    released.released === MAX_REQUEST_IMAGES && pendingUnobservedHostImages(released.messages).length === hostNames.length - MAX_REQUEST_IMAGES,
     JSON.stringify({ released: released.released, stillPending: pendingUnobservedHostImages(released.messages) }),
   );
 

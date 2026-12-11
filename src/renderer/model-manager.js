@@ -170,6 +170,59 @@
           onClick: () => void installEmbedding(),
         }, embeddingDetected ? "EMBEDDING DETECTED" : "INSTALL EMBEDDING")));
 
+    const ninferCard = el("div", { class: "mm-card mm-top" },
+      el("h3", {}, "NINFER BOOST — QUICK START"),
+      el("div", { class: "mm-name" }, "Qwen4-35B-A3B Heretic V2 · uncensored · 200K"),
+      el("div", { class: "mm-meta" }, "DFlash2 K6 · host experts · Engram IQ4_NL · port 8090"),
+      el("p", { class: "mm-note", style: "margin:8px 0 0" },
+        "Local NInfer engine for this machine. Quick start stops llama.cpp, loads the .ninfer pack, waits for the server, then makes NInfer the active provider. Switch back any time in SETUP."),
+      (() => {
+        const status = el("div", { class: "mm-note", style: "margin-top:8px" }, "Checking NInfer…");
+        const use = el("button", { class: "mm-btn primary", type: "button", "data-mm-action": "ninfer-use" }, "START & USE NINFER");
+        const stop = el("button", { class: "mm-btn", type: "button", "data-mm-action": "ninfer-stop" }, "STOP NINFER");
+        const paint = (st) => {
+          if (!st) { status.textContent = "NInfer status unavailable"; return; }
+          status.textContent = st.message || (st.healthy ? `running at ${st.url}` : "not running");
+          use.disabled = !!st.healthy;
+          stop.disabled = !st.managed;
+        };
+        const refresh = async () => {
+          try { paint(await rpc("ninferStatus")); }
+          catch (err) { status.textContent = `NInfer status failed: ${err.message || err}`; }
+        };
+        use.addEventListener("click", async () => {
+          use.disabled = true;
+          status.textContent = "Starting NInfer and stopping llama.cpp…";
+          try {
+            const st = await rpc("ninferStart");
+            paint(st);
+            if (!st?.healthy) throw new Error(st?.message || "NInfer did not start");
+            const port = st.port || 8090;
+            await rpc("saveConfig", {
+              provider: {
+                provider: "ninfer",
+                model: "qwen4-35b-a3b",
+                contextWindow: st.config?.maxContext || 204800,
+                baseUrl: `http://127.0.0.1:${port}/v1`,
+                vision: true,
+                useServerDefaults: true,
+                apiKey: "ninfer",
+              },
+            });
+            notify("NInfer is active — model qwen4-35b-a3b", { tone: "ok", title: "NInfer boost" });
+            window.ClaspApp?.refreshChrome?.();
+          } catch (err) { notify(err.message || String(err), { tone: "error", title: "NInfer boost" }); }
+          finally { use.disabled = false; }
+        });
+        stop.addEventListener("click", async () => {
+          stop.disabled = true;
+          try { await rpc("ninferStop"); await refresh(); notify("NInfer stopped", { tone: "ok", title: "NInfer boost" }); }
+          catch (err) { notify(err.message || String(err), { tone: "error", title: "NInfer boost" }); }
+          finally { stop.disabled = false; }
+        });
+        ninferCard.append(el("div", { class: "mm-toolbar" }, use, stop), status);
+        void refresh();
+      })());
     const installed = el("div", { class: "mm-card" },
       el("h3", {}, `INSTALLED (${state.installed?.length || 0})`),
       ...(state.installed?.length
@@ -206,7 +259,7 @@
       el("p", { class: "mm-note" },
         "Portable profile = installed model list + Hugging Face sources + mmproj + quick picks + model settings. It contains NO HF token or provider API keys. On another computer, import it, enter the token there, and CLASP downloads missing files into LM Studio publisher/model folders. Hardware tuning is re-evaluated locally."),
       el("div", { class: "mm-progress" }),
-      el("div", { class: "mm-grid" }, topCard, current, runtime),
+      el("div", { class: "mm-grid" }, topCard, current, runtime, ninferCard),
       el("div", { class: "mm-section-title" }, "INSTALLED + QUICK PICKS"),
       installed,
       el("div", { class: "mm-section-title" }, "CATALOG"),

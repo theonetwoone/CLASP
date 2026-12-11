@@ -906,7 +906,7 @@ export async function createTaskRunContract(opts: {
     },
   ];
   const extractReasoning = { level: "off" as const, guidance: "" };
-  const extractTimeoutMs = opts.provider.name === "llamacpp" ? 20_000 : 45_000;
+  const extractTimeoutMs = opts.provider.name === "llamacpp" || opts.provider.name === "ninfer" ? 20_000 : 45_000;
   try {
     // The contract is one small JSON envelope, so it goes through the shared
     // sub-task helper: constrained where the provider supports it, parsed exactly

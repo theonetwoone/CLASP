@@ -648,7 +648,7 @@
       };
 
       const pendingImages = [];
-      const MAX_PENDING_IMAGES = 4;
+      const MAX_PENDING_IMAGES = 12;
       const renderAttachStrip = () => {
         attachStrip.replaceChildren();
         attachStrip.hidden = pendingImages.length === 0;

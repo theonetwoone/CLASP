@@ -2263,7 +2263,7 @@ export function registerFsTools(registry: Registry): void {
   registry.register({
     name: "attachment_export", description: "Export an original current-run image attachment to a new project asset path. Only use when the deliverable needs an asset on disk; attachment inspection uses evidence_open. Preserves bytes, refuses overwrites and obeys workspace mutation permissions.",
     parameters: { type: "object", properties: { ref: STR("current-run attachment evidence reference"), path: STR("new project-relative destination") }, required: ["ref", "path"], additionalProperties: false },
-    toolsets: ["fs"], mutates: true,
+    toolsets: ["fs"], mutates: true, batchMutationKey: "path",
     handler: async (args, ctx) => {
       const ref = String(args.ref);
       if (!ref.startsWith(`evidence://${ctx.runId}/typed-attachment-`)) return { ok: false, output: "", error: "only current-run attachment references may be exported" };

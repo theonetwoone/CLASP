@@ -368,7 +368,7 @@ export async function clarifyIntent(opts: {
       maxTokens: 1_200,
       // Intent routing is optional preflight metadata. It may fall back to the
       // heuristic, but it must not hold a run in an apparent warm-up loop.
-      timeoutMs: opts.provider.name === "llamacpp" ? 45_000 : 60_000,
+      timeoutMs: opts.provider.name === "llamacpp" || opts.provider.name === "ninfer" ? 45_000 : 60_000,
     });
     const parsed = parseJsonObject(result.text);
     if (!parsed) return fallback;

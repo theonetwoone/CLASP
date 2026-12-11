@@ -24,6 +24,7 @@ import {
 } from "./context/token-budgets";
 import type { InstaticConfig } from "./integrations/instatic/types";
 import type { LlamaCppConfig } from "./integrations/llamacpp/types";
+import { normalizeNinferConfig, type NinferConfig } from "./integrations/ninfer";
 import {
   normalizeProviderProfiles,
   profileFor,
@@ -38,7 +39,7 @@ import {
   type ReasoningConfig,
 } from "./kernel/contracts";
 
-export type ProviderName = "anthropic" | "openai" | "gemini" | "deepseek" | "llamacpp" | "mock";
+export type ProviderName = "anthropic" | "openai" | "gemini" | "deepseek" | "llamacpp" | "ninfer" | "mock";
 export type ToolMode = "native" | "text" | "auto";
 /** Soft research bias — not a fixed phase. auto=judge; eager=prefer probing; off=minimal. */
 export type ResearchStance = "auto" | "eager" | "deep" | "off";
@@ -89,6 +90,14 @@ export function sanitizeProviderConfig(raw: ProviderConfig): ProviderConfig {
   if (name === "llamacpp") {
     // Managed — factory fills baseUrl from llama config if missing.
     if (!p.apiKey) p.apiKey = "llamacpp";
+  }
+  if (name === "ninfer") {
+    // Local OpenAI-compatible boost server. It needs no API key and its
+    // context is the server's --max-context, not a managed llama contextSize.
+    if (!String(p.baseUrl || "").trim()) p.baseUrl = "http://127.0.0.1:8090/v1";
+    if (!String(p.model || "").trim()) p.model = "qwen4-35b-a3b";
+    if (!(Number(p.contextWindow) > 0)) p.contextWindow = 204800;
+    p.apiKey = "ninfer";
   }
   if (name !== "llamacpp" && p.apiKey === "llamacpp") delete p.apiKey;
 
@@ -281,6 +290,8 @@ export interface ClaspConfig {
    * explicit user-owned model paths remain readable but are never installed into.
    */
   llama?: LlamaCppConfig;
+  /** Optional local NInfer boost server (separate port, .ninfer packs). */
+  ninfer?: NinferConfig;
   /** Hugging Face token for gated GGUF downloads (also readable from llama.hfToken). */
   hfToken?: string;
   /**
@@ -584,6 +595,7 @@ export function loadConfig(projectRoot?: string): ClaspConfig {
     cfg.selfImproveMode = "auto";
   }
   cfg.toolPolicy = normalizeToolPolicy(cfg.toolPolicy);
+  cfg.ninfer = normalizeNinferConfig(cfg.ninfer, projectRoot);
   cfg.tokenBudgets = normalizeTokenBudgets(cfg.tokenBudgets);
   cfg.providerProfiles = normalizeProviderProfiles(cfg.providerProfiles);
   if (cfg.provider) cfg.provider = sanitizeProviderConfig(cfg.provider);
@@ -682,6 +694,7 @@ export function resolvePlanProviderConfig(config: ClaspConfig): ProviderConfig |
     rawName === "gemini" ||
     rawName === "deepseek" ||
     rawName === "llamacpp" ||
+    rawName === "ninfer" ||
     rawName === "mock"
       ? rawName
       : config.provider.provider
@@ -742,6 +755,7 @@ export function resolveTaskAuditProviderConfig(config: ClaspConfig): ProviderCon
     rawName === "gemini" ||
     rawName === "deepseek" ||
     rawName === "llamacpp" ||
+    rawName === "ninfer" ||
     rawName === "mock"
       ? rawName
       : config.provider.provider
@@ -796,6 +810,7 @@ export function resolveArchitectProviderConfig(config: ClaspConfig): ProviderCon
     rawName === "gemini" ||
     rawName === "deepseek" ||
     rawName === "llamacpp" ||
+    rawName === "ninfer" ||
     rawName === "mock"
       ? rawName
       : config.provider.provider
@@ -853,6 +868,7 @@ export function resolvePeelJudgeProviderConfig(config: ClaspConfig): ProviderCon
     rawName === "gemini" ||
     rawName === "deepseek" ||
     rawName === "llamacpp" ||
+    rawName === "ninfer" ||
     rawName === "mock"
       ? rawName
       : config.provider.provider

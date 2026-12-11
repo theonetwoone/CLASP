@@ -452,7 +452,7 @@ export function agentCallTimeoutMs(opts: {
   denyBoost?: boolean;
   provider?: string;
 }): number {
-  if (String(opts.provider || "").toLowerCase() === "llamacpp") {
+  if (["llamacpp", "ninfer"].includes(String(opts.provider || "").toLowerCase())) {
     return 0;
   }
   if (opts.denyBoost || opts.effort === "high") return 300_000;

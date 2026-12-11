@@ -28,6 +28,7 @@ import {
 } from "../integrations/llamacpp/server-log";
 import { seedAttachmentMediaCapsules } from "../memory/media-capsule";
 import { readIngestNotebook, renderIngestNotebookContext } from "../memory/ingest-notebook";
+import { ninferServerLogPath } from "../integrations/ninfer";
 import { createIngestJob, isMemorySectionCapsuleIngestRun, parseCapsuleIngestRequest, saveIngestJob } from "../memory/ingest-job";
 import { ChatImageAttachment, ChatMessage, ChatOpts, ChatResult, Provider, ToolSpec } from "../providers/types";
 import {
@@ -716,7 +717,7 @@ export interface RunAgentOptions {
  * while server decoding fell from ~58 to ~3 tok/s. Count actual frames,
  * including ordered parts. Host captures are observed once, then represented
  * by text and original capture paths; user attachments stay in the session. */
-export const MAX_REQUEST_IMAGES = 3;
+export const MAX_REQUEST_IMAGES = 6;
 
 /**
  * Keep the newest `MAX_REQUEST_IMAGES` attachments in a request, stub the older ones.
@@ -1360,6 +1361,49 @@ export function clampOversizedToolResults(
     return { ...message, content: content.slice(0, roleLimit) + suffix };
   });
   return changed ? clamped : messages;
+}
+/**
+ * LAST-RESORT CONTEXT SHRINK.
+ *
+ * Compaction preserves a recent tail and protects user/sink carriers; when almost the
+ * whole history is protected it reports `compacted: true` while dropping nothing. A
+ * run can then reach the context terminal with only a handful of huge messages. This
+ * helper is the break-glass path: clamp oversized assistant/tool trace text, keep the
+ * system messages, every user message and the newest turns, then repair tool pairing.
+ * It does not pretend to be a semantic summary; the loop tells the model what happened
+ * and asks for a checkpoint before continuing.
+ */
+export function emergencyContextShrink(messages: ChatMessage[], keepTail = 6): ChatMessage[] {
+  const clamped = clampOversizedToolResults(messages, 1_200);
+  // Text clamping alone cannot save a run whose prompt is mostly image pixels.
+  // Keep the named identity in text and the original evidence path; drop only the
+  // re-sent bytes. The model can reopen an image for a specific missing detail.
+  const stripped = clamped.map((message) => {
+    const attachments = Array.isArray(message.attachments) ? message.attachments : [];
+    const parts = Array.isArray(message.parts) ? message.parts : [];
+    const imageParts = parts.filter((part) => part.type === "image");
+    if (!attachments.length && !imageParts.length) return message;
+    const names = [
+      ...attachments.map((item) => item.name || item.mime),
+      ...imageParts.map((part) => part.image?.name || part.image?.mime || "image"),
+    ].filter(Boolean);
+    const note = names.length ? ` [image pixels omitted for context emergency: ${names.join(", ")}; reopen from the run evidence if a detail is needed]` : "";
+    return {
+      ...message,
+      content: String(message.content || "") + note,
+      attachments: undefined,
+      parts: parts.filter((part) => part.type !== "image"),
+    };
+  });
+  const newest = Math.max(2, Math.floor(keepTail));
+  const tailStart = Math.max(0, stripped.length - newest);
+  const kept: ChatMessage[] = [];
+  stripped.forEach((message, index) => {
+    if (message.role === "system" || message.role === "user") { kept.push(message); return; }
+    if (index >= tailStart) kept.push(message);
+  });
+  const repaired = repairAssistantToolPairing(kept);
+  return repaired.length ? repaired : stripped.slice(-newest);
 }
 export function promptUncertaintyReserve(estimatedPrompt: number): number {
   const prompt = Math.max(0, Math.floor(estimatedPrompt || 0));
@@ -3683,11 +3727,42 @@ export async function runAgent(opts: RunAgentOptions): Promise<AgentResult> {
       },
     };
   };
+  const runScratchpadRel = `.clasp/runs/${runId}/scratchpad.md`;
+  const runScratchpadAbs = path.join(projectRoot, runScratchpadRel);
+  /**
+   * Physical, fast-read run scratchpad. The in-memory working set is the
+   * authority while the run is alive; this file is its durable mirror, written
+   * atomically after every update. It survives compaction even when the prompt
+   * copy of the notebook is evicted, and the model is told the path every turn.
+   */
+  const writeRunScratchpad = (parsed: RunWorkingSet): void => {
+    try {
+      fs.mkdirSync(path.dirname(runScratchpadAbs), { recursive: true });
+      const body =
+        `[CLASP_RUN_SCRATCHPAD_V1]
+` +
+        `run: ${runId}
+` +
+        `revision: ${parsed.revision}
+` +
+        `updated: ${parsed.updatedAt}
+` +
+        `
+${renderRunWorkingSet(parsed)}
+`;
+      const tmp = `${runScratchpadAbs}.tmp`;
+      fs.writeFileSync(tmp, body, "utf8");
+      fs.renameSync(tmp, runScratchpadAbs);
+    } catch {
+      /* a scratchpad mirror must never fail the run */
+    }
+  };
   const persistWorkingSet = (reason: string): void => {
     workingSet.revision += 1;
     workingSet.updatedAt = new Date().toISOString();
     const parsed = RunWorkingSetSchema.parse(workingSet);
     ledger.append("working_set.updated", { reason, workingSet: ledgerWorkingSetSnapshot(parsed) });
+    writeRunScratchpad(parsed);
     emitter.emit("status", {
       message: reason,
       workingSet: parsed,
@@ -5892,6 +5967,18 @@ export async function runAgent(opts: RunAgentOptions): Promise<AgentResult> {
       }
     }
     requestPromptAssembler.add({ id: "runtime.current-notebook", owner: "working-set", authority: "evidence", activationReason: "current-run notebook", text: renderRunWorkingSet(workingSet) });
+    requestPromptAssembler.add({
+      id: "runtime.durable-scratchpad",
+      owner: "working-set",
+      authority: "evidence",
+      activationReason: "durable on-disk run scratchpad",
+      text:
+        `DURABLE RUN SCRATCHPAD: ${runScratchpadRel}
+` +
+        "The host mirrors the live working set, notebook, findings, hypotheses, inspected paths, next action and checkpoints to this file after every update. " +
+        "If the conversation is compacted or a note is missing, read this file first with a focused read_file; it is the committed/corrected scratchpad, not a second task. " +
+        "Keep using run_notes for corrections so the file is refreshed.",
+    });
     /**
      * The assembler is the single source of the system text. It is snapshotted here (before the
      * runtime budget notice and before the context plan) only to size the request for the budget
@@ -6158,9 +6245,32 @@ export async function runAgent(opts: RunAgentOptions): Promise<AgentResult> {
     // that nothing read. Draining it is the difference between "no bytes yet"
     // and knowing which phase the server is actually in.
     const llamaConsole =
-      runtimeProfile.isLocal
+      runtimeProfile.isLocal && provider.name !== "ninfer"
         ? createLlamaServerLogTailer(llamaServerConsolePath(), { startAtEnd: true })
         : null;
+    /** NInfer writes exact prefill/decode/token timings to its server log.
+     *  Surface the same live readings the llama.cpp console gives. */
+    const ninferConsolePath = config.provider.provider === "ninfer" ? ninferServerLogPath() : "";
+    let ninferConsoleOffset = 0;
+    if (ninferConsolePath) {
+      try { ninferConsoleOffset = fs.statSync(ninferConsolePath).size; } catch { ninferConsoleOffset = 0; }
+    }
+    const drainNinferConsole = (): string[] => {
+      if (!ninferConsolePath) return [];
+      try {
+        const size = fs.statSync(ninferConsolePath).size;
+        if (size <= ninferConsoleOffset) return [];
+        const fd = fs.openSync(ninferConsolePath, "r");
+        const length = size - ninferConsoleOffset;
+        const buffer = Buffer.alloc(length);
+        fs.readSync(fd, buffer, 0, length, ninferConsoleOffset);
+        fs.closeSync(fd);
+        ninferConsoleOffset = size;
+        return buffer.toString("utf8").split(/\r?\n/).filter(Boolean);
+      } catch {
+        return [];
+      }
+    };
     // A failure after a long silent wait must carry the server's own reading.
     // "zero bytes after 747s" is unfixable advice; "prefill 8.35 tok/s, ~43 min
     // to first token" says the model is starved of memory, not disconnected.
@@ -6209,8 +6319,23 @@ export async function runAgent(opts: RunAgentOptions): Promise<AgentResult> {
         });
       };
       const heartbeat = setInterval(() => {
-        if (gotBytes && !llamaConsole) return;
+        if (gotBytes && !llamaConsole && !ninferConsolePath) return;
         const now = Date.now();
+        if (ninferConsolePath) {
+          for (const line of drainNinferConsole()) {
+            if (/throughput \||req#\S+ done \|/.test(line)) {
+              emitter.emit("status", {
+                message: `NInfer: ${line.replace(/^.*?\| /, "").slice(0, 240)}`,
+                progressKey: "ninfer-server-progress",
+                elapsedMs: now - waitStart,
+              });
+            }
+          }
+          // Once NInfer has emitted any stream event, never fall through to the
+          // stale "has not sent bytes yet" heartbeat below. The left pane can be
+          // visibly streaming reasoning while that message would still repeat.
+          if (gotBytes) return;
+        }
         if (llamaConsole) {
           let lines: LlamaServerLine[] = [];
           try {
@@ -6265,7 +6390,7 @@ export async function runAgent(opts: RunAgentOptions): Promise<AgentResult> {
           progressKey: "llama-server-progress",
           mascotHint: "planning",
         });
-      }, llamaConsole ? 1_000 : 10_000);
+      }, llamaConsole || ninferConsolePath ? 1_000 : 10_000);
       if (typeof heartbeat.unref === "function") heartbeat.unref();
       try {
         for await (const ev of provider.streamChat(providerMessages, tools, chatOpts)) {
@@ -6281,12 +6406,14 @@ export async function runAgent(opts: RunAgentOptions): Promise<AgentResult> {
           if (!gotBytes) {
             gotBytes = true;
             waitStart = Date.now();
-            if (!llamaConsole) clearInterval(heartbeat);
+            // Keep the NInfer log tailer alive after the first byte; unlike the
+              // llama console, it is the only source of live decode/token stats.
+              if (!llamaConsole && !ninferConsolePath) clearInterval(heartbeat);
           }
           if (ev.type === "tool_progress") {
             partialToolProgress.set(ev.id, { id: ev.id, tool: ev.name, argumentCharacters: ev.argumentCharacters });
             const now = Date.now();
-            if (now - lastToolNoticeAt >= 3000) {
+            if (now - lastToolNoticeAt >= 750) {
               lastToolNoticeAt = now;
               emitter.emit("status", { message: `${provider.name} generating ${ev.name || "tool call"} arguments — ${ev.argumentCharacters} characters received; waiting for complete JSON before execution`, progressKey: `tool-progress-${ev.id}`, toolProgress: { id: ev.id, name: ev.name, argumentCharacters: ev.argumentCharacters }, mascotHint: "planning" });
             }
@@ -8348,6 +8475,11 @@ export async function runAgent(opts: RunAgentOptions): Promise<AgentResult> {
    * disk. A hard prune keeps the run alive; the model can re-read any dropped file.
    */
   let contextOverflowHardRecoveryAttempted = false;
+  /** One break-glass message shrink after both normal hard prunes have failed. */
+  let emergencyContextShrinkAttempted = false;
+  /** The emergency shrink brings the next request under the hard window; do not
+   *  immediately re-enter the 92% soft-pressure branch and terminal the run. */
+  let emergencyPressureSkipOnce = false;
   /**
    * Lifetime counter for consecutive FAILED edit_file calls (local only). Measured
    * `run_mwwb057n_jrhgx6` (2026-11-25): 5 calls missing newText, 4 with unmatched
@@ -8607,7 +8739,7 @@ export async function runAgent(opts: RunAgentOptions): Promise<AgentResult> {
       }
 
       const forceCompact = opts.consumeForceCompact?.() === true;
-      const isLocalLlama = config.provider.provider === "llamacpp";
+      const isLocalLlama = config.provider.provider === "llamacpp" || config.provider.provider === "ninfer";
       // Ability arrives on demand, before the turn that needs it. The signal is
       // the contract this run's own brain declared, never a match on the task
       // text: a capability whose deliverable/verification kind the contract names
@@ -8973,7 +9105,9 @@ export async function runAgent(opts: RunAgentOptions): Promise<AgentResult> {
        * 65.5k window). 0.92 of the window starts the compact one turn earlier and
        * leaves room for that correction.
        */
-      if (estimatedPrompt + completionReserve > currentContextBudget.modelContextTokens * 0.92) {
+      const skipPressureOnce = emergencyPressureSkipOnce;
+      emergencyPressureSkipOnce = false;
+      if (!skipPressureOnce && estimatedPrompt + completionReserve > currentContextBudget.modelContextTokens * 0.92) {
         if (!contextPressureRecoveryAttempted) {
           contextPressureRecoveryAttempted = true;
           hostForcedCompactWork = true;
@@ -9065,6 +9199,45 @@ export async function runAgent(opts: RunAgentOptions): Promise<AgentResult> {
             "read only a file whose exact text you need again, then make one useful edit or call finish with the current state.",
             "repeated context pressure");
           continue;
+        }
+        if (!emergencyContextShrinkAttempted) {
+          emergencyContextShrinkAttempted = true;
+          const emergencyMessages = emergencyContextShrink(messages, 6);
+          const emergencyEstimate = estimateMessageEnvelopeTokens(
+            emergencyMessages,
+            (text) => provider.estimateTokens(text),
+            provider.name,
+          ) + runtimePromptOverheadTokens + toolSchemaReserve;
+          if (emergencyEstimate + completionReserve <= currentContextBudget.modelContextTokens * 0.98) {
+            messages = emergencyMessages;
+            compactionPass += 1;
+            ledger.append("context.compacted", {
+              hardClamp: false,
+              emergencyShrink: true,
+              estimatedPrompt,
+              emergencyEstimatedPrompt: emergencyEstimate,
+              activeContextTarget: currentContextBudget.modelContextTokens,
+              completionReserve,
+              receiptPass: compactionPass,
+            });
+            injectHostInstruction(
+              "host.context-emergency",
+              "Context was full and older transcript spans were removed to keep this run alive. " +
+                "Checkpoint immediately in todo/run_notes: what is complete and working, the current artifact hash, " +
+                "what is provisional, and the exact next atomic step. Then continue the same task with focused line-range reads. " +
+                "Do not restart from scratch and do not re-read whole files you already have in evidence. " +
+                "This is context hygiene, not a scope or quality reduction.",
+              "emergency context recovery",
+            );
+            emitter.emit("status", {
+              message:
+                `context could not be compacted normally (~${estimatedPrompt.toLocaleString()} prompt) — ` +
+                `emergency-shrunk to ~${emergencyEstimate.toLocaleString()} tokens and continuing; checkpoint requested`,
+              iteration: iterations,
+              degraded: true,
+            });
+            continue;
+          }
         }
         ledger.append("context.compacted", {
           hardClamp: true,

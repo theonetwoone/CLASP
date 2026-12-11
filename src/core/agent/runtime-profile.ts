@@ -232,7 +232,7 @@ const HOSTED_PROFILE: RuntimeProfile = {
  */
 export function runtimeProfileFor(providerName: string): RuntimeProfile {
   const name = String(providerName || "").toLowerCase();
-  if (name === "llamacpp") return LOCAL_PROFILE;
+  if (name === "llamacpp" || name === "ninfer") return { ...LOCAL_PROFILE, providerName: name };
   return {
     ...HOSTED_PROFILE,
     providerName: name || HOSTED_PROFILE.providerName,

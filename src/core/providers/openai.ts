@@ -139,12 +139,14 @@ export class OpenAIProvider implements Provider {
   private textModeForced = false;
   private localStructuredRejected = false;
   private readonly emptyNativeArguments = new Map<string, number>();
+  /** Local-server behavior without pretending the adapter is llama.cpp. */
+  private readonly localLike: boolean;
 
   /** A successful HTTP response can still have a broken tool transport. In auto
    * mode, repeated empty required-argument calls switch the NEXT request to text
    * transport. Keep this response as a failure; never invent lost arguments. */
   private observeNativeArguments(calls: ParsedToolCall[], tools: ToolSpec[]): void {
-    if (this.name !== "llamacpp") return;
+    if (!this.localLike) return;
     for (const call of calls) {
       const required = tools.find(tool => tool.name === call.name)?.parameters.required;
       if (!Array.isArray(required) || !required.length) continue;
@@ -168,8 +170,10 @@ export class OpenAIProvider implements Provider {
     private readonly config: ProviderConfig,
     runtimeName = "openai",
     private readonly llamaProfile?: LlamaRequestProfile,
+    localLike?: boolean,
   ) {
     this.name = runtimeName;
+    this.localLike = localLike ?? runtimeName === "llamacpp";
   }
 
   /**
@@ -202,7 +206,7 @@ export class OpenAIProvider implements Provider {
   }
 
   capabilities(): ProviderCapabilities {
-    const local = this.name === "llamacpp";
+    const local = this.localLike;
     const contextWindow = Math.max(8_192, this.config.contextWindow ?? 128_000);
     return {
       streaming: true,
@@ -230,7 +234,7 @@ export class OpenAIProvider implements Provider {
       model: this.config.model,
       config,
       llamaNativeThinking:
-        this.name === "llamacpp" ||
+        this.localLike ||
         !!this.llamaProfile?.preset.supportsThinking ||
         Object.prototype.hasOwnProperty.call(this.config.chatTemplateKwargs || {}, "enable_thinking"),
     });
@@ -258,7 +262,7 @@ export class OpenAIProvider implements Provider {
   private sampling(opts?: ChatOpts): Record<string, unknown> {
     let requestPreset: SamplingPreset | undefined;
     if (
-      this.name === "llamacpp" &&
+      this.localLike &&
       this.llamaProfile &&
       opts?.thinking !== undefined &&
       !this.config.useServerDefaults
@@ -271,7 +275,7 @@ export class OpenAIProvider implements Provider {
         : preset.samplingNoThink;
     }
     const out: Record<string, unknown> = {
-      temperature: this.name === "llamacpp"
+      temperature: this.localLike
         ? opts?.temperature ?? requestPreset?.temperature ?? this.config.temperature ?? FRONTIER_DEFAULT_TEMPERATURE
         : this.config.temperature ?? FRONTIER_DEFAULT_TEMPERATURE,
     };
@@ -389,6 +393,23 @@ export class OpenAIProvider implements Provider {
     });
     const resolution = this.resolveReasoning(canonicalReasoning);
     const thinkingOn = resolution.enabled;
+    if (this.name === "ninfer") {
+      // NInfer's Qwen4 server accepts the native Qwen reasoning control. CLASP
+      // side-calls (progress reflection / finish decisions) deliberately run with
+      // thinking off; without this the server-default xhigh consumed the whole
+      // small output allowance as reasoning and returned no JSON.
+      const level = String(canonicalReasoning.level || "").toLowerCase();
+      body.reasoning_effort =
+        !thinkingOn || level === "off"
+          ? "off"
+          : level === "xhigh"
+            ? "xhigh"
+            : level === "high"
+              ? "high"
+              : level === "low"
+                ? "low"
+                : "high";
+    }
     if (this.name === "llamacpp") {
       // Reuse KV for unchanged prefix on a warm llama-server (same session).
       body.cache_prompt = true;
