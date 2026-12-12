@@ -42,7 +42,7 @@ import {
   type ActivationRoute,
 } from "../memory/activation";
 import { listFieldCandidates } from "../memory/field";
-import { describeSemanticCoverage, formatSemanticCounts, memoryRetrievalService, semanticAdmissionsFrom } from "../memory/retrieval-service";
+import { describeSemanticCoverage, formatSemanticCounts, memoryCoverageFrom, memoryRetrievalService, renderMemoryCoverage, semanticAdmissionsFrom } from "../memory/retrieval-service";
 import {
   findReceiverProfileForRuntime,
   maxLayerCapFromProfile,
@@ -1380,6 +1380,11 @@ export function registerMemoryTools(
       // the tie-break decided the order, this line SAYS so instead of letting a
       // balanced choice read as a pure relevance choice.
       const balanceLine = renderActivationBalance(activationRoute.receipt);
+      const memoryCoverage = memoryCoverageFrom(
+        activationRoute.receipt,
+        field.served.map((node) => node.id),
+      );
+      const coverageLine = renderMemoryCoverage(memoryCoverage);
       const approvedInStore = store.all().filter((capsule) => capsuleStatus(capsule) === "approved").length;
       return {
         ok: true,
@@ -1389,6 +1394,7 @@ export function registerMemoryTools(
           (retrieveStage ? `${retrieveStage}\n` : "") +
           `${activationLine}\n` +
           (balanceLine ? `${balanceLine}\n` : "") +
+          `${coverageLine}\n` +
           `reachability: ${activationRoute.receipt.indexCapsules} approved capsule(s) routed · ` +
           `${field.served.length} served on the ${field.activation?.mode ?? "ranked"} path · ` +
           "memory_map lists every approved capsule and memory_open <id> opens any of them, activated or not.\n" +
@@ -1400,6 +1406,7 @@ export function registerMemoryTools(
           semantic: served.receipt.semantic,
           activation: activationRoute.receipt,
           activationMode: activationMode,
+          memoryCoverage,
           activationExcludedIds: activationRoute.excludedIds.slice(),
           activationBalance: activationRoute.receipt.balance,
           approvedCapsules: approvedInStore,

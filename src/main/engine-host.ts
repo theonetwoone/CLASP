@@ -18,6 +18,8 @@ import { captureHtmlShots } from "./capture-html";
 import { renderNativeReport } from "./render-report";
 import { browsePageElectron } from "./browse-page";
 import { EngineSession } from "./engine-session";
+import { checkForUpdates, downloadAndInstallUpdate, getUpdateSettings, saveUpdateSettings } from "./update-service";
+import { createDevSelfTestHandler } from "./dev-selftest";
 import { IdeHost } from "./ide-host";
 import { openInAppPreview } from "./preview-window";
 import { openPinterestInspiration } from "./inspiration-picker";
@@ -570,6 +572,11 @@ export class EngineHost {
       dispatchTool: (name: string, args: Record<string, unknown>) =>
         wrap(name, hintFor(name), () => s.dispatchMcpTool(name, args)),
       listToolNames: () => s.listMcpToolNames(),
+      devSelfTest: createDevSelfTestHandler({
+        isFullControl: () => this.session.isMcpFullControl(),
+        getProjectRoot: () => s.getProjectRoot(),
+        appRoot: app.getAppPath(),
+      }),
     };
   }
 
@@ -1568,6 +1575,14 @@ export class EngineHost {
       }
       case "getConfig":
         return s.getConfig();
+      case "getUpdateSettings":
+        return getUpdateSettings();
+      case "saveUpdateSettings":
+        return saveUpdateSettings(params);
+      case "updateCheck":
+        return await checkForUpdates(params.force === true);
+      case "updateDownloadAndInstall":
+        return await downloadAndInstallUpdate();
       case "getMemoryRepairStatus":
         return s.getMemoryRepairStatus();
       case "saveConfig":
@@ -1745,14 +1760,27 @@ export class EngineHost {
             ? "replace"
             : "merge",
         );
+      case "memoryExportBundle":
+        return s.memoryExportBundle(
+          String(params.scope ?? "project").toLowerCase() === "global" ? "global" : "project",
+          String(params.path ?? ""),
+        );
+      case "memoryImportBundle":
+        return s.memoryImportBundle(
+          String(params.scope ?? "project").toLowerCase() === "global" ? "global" : "project",
+          String(params.path ?? ""),
+          String(params.mode ?? "merge").toLowerCase() === "replace" ? "replace" : "merge",
+          params.trusted === true,
+        );
       case "pickMemoryExportPath":
         return await this.pickMemoryExportPath(
           String(params.scope ?? "project").toLowerCase() === "global"
             ? "global"
             : "project",
+          params.kind === "bundle" ? "bundle" : "json",
         );
       case "pickMemoryImportPath":
-        return await this.pickMemoryImportPath();
+        return await this.pickMemoryImportPath(params.kind === "bundle" ? "bundle" : "json");
       case "memoryField":
         return await s.memoryFieldMcp(String(params.query ?? ""));
       case "memorySetStatus":
@@ -1921,6 +1949,10 @@ export class EngineHost {
           engramPath: params.engramPath != null ? String(params.engramPath) : undefined,
           port: params.port != null ? Number(params.port) : undefined,
           maxContext: params.maxContext != null ? Number(params.maxContext) : undefined,
+          loopAdapterPath: params.loopAdapterPath != null ? String(params.loopAdapterPath) : undefined,
+          loopPasses: params.loopPasses != null ? Number(params.loopPasses) : undefined,
+          loopCdOmega: params.loopCdOmega != null ? Number(params.loopCdOmega) : undefined,
+          loopCdRef: params.loopCdRef === "prev" || params.loopCdRef === "first" ? params.loopCdRef : undefined,
         });
       case "ninferStart":
         return await s.ninferStart();
@@ -2637,6 +2669,10 @@ export class EngineHost {
         await execFileAsync(process.execPath, [icoJs], {
           cwd: root,
           windowsHide: true,
+          // Inside Electron, process.execPath is electron.exe. ensure-icon-ico.js
+          // is a Node script; without this it is treated as a second Electron app
+          // (the same failure class fixed for clasp_dev_selftest).
+          env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" },
           maxBuffer: 2 * 1024 * 1024,
         });
       }
@@ -2678,34 +2714,46 @@ export class EngineHost {
 
   private async pickMemoryExportPath(
     scope: "project" | "global",
+    kind: "json" | "bundle" = "json",
   ): Promise<{ path?: string; cancelled?: boolean }> {
     if (!this.win) return { cancelled: true };
     const root = this.session.getState().projectRoot;
     const stamp = new Date().toISOString().slice(0, 10);
-    const defaultName =
-      scope === "global"
+    const bundle = kind === "bundle";
+    const defaultName = bundle
+      ? `clasp-${scope}-capsules-${stamp}.clasp-capsules.json`
+      : scope === "global"
         ? `clasp-global-memory-${stamp}.json`
         : `clasp-project-memory-${stamp}.json`;
     const picked = await dialog.showSaveDialog(this.win, {
-      title:
-        scope === "global"
-          ? "Export global capsule memory (JSON)"
-          : "Export project capsule memory (JSON)",
+      title: bundle
+        ? (scope === "global"
+            ? "Export global capsule bundle (canonical capsules + archives)"
+            : "Export project capsule bundle (canonical capsules + archives)")
+        : (scope === "global"
+            ? "Export global capsule memory (JSON)"
+            : "Export project capsule memory (JSON)"),
       defaultPath: root ? path.join(root, defaultName) : defaultName,
-      filters: [{ name: "CLASP memory JSON", extensions: ["json"] }],
+      filters: bundle
+        ? [{ name: "CLASP capsule bundle", extensions: ["json"] }]
+        : [{ name: "CLASP memory JSON", extensions: ["json"] }],
     });
     if (picked.canceled || !picked.filePath) return { cancelled: true };
     return { path: picked.filePath };
   }
 
-  private async pickMemoryImportPath(): Promise<{ path?: string; cancelled?: boolean }> {
+  private async pickMemoryImportPath(
+    kind: "json" | "bundle" = "json",
+  ): Promise<{ path?: string; cancelled?: boolean }> {
     if (!this.win) return { cancelled: true };
     const root = this.session.getState().projectRoot;
     const picked = await dialog.showOpenDialog(this.win, {
-      title: "Import capsule memory JSON",
+      title: kind === "bundle" ? "Import capsule bundle" : "Import capsule memory JSON",
       defaultPath: root || undefined,
       properties: ["openFile"],
-      filters: [{ name: "CLASP memory JSON", extensions: ["json"] }],
+      filters: kind === "bundle"
+        ? [{ name: "CLASP capsule bundle", extensions: ["json"] }]
+        : [{ name: "CLASP memory JSON", extensions: ["json"] }],
     });
     const file = picked.filePaths[0];
     if (picked.canceled || !file) return { cancelled: true };

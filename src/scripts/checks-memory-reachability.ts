@@ -1,24 +1,24 @@
-/**
- * REACHABLE MEMORY — the semantic read head, at the level where the claim lives.
+﻿/**
+ * REACHABLE MEMORY â€” the semantic read head, at the level where the claim lives.
  *
  * WHY THIS EXISTS
  *
  * The activation router decides which capsules are candidates from each capsule's
  * own declared B0 keys. That head is lexical by construction and it is pinned that
  * way on purpose: a task sharing no token with any declared cue activates NOTHING,
- * and a paraphrase is exactly that task. The embedding lane existed — the retrieval
- * service ranks ids by similarity — but its ids arrived only as `preferOrder`, which
+ * and a paraphrase is exactly that task. The embedding lane existed â€” the retrieval
+ * service ranks ids by similarity â€” but its ids arrived only as `preferOrder`, which
  * REORDERS what the gate already admitted. For a paraphrase the gate admitted
  * nothing, so there was nothing to reorder: the semantic ids were unreachable.
  *
  * WHAT IT ASSERTS
  *
- *   (a) the paraphrase task shares no token with any declared cue — the key head
+ *   (a) the paraphrase task shares no token with any declared cue â€” the key head
  *       activates nothing (the premise, measured, not assumed);
  *   (b) the caller's ids reach the cap AS A HEAD: the capsule is activated with
  *       `admittedBy: ["semantic"]`, its score and source in the receipt, and the
  *       same store without those ids activates nothing (M9 recall@4 = 0);
- *   (c) the ranked path then actually SERVES it — a head that admits a capsule the
+ *   (c) the ranked path then actually SERVES it â€” a head that admits a capsule the
  *       serve step drops is still unreachable memory;
  *   (d) the head is not a bypass: a declared anti-trigger still refuses the capsule,
  *       an id the index does not hold admits nothing, and `restrictTo` still bounds
@@ -28,7 +28,7 @@
  *       only hits the lane actually scored.
  *
  * Revert proof: remove the `semanticAdmissions` admission loop from
- * `activation.ts` → (b), (c) and (e) go red; the anti-trigger guard in (d) is what
+ * `activation.ts` â†’ (b), (c) and (e) go red; the anti-trigger guard in (d) is what
  * makes the head a head rather than a bypass.
  *
  * The caller supplies the assertion sink, so this module never imports smoke4.
@@ -117,7 +117,7 @@ export async function runMemoryReachabilityCheck(checkFn: CheckFn): Promise<void
       essence: "STORAGE_MARKER flat, dry, away from the bench",
     }));
 
-    // ── (a) the premise: the lexical head cannot see this task at all ─────────
+    // â”€â”€ (a) the premise: the lexical head cannot see this task at all â”€â”€â”€â”€â”€â”€â”€â”€â”€
     const bare = routeCapsules(store, PARAPHRASE);
     check(
       "(a) the paraphrase shares no token with any declared cue: the key head activates nothing",
@@ -134,7 +134,7 @@ export async function runMemoryReachabilityCheck(checkFn: CheckFn): Promise<void
       }),
     );
 
-    // ── (b) the head: the caller's ids reach the cap ─────────────────────────
+    // â”€â”€ (b) the head: the caller's ids reach the cap â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
     const admission = { id: "cap_reach_creep", score: 0.87, source: "routed-fusion:semantic" };
     const routed = routeCapsules(store, PARAPHRASE, { semanticAdmissions: [admission] });
     const routedEntry = routed.receipt.activated.find((entry) => entry.id === admission.id);
@@ -154,14 +154,14 @@ export async function runMemoryReachabilityCheck(checkFn: CheckFn): Promise<void
       }),
     );
     check(
-      "(b/M9) the same store without those ids activates nothing — recall@4 is 0 without the head",
+      "(b/M9) the same store without those ids activates nothing â€” recall@4 is 0 without the head",
       Array.isArray(bare.activatedIds) &&
         bare.activatedIds.length === 0 &&
         (routed.activatedIds || []).length === 1,
       JSON.stringify({ withoutHead: bare.activatedIds, withHead: routed.activatedIds }),
     );
 
-    // ── (c) admitting is not serving ─────────────────────────────────────────
+    // â”€â”€ (c) admitting is not serving â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
     const served = serveField(store, PARAPHRASE, {
       tokenBudget: 2_000,
       serveIntent: "perform",
@@ -184,7 +184,7 @@ export async function runMemoryReachabilityCheck(checkFn: CheckFn): Promise<void
       }),
     );
 
-    // ── (d) a head, not a bypass ─────────────────────────────────────────────
+    // â”€â”€ (d) a head, not a bypass â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
     const anti = routeCapsules(store, PARAPHRASE, {
       semanticAdmissions: [{ id: "cap_reach_anti", score: 0.99, source: "routed-fusion:semantic" }],
     });
@@ -215,7 +215,7 @@ export async function runMemoryReachabilityCheck(checkFn: CheckFn): Promise<void
       JSON.stringify({ activated: absent.activatedIds, counts: absent.receipt.readHeads?.counts }),
     );
 
-    // ── (e) the caller's ranking survives, and the lane bridge is honest ─────
+    // â”€â”€ (e) the caller's ranking survives, and the lane bridge is honest â”€â”€â”€â”€â”€
     const ranked = routeCapsules(store, PARAPHRASE, {
       semanticAdmissions: [
         { id: "cap_reach_other", score: 0.31, source: "routed-fusion:semantic" },
@@ -249,7 +249,7 @@ export async function runMemoryReachabilityCheck(checkFn: CheckFn): Promise<void
       JSON.stringify({ count: admissions.length, first: admissions[0], last: admissions[admissions.length - 1] }),
     );
 
-    // ── (f) the real compile path, where the MEMORY block is decided ─────────
+    // â”€â”€ (f) the real compile path, where the MEMORY block is decided â”€â”€â”€â”€â”€â”€â”€â”€â”€
     const { compileContext } = await import("../core/context/compiler");
     const { loadConfig } = await import("../core/config");
     const config = { ...loadConfig(root), baselineDir: undefined };
@@ -266,7 +266,7 @@ export async function runMemoryReachabilityCheck(checkFn: CheckFn): Promise<void
     const withoutHead = compile({});
     const headReceipt = withHead.manifest.memoryActivation?.readHeads?.counts.semantic;
     check(
-      "(f) the real compile serves it and its receipt names the head — and the same compile without the ids does not",
+      "(f) the real compile serves it and its receipt names the head â€” and the same compile without the ids does not",
       withHead.systemPrompt.includes("CREEP_MARKER") &&
         headReceipt === 1 &&
         !withoutHead.systemPrompt.includes("CREEP_MARKER"),
@@ -276,7 +276,7 @@ export async function runMemoryReachabilityCheck(checkFn: CheckFn): Promise<void
       }),
     );
 
-    // ── (g) memory_read, with the lane's own vector index behind it ──────────
+    // â”€â”€ (g) memory_read, with the lane's own vector index behind it â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
     const { indexCapsuleVectors } = await import("../core/search/capsule-embedding");
     const { registerMemoryTools } = await import("../core/tools/memory");
     const { Registry } = await import("../core/tools/registry");
@@ -308,19 +308,163 @@ export async function runMemoryReachabilityCheck(checkFn: CheckFn): Promise<void
     );
     const readData = (read.data || {}) as {
       activation?: { readHeads?: { counts?: Record<string, number> } };
+      memoryCoverage?: { status?: string; servedCount?: number; activatedCount?: number };
     };
     check(
       "(g) memory_read reaches it end to end: the lane's own index feeds the head that serves it",
       indexed.indexedCapsules === 3 &&
         read.ok === true &&
         String(read.output || "").includes("CREEP_MARKER") &&
-        (readData.activation?.readHeads?.counts?.semantic ?? 0) >= 1,
+        (readData.activation?.readHeads?.counts?.semantic ?? 0) >= 1 &&
+        (readData.memoryCoverage?.status === "covered" || readData.memoryCoverage?.status === "partial"),
       JSON.stringify({
         indexed: indexed.indexedCapsules,
         ok: read.ok,
         semanticHeads: readData.activation?.readHeads?.counts,
         output: String(read.output || "").slice(0, 200),
       }),
+    );
+    // â”€â”€ (h) receiver plan really selects depth, without changing no-receiver serving â”€â”€
+    const bandCapsule = fixture({
+      id: "cap_reach_bands",
+      kind: "skill",
+      title: "Receiver depth fixture",
+      trigger: "BANDTARGET",
+      essence: "BAND_GRASP",
+      procedure: "BAND_PROCEDURE",
+      experience: "BAND_CALIBRATION",
+      exactAtoms: [{ text: "BAND_EXACT" }],
+      exemplars: "BAND_EXAMPLE",
+      status: "approved",
+    } as never);
+    const bandStore = { all: () => [bandCapsule] } as never;
+    const noReceiver = serveField(bandStore, "BANDTARGET", { tokenBudget: 2000, serveIntent: "perform" });
+    const strongReceiver = serveField(bandStore, "BANDTARGET", {
+      tokenBudget: 2000,
+      serveIntent: "perform",
+      receiver: { tier: "strong" },
+    });
+    const strongBands = strongReceiver.served[0]?.renderedBands || [];
+    check(
+      "(h) a named strong receiver is capped at B0+B1, while the no-receiver path still serves B2 byte-for-byte",
+      noReceiver.served[0]?.renderedBands.includes("B2") === true &&
+        strongBands.includes("B2") === false &&
+        strongBands.includes("B1") === true &&
+        !!strongReceiver.receiverPlan?.reason,
+      JSON.stringify({
+        noReceiver: noReceiver.served[0]?.renderedBands,
+        strong: strongBands,
+        reason: strongReceiver.receiverPlan?.reason,
+        textHasProcedure: strongReceiver.text.includes("BAND_PROCEDURE"),
+      }),
+    );
+
+    // ── (i) portable capsule bundle security/failure paths ─────────────────────
+    const {
+      buildPortableCapsuleBundle,
+      writePortableCapsuleBundle,
+      readPortableCapsuleBundle,
+    } = await import("../core/memory/portable-bundle");
+    const { saveArchive, isSafeArchiveId } = await import("../core/memory/archive");
+    const bundleRoot = fs.mkdtempSync(path.join(os.tmpdir(), "clasp-bundle-check-"));
+    const bundlePath = path.join(bundleRoot, "capsules.clasp-capsules.json");
+    try {
+      const bundleCapsule = fixture({
+        id: "cap_bundle_check",
+        kind: "memory",
+        title: "Bundle check",
+        trigger: "BUNDLE_CHECK",
+        essence: "BUNDLE_ESSENCE",
+        status: "approved",
+      });
+      saveArchive(bundleRoot, {
+        capsuleId: bundleCapsule.id,
+        sourceRefs: ["source.md"],
+        discarded: [],
+        compileTrace: ["fixture"],
+        approvals: [],
+        priorVersions: [],
+        updatedAt: Date.now(),
+      });
+      const bundle = buildPortableCapsuleBundle({
+        scope: "project",
+        capsules: [bundleCapsule],
+        archiveRoot: bundleRoot,
+      });
+      writePortableCapsuleBundle(bundlePath, bundle);
+      const loadedBundle = readPortableCapsuleBundle(bundlePath);
+      check(
+        "(i) a capsule bundle round-trips canonical capsules plus A-plane archive records",
+        loadedBundle.bundle.manifest.capsuleCount === 1 &&
+          loadedBundle.bundle.manifest.archiveCount === 1 &&
+          loadedBundle.bundle.archives[0]?.sourceRefs.includes("source.md") === true,
+        JSON.stringify(loadedBundle.bundle.manifest),
+      );
+
+      // Cosmetic JSON key order must not break the digest.
+      const reordered = JSON.parse(fs.readFileSync(bundlePath, "utf8")) as Record<string, any>;
+      reordered.capsules[0] = Object.fromEntries(Object.entries(reordered.capsules[0]).reverse());
+      fs.writeFileSync(bundlePath, JSON.stringify(reordered, null, 2), "utf8");
+      const reorderedRead = readPortableCapsuleBundle(bundlePath);
+      check(
+        "(i) the bundle digest is stable across harmless object-key reordering",
+        reorderedRead.bundle.capsules[0]?.id === "cap_bundle_check",
+        reorderedRead.bundle.manifest.digest,
+      );
+
+      const tampered = JSON.parse(JSON.stringify(bundle)) as Record<string, any>;
+      tampered.capsules[0].title = "tampered";
+      fs.writeFileSync(bundlePath, JSON.stringify(tampered, null, 2), "utf8");
+      let tamperRejected = false;
+      try { readPortableCapsuleBundle(bundlePath); } catch (error) {
+        tamperRejected = /digest/.test(String((error as Error).message));
+      }
+      const unsafeArchive = { ...loadedBundle.bundle.archives[0], capsuleId: "../../evil" };
+      const poisoned = JSON.parse(JSON.stringify(bundle)) as Record<string, any>;
+      poisoned.archives = [unsafeArchive];
+      poisoned.manifest.archiveCount = 1;
+      poisoned.manifest.archiveIds = ["../../evil"];
+      fs.writeFileSync(bundlePath, JSON.stringify(poisoned, null, 2), "utf8");
+      let archiveRejected = false;
+      try { readPortableCapsuleBundle(bundlePath); } catch (error) {
+        archiveRejected = /malformed or unsafe archive/.test(String((error as Error).message));
+      }
+      check(
+        "(i) tampered payloads and unsafe archive ids are rejected before import",
+        tamperRejected && archiveRejected && isSafeArchiveId("../../evil") === false,
+        JSON.stringify({ tamperRejected, archiveRejected }),
+      );
+    } finally {
+      try { fs.rmSync(bundleRoot, { recursive: true, force: true }); } catch { /* cleanup only */ }
+    }
+    // ── (j) coverage receipt is an honest gap/partial/covered report, not a guess ──
+    const { memoryCoverageFrom } = await import("../core/memory/retrieval-service");
+    const emptyRoute = {
+      taskTokens: ["unmatched", "task"],
+      matchedKeys: [],
+      activated: [],
+      excluded: [],
+      unroutable: [],
+    };
+    const gap = memoryCoverageFrom(emptyRoute as never, []);
+    const partial = memoryCoverageFrom({
+      ...emptyRoute,
+      matchedKeys: ["thermal"],
+      activated: [{ id: "cap_reach_creep", keys: ["thermal"], servedFor: "key-match" }],
+    } as never, []);
+    const covered = memoryCoverageFrom({
+      ...emptyRoute,
+      matchedKeys: ["thermal"],
+      activated: [{ id: "cap_reach_creep", keys: ["thermal"], servedFor: "key-match" }],
+    } as never, ["cap_reach_creep"]);
+    check(
+      "(j) coverage receipt distinguishes no-match gap, activated-not-served partial, and fully served coverage",
+      gap.status === "gap" &&
+        partial.status === "partial" &&
+        covered.status === "covered" &&
+        partial.activatedNotServed.includes("cap_reach_creep") &&
+        covered.servedCount === 1,
+      JSON.stringify({ gap: gap.status, partial: partial.status, covered: covered.status }),
     );
   } finally {
     fs.rmSync(root, { recursive: true, force: true });

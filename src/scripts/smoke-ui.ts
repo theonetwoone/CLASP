@@ -99,7 +99,16 @@ async function main(): Promise<void> {
       },
     },
     {
+      // The fallback task contract is not a workspace-delivery ask, so the run's
+      // narrowed capability lease defers `workspace` and the delete tool is refused
+      // with an actionable `capability_open {"id":"workspace"}` instruction. A real
+      // model follows it; the scripted double must model that step instead of
+      // pretending every tool is on the first-turn schema.
       match: (m) => m.role === "tool" && m.name === "memory_write",
+      reply: { toolCalls: [{ name: "capability_open", arguments: { id: "workspace" } }] },
+    },
+    {
+      match: (m) => m.role === "tool" && m.name === "capability_open",
       reply: { toolCalls: [{ name: "delete_file", arguments: { path: "doomed.txt" } }] },
     },
     {

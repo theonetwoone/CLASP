@@ -211,6 +211,102 @@ export const LLAMA_CATALOG: CatalogModel[] = [
     notes:
       "Hermes function-calling fine-tune; 35B MoE (~3B active/token). Q4 sweet spot. Designed for an agentic harness; CLASP applies Qwen3 tool/thinking presets.",
   },
+  // ---- 2026-12 curated refresh: tiny / vision / fast local picks -------------
+  // These are exact installed Hub artifacts (current local library), not guesses.
+  {
+    id: "lfm25-vl-450m-heretic-q8",
+    label: "LFM2.5-VL 450M Heretic Q8_0 (TINY VISION · 0.36 GB)",
+    hfRepo: "FadedRedStar/LFM2.5-VL-450M-heretic-GGUF",
+    filename: "LFM2.5-VL-450M-heretic-Q8_0.gguf",
+    sizeBytes: 379_219_040,
+    paramsB: 0.45,
+    quant: "Q8_0",
+    minRamGb: 2,
+    minVramGb: 0,
+    suggestedCtx: 32768,
+    vision: true,
+    mmprojFilename: "mmproj-LFM2.5-VL-450M-heretic-BF16.gguf",
+    featured: true,
+    featuredPriority: 85,
+    notes:
+      "Fast tiny vision model for screenshot / UI / image triage and cheap visual checks. " +
+      "The matching BF16 projector is ~190 MB and is downloaded with the weight. " +
+      "Not a primary coding model; use it to inspect images and hand complex work to a larger local model.",
+  },
+  {
+    id: "lfm25-350m-heretic-reasoning-q8",
+    label: "LFM2.5 350M Heretic xhigh-reasoning Q8_0 (TINY · 0.36 GB)",
+    hfRepo: "mradermacher/LFM2.5-350M-heretic-xhigh-reasoning-GGUF",
+    filename: "LFM2.5-350M-heretic-xhigh-reasoning.Q8_0.gguf",
+    sizeBytes: 379_218_304,
+    paramsB: 0.35,
+    quant: "Q8_0",
+    minRamGb: 2,
+    minVramGb: 0,
+    suggestedCtx: 32768,
+    vision: false,
+    featured: true,
+    featuredPriority: 75,
+    notes:
+      "Tiny reasoning/smoke model for quick classification, checks, and low-memory machines. " +
+      "Use the 2B/3B picks when answer quality matters; this is a fast helper, not a coding driver.",
+  },
+  {
+    id: "nanbeige42-3b-q8",
+    label: "Nanbeige4.2 3B Q8_0 (FAST GENERAL · 4.1 GB)",
+    hfRepo: "owao/Nanbeige4.2-3B-GGUF",
+    filename: "nanbeige4.2-3b-Q8_0.gguf",
+    sizeBytes: 4_434_787_200,
+    paramsB: 3,
+    quant: "Q8_0",
+    minRamGb: 8,
+    minVramGb: 0,
+    suggestedCtx: 32768,
+    vision: false,
+    featured: true,
+    featuredPriority: 70,
+    notes:
+      "Fast 3B general model for routing, extraction, summaries, and machines that cannot hold a 27B/35B model. " +
+      "Q8_0 keeps quality high at a small size; hand hard coding/research tasks to the featured 27B/35B picks.",
+  },
+  {
+    id: "qwen35-2b-hauhau-aggressive-bf16",
+    label: "Qwen3.5 2B Uncensored HauhauCS Aggressive BF16 (VISION · 3.5 GB)",
+    hfRepo: "HauhauCS/Qwen3.5-2B-Uncensored-HauhauCS-Aggressive",
+    filename: "Qwen3.5-2B-Uncensored-HauhauCS-Aggressive-BF16.gguf",
+    sizeBytes: 3_775_708_640,
+    paramsB: 2,
+    quant: "BF16",
+    minRamGb: 8,
+    minVramGb: 0,
+    suggestedCtx: 131072,
+    vision: true,
+    mmprojFilename: "mmproj-Qwen3.5-2B-Uncensored-HauhauCS-Aggressive-f16.gguf",
+    featured: true,
+    featuredPriority: 65,
+    notes:
+      "Current 2B uncensored vision-capable local model; good for quick multimodal checks and low-VRAM agents. " +
+      "Include the matching F16 projector; keep it below the 9B/27B picks for serious coding runs.",
+  },
+  {
+    id: "qwen35-08b-heretic-bf16",
+    label: "Qwen3.5 0.8B Heretic BF16 (SMOKE / VISION · 1.4 GB)",
+    hfRepo: "tvall43/Qwen3.5-0.8B-heretic-gguf",
+    filename: "Qwen3.5-0.8B-heretic-BF16.gguf",
+    sizeBytes: 1_516_744_224,
+    paramsB: 0.8,
+    quant: "BF16",
+    minRamGb: 4,
+    minVramGb: 0,
+    suggestedCtx: 131072,
+    vision: true,
+    mmprojFilename: "mmproj-F16.gguf",
+    featured: true,
+    featuredPriority: 60,
+    notes:
+      "Smallest current Qwen3.5 smoke/vision model. Use for install verification and fast image checks; " +
+      "not a primary agent. The matching F16 projector is ~205 MB and is downloaded with the weight.",
+  },
   {
     id: "qwen25-05b-q4",
     label: "Qwen2.5 0.5B Instruct Q4_K_M (tiny)",
@@ -223,7 +319,7 @@ export const LLAMA_CATALOG: CatalogModel[] = [
     minVramGb: 0,
     suggestedCtx: 32768,
     vision: false,
-    notes: "Fastest smoke / weak machines",
+    notes: "Legacy smoke model; use LFM2.5-350M or Qwen3.5-0.8B instead for a current tiny pick.",
   },
   {
     id: "qwen25-15b-q4",
@@ -237,7 +333,7 @@ export const LLAMA_CATALOG: CatalogModel[] = [
     minVramGb: 0,
     suggestedCtx: 32768,
     vision: false,
-    notes: "Light local agent",
+    notes: "Legacy light agent; use Qwen3.5-0.8B or Nanbeige4.2-3B instead.",
   },
   {
     id: "llama32-3b-q4",
@@ -251,7 +347,7 @@ export const LLAMA_CATALOG: CatalogModel[] = [
     minVramGb: 0,
     suggestedCtx: 32768,
     vision: false,
-    notes: "Good small general model",
+    notes: "Legacy small general model; use Nanbeige4.2-3B or Qwen3.5-2B instead.",
   },
   {
     id: "phi35-mini-q4",
@@ -265,7 +361,7 @@ export const LLAMA_CATALOG: CatalogModel[] = [
     minVramGb: 0,
     suggestedCtx: 32768,
     vision: false,
-    notes: "Strong small instruct",
+    notes: "Legacy small instruct model; use Nanbeige4.2-3B or Qwen3.5-2B instead.",
   },
   {
     id: "qwen25-7b-q4",
@@ -279,7 +375,7 @@ export const LLAMA_CATALOG: CatalogModel[] = [
     minVramGb: 0,
     suggestedCtx: 32768,
     vision: false,
-    notes: "Balanced local default",
+    notes: "Legacy 7B default; use the featured Qwen3.8 27B / Qwen4 35B picks for current quality.",
   },
   {
     id: "llama31-8b-q4",
@@ -293,7 +389,7 @@ export const LLAMA_CATALOG: CatalogModel[] = [
     minVramGb: 0,
     suggestedCtx: 32768,
     vision: false,
-    notes: "Classic 8B instruct",
+    notes: "Legacy 8B instruct; use the featured 2026 picks instead.",
   },
   {
     id: "qwen25-14b-q4",
@@ -307,7 +403,7 @@ export const LLAMA_CATALOG: CatalogModel[] = [
     minVramGb: 10,
     suggestedCtx: 32768,
     vision: false,
-    notes: "Needs RAM or GPU offload",
+    notes: "Legacy 14B model; current featured 27B/35B picks are stronger at similar or better efficiency.",
   },
   {
     id: "gemma2-9b-q4",
@@ -321,7 +417,7 @@ export const LLAMA_CATALOG: CatalogModel[] = [
     minVramGb: 8,
     suggestedCtx: 32768,
     vision: false,
-    notes: "Strong mid-size",
+    notes: "Legacy mid-size model; use the featured Qwen3.8 / Qwen4 picks.",
   },
 ];
 

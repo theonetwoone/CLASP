@@ -2037,6 +2037,80 @@
     } catch { /* private mode */ }
   }
 
+  // --- GitHub Releases update notice -----------------------------------------
+  // The installer owns update vs fresh detection; this client only discovers a
+  // newer release, tells the user, and (after confirmation) downloads + launches
+  // that installer. It never installs silently.
+  let updateInfo = null;
+  let updateBusy = false;
+  async function refreshUpdateNotice({ manual = false } = {}) {
+    const chip = $("#updateChip");
+    try {
+      const settings = await rpc("getUpdateSettings");
+      if (!manual && settings?.autoCheck !== true) {
+        if (chip) chip.hidden = true;
+        return;
+      }
+      const info = await rpc("updateCheck", { force: manual });
+      updateInfo = info || null;
+      if (info?.available) {
+        if (chip) {
+          chip.hidden = false;
+          chip.textContent = `UPDATE v${info.latestVersion}`;
+          chip.title = `CLASP ${info.latestVersion} is available (current ${info.currentVersion}). Click to download and update.`;
+        }
+        notify(`CLASP ${info.latestVersion} is available. Click UPDATE to install it.`, {
+          tone: "warn",
+          title: "UPDATE AVAILABLE",
+          timeout: 9000,
+        });
+      } else {
+        if (chip) chip.hidden = true;
+        if (manual) {
+          notify(info?.ok === false
+            ? (info?.error || "Could not check for updates")
+            : `CLASP ${info?.currentVersion || ""} is up to date`, {
+            tone: info?.ok === false ? "error" : "ok",
+            title: "UPDATES",
+          });
+        }
+      }
+    } catch (error) {
+      if (manual) notify(error?.message || String(error), { tone: "error", title: "UPDATES" });
+    }
+  }
+  async function installAvailableUpdate() {
+    if (updateBusy) return;
+    if (!updateInfo?.available) {
+      await refreshUpdateNotice({ manual: true });
+      return;
+    }
+    const ok = window.confirm(
+      `Download and install CLASP ${updateInfo.latestVersion}?\n\n` +
+      "CLASP will close and the signed/unsigned Windows installer will update the existing installation in place. " +
+      "Your projects and ~/.clasp data are preserved.",
+    );
+    if (!ok) return;
+    updateBusy = true;
+    const chip = $("#updateChip");
+    if (chip) { chip.disabled = true; chip.textContent = "UPDATING…"; }
+    notify("Downloading the CLASP installer…", { tone: "warn", title: "UPDATES", timeout: 6000 });
+    try {
+      const result = await rpc("updateDownloadAndInstall");
+      if (result?.ok) {
+        notify(result.message || "Installer launched", { tone: "ok", title: "UPDATES" });
+        if (chip) chip.textContent = "INSTALLER STARTED";
+      } else {
+        notify(result?.message || "Update could not be started", { tone: "error", title: "UPDATES" });
+      }
+    } catch (error) {
+      notify(error?.message || String(error), { tone: "error", title: "UPDATES" });
+    } finally {
+      updateBusy = false;
+      if (chip) { chip.disabled = false; chip.textContent = `UPDATE v${updateInfo?.latestVersion || ""}`; }
+    }
+  }
+
   window.addEventListener("DOMContentLoaded", () => {
     applyMotionPrefs();
     mascot.mount($("#mascotFace"), { compact: true });
@@ -2116,6 +2190,8 @@
       setAssistantVoiceSheet(false);
       setAssistantStatus("Ready");
     });
+    $("#updateChip")?.addEventListener("click", () => void installAvailableUpdate());
+    window.setTimeout(() => void refreshUpdateNotice(), 2500);
     $("#assistantVoiceEdit")?.addEventListener("click", () => {
       const t = $("#assistantVoiceText")?.value || "";
       setAssistantVoiceSheet(false);

@@ -161,6 +161,100 @@ export function getExtraSecret(name: string): string | undefined {
   return decryptSecret(file.extra?.[key]);
 }
 
+// ---------------------------------------------------------------------------
+// Hugging Face token — a download credential, never a config field
+// ---------------------------------------------------------------------------
+
+/**
+ * Non-provider secret slot for the Hugging Face token.
+ *
+ * WHY THIS IS STRICTER THAN setExtraSecret: `encryptSecret` falls back to
+ * `plain:<token>` when Electron safeStorage is unavailable (CLI/smoke). That is
+ * acceptable for a provider key entered in a desktop app, but the HF token is
+ * the credential a gated 20 GB download depends on, and the requirement here is
+ * "no plaintext token storage" — so this path refuses to write at all rather
+ * than persist a readable token. `getHfToken` is internal: engine-session hands
+ * the raw value only to the HTTPS download layer. The public RPC surface
+ * (getHfTokenStatus / saveHfToken / clearHfToken) reports CONFIGURED STATE only.
+ */
+const HF_TOKEN_SECRET = "hf:token";
+
+function strictEncrypted(value: string, label: string): string {
+  const encrypted = encryptSecret(value);
+  if (!encrypted.startsWith("enc:")) {
+    throw new Error(`${label} was not saved: OS-encrypted storage is unavailable on this machine`);
+  }
+  return encrypted;
+}
+
+/** Raw token for the download layer only. Never return this to a renderer. */
+export function getHfToken(): string | undefined {
+  try {
+    return decryptSecret(readFile().extra?.[HF_TOKEN_SECRET]);
+  } catch {
+    return undefined;
+  }
+}
+
+export function hfTokenConfigured(): boolean {
+  try {
+    return !!readFile().extra?.[HF_TOKEN_SECRET];
+  } catch {
+    return false;
+  }
+}
+
+export type HfTokenVaultState = "missing" | "ready" | "unavailable";
+
+export function hfTokenState(): HfTokenVaultState {
+  try {
+    const stored = readFile().extra?.[HF_TOKEN_SECRET];
+    if (!stored) return "missing";
+    return decryptSecret(stored) ? "ready" : "unavailable";
+  } catch {
+    return "unavailable";
+  }
+}
+
+/** Store the HF token encrypted. Throws (and writes nothing) when encryption is unavailable. */
+export function setHfToken(token: string | undefined): void {
+  const value = String(token || "").trim();
+  if (!value || value === "••••••••") return;
+  const file = readFile();
+  if (!file.extra) file.extra = {};
+  file.extra[HF_TOKEN_SECRET] = strictEncrypted(value, "Hugging Face token");
+  writeFile(file);
+}
+
+export function clearHfToken(): void {
+  try {
+    const file = readFile();
+    if (file.extra?.[HF_TOKEN_SECRET]) {
+      delete file.extra[HF_TOKEN_SECRET];
+      writeFile(file);
+    }
+  } catch {
+    /* a corrupt vault must not crash token clearing; surfaced by hfTokenState */
+  }
+}
+
+/**
+ * One-way migration of a legacy plaintext token into the vault.
+ * Returns false (without throwing) when the vault cannot encrypt, so the caller
+ * can keep the token in memory for this session and retry on a later load.
+ */
+export function migrateLegacyHfToken(token: string | undefined): boolean {
+  const value = String(token || "").trim();
+  if (!value || value === "••••••••") return false;
+  try {
+    setHfToken(value);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+
 /** Explicit desktop credentials never fall back to plaintext. */
 export function saveDesktopSecret(value: string): string {
   if (!value || value.length > 65_536) throw new Error("desktop secret must contain 1–65536 characters");

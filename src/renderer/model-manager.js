@@ -10,10 +10,89 @@
     if (!n) return "";
     return `${(n / (1024 ** 3)).toFixed(n > 10 * 1024 ** 3 ? 0 : 1)} GB`;
   };
+  // ── download-center guidance data ────────────────────────────────────────
+  // Exact sizes come from the host RPCs when they expose one (llamaModelOverview
+  // catalog + integrationsList manifests). These constants are only fallbacks for
+  // artifacts the build does not report a size for, pinned to the versions in
+  // src/core/integrations/manifests.ts and the catalog: the managed llama.cpp
+  // b10514 Windows x64 CPU build, Qwen3-Embedding 0.6B Q8, the Qwen4 top-pick
+  // vision projector, the MIT WaveCut loop adapter (revision 5e13a906), and the
+  // example NInfer base/Engram packs. They are display estimates, never policy:
+  // install decisions still come from the manifests.
+  const FALLBACK_SIZES = {
+    runtimeWindowsX64: 18_506_877, // llama-b10514-bin-win-cpu-x64.zip
+    embedding: 639_150_592, // Qwen3-Embedding-0.6B-Q8_0.gguf
+    mmproj: 899_283_104, // mmproj-Qwen4-35B-A3B-F16.gguf
+    loopAdapter: 51_261_440, // Looped-Qwen4-35B-A3B-adapter-ninfer-v3.ninfer
+    ninferBase: 21_957_185_792, // Qwen4-35B-A3B-Heretic-V2 example pack
+    ninferEngram: 11_520_262_144, // Qwen4-Engram-IQ4_NL example pack
+  };
+  const HF_TOKENS_URL = "https://huggingface.co/settings/tokens";
+  const HF_ADAPTER_URL = "https://huggingface.co/WaveCut/Looped-Qwen4-35B-A3B-Adapter-NInfer-v3";
+  const KNOWN_MMPROJ_FILENAME = "mmproj-Qwen4-35B-A3B-F16.gguf";
+
+  /** Human size with a consistent base; "" when the build reports no size.
+   *  Decimal units (1 GB = 1e9) to match the sizes published on Hugging Face/
+   *  GitHub for these artifacts — this is user-facing disk guidance, the exact
+   *  binary figure is not the point. */
+  const fmtSize = (bytes) => {
+    const n = Number(bytes || 0);
+    if (!n) return "";
+    if (n >= 1e9) return `${(n / 1e9).toFixed(1)} GB`;
+    if (n >= 1e6) return `${(n / 1e6).toFixed(n >= 100e6 ? 0 : 1)} MB`;
+    return `${Math.round(n / 1e3)} KB`;
+  };
+  const integrationFor = (snapshot, id) =>
+    (snapshot?.integrations || []).find((row) => row && row.id === id) || null;
+  const runtimeInstalled = (snapshot) =>
+    snapshot?.runtime?.managedLlamaCppInstalled === true ||
+    snapshot?.runtime?.llamaServerInstalled === true;
+  const embeddingInstalled = (snapshot) => snapshot?.runtime?.embeddingInstalled === true;
+const semanticEmbeddingActive = (snapshot) =>
+  snapshot?.embeddingState?.resolved?.healthy === true ||
+  (snapshot?.embeddingState?.models || []).some((choice) => choice.recognized === true && choice.healthy === true);
+  const runtimeDownloadBytes = (snapshot) => {
+    const manifest = integrationFor(snapshot, "llama.cpp");
+    const reported = Number(manifest?.sizeBytes || 0);
+    if (reported > 0) return reported;
+    // The manifest intentionally carries no size for llama.cpp; the pinned
+    // Windows x64 CPU build is the layout this app installs.
+    const platform = String(window.clasp?.platform || "");
+    return platform === "win32" ? FALLBACK_SIZES.runtimeWindowsX64 : 0;
+  };
+  const embeddingDownloadBytes = (snapshot) => {
+    const manifest = integrationFor(snapshot, "qwen3-embedding-0.6b-q8");
+    return Number(manifest?.sizeBytes || 0) || FALLBACK_SIZES.embedding;
+  };
+  const topPickProjectorBytes = (topPick) =>
+    topPick?.mmprojFilename === KNOWN_MMPROJ_FILENAME ? FALLBACK_SIZES.mmproj : 0;
+
+  // `--setup=downloads` is handled in main by auto-opening this modal before any
+  // user gesture. The preload does not expose argv yet, so the renderer observes
+  // that signal (first open with no pointer/key gesture) and also honours a
+  // future `window.clasp.setupMode` flag. Normal MODELS clicks always land after
+  // a gesture, so they never get the installer banner.
+  const managerLoadedAt = Date.now();
+  const SETUP_AUTO_OPEN_WINDOW_MS = 20_000;
+  let sawUserGesture = false;
+  for (const gesture of ["pointerdown", "keydown", "touchstart", "wheel"]) {
+    window.addEventListener(gesture, () => { sawUserGesture = true; }, { capture: true, passive: true });
+  }
+  function detectSetupLaunch() {
+    const flag = window.clasp && (window.clasp.setupMode === "downloads" || window.clasp.openDownloads === true);
+    if (flag) return true;
+    return !sawUserGesture && (Date.now() - managerLoadedAt) < SETUP_AUTO_OPEN_WINDOW_MS;
+  }
   let overlay = null;
   let panel = null;
   let busy = false;
   let state = null;
+  let setupLaunch = false;
+  let busyLabel = "";
+  let busySince = 0;
+  let busyTimer = null;
+  let lastError = "";
+
 
   function ensureCss() {
     if (document.getElementById("clasp-model-manager-css")) return;
@@ -50,7 +129,37 @@
 .mm-section-title{font:800 12px/1.2 'Archivo Black',sans-serif;letter-spacing:.08em;text-transform:uppercase;margin:18px 0 6px;border-bottom:1px solid #3a3b3f;padding-bottom:6px;color:#f0f0e8}
 .mm-top{border-color:#d8ff00;background:linear-gradient(135deg,rgba(216,255,0,.1),#18191d 60%)}
 .mm-top .mm-name{font-weight:700;font-size:14px;white-space:normal;line-height:1.35}
-@media(max-width:640px){.mm-overlay{padding:0}.mm-panel{border:0;box-shadow:none}.mm-body{padding:12px}}
+.mm-setup{border:1px solid #d8ff00;background:linear-gradient(135deg,rgba(216,255,0,.16),#18191d 62%);padding:14px 16px;margin:0 0 16px}
+.mm-setup h3{margin:0 0 4px;font:800 13px/1.2 'Archivo Black',sans-serif;letter-spacing:.08em;text-transform:uppercase;color:#f5f5f0}
+.mm-setup ol{margin:10px 0 8px;padding-left:20px;font-size:12px;line-height:1.65;color:#ecece4}
+.mm-setup li{margin:0 0 3px}
+.mm-setup .mm-actions-row{margin-top:10px}
+.mm-alert{border:1px solid #ff6b6b;background:rgba(255,107,107,.08);color:#ffbcbc;font-size:11px;line-height:1.5;padding:8px 10px;margin:8px 0;white-space:pre-wrap;word-break:break-word}
+.mm-dl{border:1px solid #3a3b3f;background:#18191d;margin:0 0 12px}
+.mm-dl-head{padding:10px 12px;border-bottom:1px solid #3a3b3f;display:flex;gap:10px;align-items:baseline;justify-content:space-between;flex-wrap:wrap}
+.mm-dl-head .mm-name{font:800 11px/1.2 'Archivo Black',sans-serif;letter-spacing:.08em;text-transform:uppercase;white-space:normal}
+.mm-dl-row{display:flex;gap:12px;align-items:flex-start;justify-content:space-between;padding:11px 12px;border-top:1px dashed rgba(255,255,255,.14);flex-wrap:wrap}
+.mm-dl-row:first-of-type{border-top:0}
+.mm-dl-main{flex:1 1 240px;min-width:0}
+.mm-dl-side{display:flex;gap:8px;align-items:center;flex-wrap:wrap;justify-content:flex-end}
+.mm-size{font:700 11px/1 'IBM Plex Mono',monospace;color:#d8ff00;white-space:nowrap}
+.mm-dl-note{font-size:10px;color:#a9aaa4;margin-top:4px;line-height:1.5}
+.mm-actions-row{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:6px}
+.mm-linkish{background:none;border:0;color:#d8ff00;font:inherit;font-size:11px;text-decoration:underline;cursor:pointer;padding:0}
+.mm-linkish:hover{color:#f5f5f0}
+.mm-details{margin-top:6px}
+.mm-details summary{cursor:pointer;font-size:11px;color:#cfd0c8}
+.mm-details[open] summary{color:#d8ff00}
+.mm-token-row{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:8px}
+.mm-token-row .mm-input{flex:1 1 240px}
+.mm-token-row .mm-btn{flex:0 0 auto}
+.mm-hf-list{margin:8px 0 0;padding-left:18px;font-size:11px;line-height:1.6;color:#d7d7ce}
+.mm-hf-list li{margin:0 0 3px}
+.mm-pill{font:700 9px/1 'IBM Plex Mono',monospace;border:1px solid currentColor;padding:3px 5px;white-space:nowrap;color:#cfd0c8}
+.mm-pill.ok{color:#8af58a}
+.mm-pill.warn{color:#ffb45e}
+.mm-pill.hot{color:#d8ff00;background:rgba(216,255,0,.1)}
+@media(max-width:640px){.mm-overlay{padding:0}.mm-panel{border:0;box-shadow:none}.mm-body{padding:12px}.mm-dl-side{justify-content:flex-start}}
 `;
     document.head.appendChild(style);
   }
@@ -59,16 +168,58 @@
     if (overlay) overlay.remove();
     overlay = null;
     panel = null;
+    if (busyTimer) {
+      window.clearInterval(busyTimer);
+      busyTimer = null;
+    }
+    busy = false;
+    busyLabel = "";
+    lastError = "";
   }
 
-  function setBusy(next, label) {
+  function paintProgress() {
+    if (!panel) return;
+    const progress = panel.querySelector(".mm-progress");
+    if (!progress) return;
+    if (busy) {
+      const seconds = Math.max(0, Math.round((Date.now() - busySince) / 1000));
+      progress.textContent =
+        `${busyLabel || "Working"} · ${seconds}s elapsed — keep CLASP open; large model downloads can take a long time.`;
+    } else {
+      progress.textContent = lastError ? `ERROR · ${lastError}` : "";
+    }
+  }
+
+  function setBusy(next, label, errorMessage) {
     busy = next;
+    if (next) {
+      busyLabel = label || "";
+      busySince = Date.now();
+      lastError = "";
+      if (!busyTimer) busyTimer = window.setInterval(paintProgress, 1000);
+    } else {
+      busyLabel = "";
+      if (busyTimer) {
+        window.clearInterval(busyTimer);
+        busyTimer = null;
+      }
+      if (errorMessage) lastError = String(errorMessage);
+    }
     if (!panel) return;
     panel.querySelectorAll("button[data-mm-action]").forEach((button) => {
-      button.disabled = next;
+      if (!button.dataset.mmWasDisabled) {
+        button.dataset.mmWasDisabled = button.disabled ? "1" : "";
+        if (next) button.disabled = true;
+      }
+      if (!next) {
+        button.disabled = button.dataset.mmWasDisabled === "1";
+        delete button.dataset.mmWasDisabled;
+      }
     });
-    const progress = panel.querySelector(".mm-progress");
-    if (progress) progress.textContent = label || "";
+    paintProgress();
+    // A failed action leaves the error in the download-center banner as well as
+    // the progress line, so it cannot be missed or overwritten by a re-render.
+    if (!next && errorMessage) render();
   }
 
   function modelRow(row, kind) {
@@ -103,13 +254,350 @@
     return el("div", { class: "mm-row" }, name, badges, ...(action ? [action] : []));
   }
 
+  // ── install essentials / download center ─────────────────────────────────
+  // One row per artifact a normal installer user needs, with the existing RPC
+  // actions behind it. Sizes prefer host data (catalog sizeBytes /
+  // integrationsList manifest sizeBytes); the pinned-build constants above are
+  // only a fallback for artifacts the build does not size.
+  function openExternalUrl(url) {
+    UI().rpc("openExternal", { url }).catch((error) => {
+      UI().notify?.(error?.message || String(error), { tone: "error", title: "OPEN LINK" });
+    });
+  }
+
+  function statusPill(text, tone) {
+    const { el } = UI();
+    return el("span", { class: `mm-pill ${tone || ""}`.trim() }, text);
+  }
+
+  function actionButton(label, onClick, { primary = true, title = "" } = {}) {
+    const { el } = UI();
+    return el("button", {
+      class: primary ? "mm-btn primary" : "mm-btn",
+      type: "button",
+      "data-mm-action": "download-center",
+      title,
+      onClick,
+    }, label);
+  }
+
+  function downloadRow({ title, meta, size, status, statusTone, note, actions = [] }) {
+    const { el } = UI();
+    return el("div", { class: "mm-dl-row" },
+      el("div", { class: "mm-dl-main" },
+        el("div", { class: "mm-name" }, title),
+        meta ? el("div", { class: "mm-meta" }, meta) : "",
+        note ? el("div", { class: "mm-dl-note" }, note) : ""),
+      el("div", { class: "mm-dl-side" },
+        size ? el("span", { class: "mm-size" }, size) : "",
+        status ? statusPill(status, statusTone) : "",
+        ...actions));
+  }
+
+  async function runUiAction(label, errorTitle, work) {
+    if (busy) return;
+    setBusy(true, label);
+    let failure = "";
+    try {
+      await work();
+    } catch (error) {
+      failure = String(error?.message || error || "failed");
+      UI().notify?.(failure, { tone: "error", title: errorTitle });
+    } finally {
+      setBusy(false, "", failure);
+    }
+  }
+
+  /** Re-read the same three host views load() uses, without touching busy state. */
+  async function refreshStateQuiet() {
+    state = await fetchOverview();
+    return state;
+  }
+
+  function setupBanner() {
+    const { el } = UI();
+    return el("div", { class: "mm-setup", role: "region", "aria-label": "Installer setup checklist" },
+      el("h3", {}, "START HERE · INSTALLER SETUP"),
+      el("p", { class: "mm-note", style: "margin:0" },
+        "CLASP was started with --setup=downloads and opened the download center for you. Work down this list; each item is also reachable later from MODELS in the top bar, and nothing here blocks normal app use."),
+      el("ol", {},
+        el("li", {}, "Install the llama.cpp runtime (small managed engine)."),
+        el("li", {}, "Semantic retrieval: your configured embedding backend is used; install the optional local Qwen3 embedding (~639 MB) only if you want it fully offline."),
+        el("li", {}, "Download the recommended Qwen4 GGUF — the model that does the work."),
+        el("li", {}, "Optional: add a Hugging Face READ token only for gated repositories."),
+        el("li", {}, "Optional: the NInfer boost packs are large and are never downloaded automatically; see the explanation below.")),
+      el("div", { class: "mm-actions-row" },
+        actionButton("INSTALL ESSENTIALS", () => void installEssentials()),
+        el("button", { class: "mm-btn", type: "button", onClick: close }, "CLOSE AND USE THE APP"),
+        el("button", { class: "mm-btn", type: "button", "data-mm-action": "refresh", onClick: () => void load(true) }, "REFRESH")));
+  }
+
+  async function installEssentials() {
+    if (busy || !state) return;
+    const top = state.topPick;
+    const topInstalled = !!(top && state.catalog?.find((row) => row.id === top.id)?.installed);
+    const steps = [];
+    if (!runtimeInstalled(state)) steps.push("llama.cpp runtime");
+    if (!semanticEmbeddingActive(state)) steps.push("embedding model");
+    if (top && !topInstalled) steps.push(`recommended model (${fmtSize(top.sizeBytes)})`);
+    if (!steps.length) {
+      UI().notify?.("Essentials are already installed.", { tone: "ok", title: "MODELS" });
+      return;
+    }
+    const proceed = window.confirm(
+      `Install the missing essentials now?\n\n• ${steps.join("\n• ")}\n\nDownloads can take a long time; you can keep using the app while they run.`,
+    );
+    if (!proceed) return;
+    setBusy(true, "Installing essentials…");
+    let failure = "";
+    try {
+      if (!runtimeInstalled(state)) {
+        const installed = await UI().rpc("llamaInstall");
+        if (!installed?.ok) throw new Error(installed?.message || "llama.cpp install failed");
+        await refreshStateQuiet();
+        render();
+      }
+      if (!semanticEmbeddingActive(state)) {
+        await UI().rpc("integrationInstall", { id: "qwen3-embedding-0.6b-q8" });
+        await refreshStateQuiet();
+        render();
+      }
+      const currentTop = state.topPick;
+      const alreadyInstalled = !!(currentTop && state.catalog?.find((row) => row.id === currentTop.id)?.installed);
+      if (currentTop && !alreadyInstalled) {
+        const downloaded = await UI().rpc("llamaDownloadModel", {
+          repo: currentTop.hfRepo,
+          filename: currentTop.filename,
+          catalogId: currentTop.id,
+        });
+        if (!downloaded?.ok) throw new Error(downloaded?.message || "model download failed");
+      }
+      await refreshStateQuiet();
+      render();
+      UI().notify?.("Essentials installed.", { tone: "ok", title: "MODELS" });
+    } catch (error) {
+      failure = String(error?.message || error || "install failed");
+      render();
+      UI().notify?.(failure, { tone: "error", title: "MODELS" });
+    } finally {
+      setBusy(false, "", failure);
+    }
+  }
+
+  async function refreshNinferStatus() {
+    await runUiAction("Refreshing NInfer status…", "NINFER", async () => {
+      state.ninfer = await UI().rpc("ninferStatus");
+      render();
+    });
+  }
+
+  /** Optional loop adapter: existing NInfer dialog + saveNinferConfig, no download call. */
+  async function openLoopAdapterSetup() {
+    const dialog = window.UI && window.UI.ninferQuickDialog;
+    if (typeof dialog !== "function") {
+      UI().notify?.("Open NInfer loop setup from SETUP.", { tone: "", title: "NINFER LOOP" });
+      return;
+    }
+    try {
+      const saved = await dialog({
+        config: state.ninfer?.config || {},
+        onSave: async (patch) => {
+          await UI().rpc("saveNinferConfig", patch);
+          UI().notify?.("NInfer loop settings saved. Press STOP/START NINFER to apply.", { tone: "ok", title: "NInfer loop" });
+        },
+      });
+      if (saved) {
+        state.ninfer = await UI().rpc("ninferStatus").catch(() => state.ninfer);
+        render();
+      }
+    } catch (error) {
+      UI().notify?.(error?.message || String(error), { tone: "error", title: "NINFER LOOP" });
+    }
+  }
+
+  function downloadCenterCard() {
+    const { el } = UI();
+    const top = state.topPick;
+    const topInstalled = !!(top && state.catalog?.find((row) => row.id === top.id)?.installed);
+    const runtimeReady = runtimeInstalled(state);
+    const embeddingReady = embeddingInstalled(state);
+  const semanticActive = semanticEmbeddingActive(state);
+  const semanticLabel = state.embeddingState?.resolved?.label || "";
+    const runtimeBytes = runtimeDownloadBytes(state);
+    const embeddingBytes = embeddingDownloadBytes(state);
+    const projectorBytes = top ? topPickProjectorBytes(top) : 0;
+    const runtimeVersion = state.runtime?.managedLlamaCppVersion || "";
+    const loopPath = String(state.ninfer?.config?.loopAdapterPath || "").trim();
+    const loopPasses = Number(state.ninfer?.config?.loopPasses || 0);
+    const modelsNeeded = topInstalled ? 0 : Number(top?.sizeBytes || 0) + projectorBytes;
+    const dataNeeded = (runtimeReady ? 0 : runtimeBytes) + (embeddingReady ? 0 : embeddingBytes);
+    const readyCount = [runtimeReady, embeddingReady, topInstalled].filter(Boolean).length;
+    const diskText = modelsNeeded || dataNeeded
+      ? `Disk for essentials: ${modelsNeeded ? `≈ ${fmtSize(modelsNeeded)} free in ${state.modelsDir || "the models folder"}` : ""}` +
+        `${modelsNeeded && dataNeeded ? " + " : ""}` +
+        `${dataNeeded ? `≈ ${fmtSize(dataNeeded)} in the CLASP data folder` : ""}. ` +
+        "Sizes are the pinned-build downloads; the runtime expands on disk and auto-tune measures the real fit."
+      : "Essentials are installed — no essential downloads remain.";
+    const rows = [
+      downloadRow({
+        title: "llama.cpp runtime (managed)",
+        meta: `Managed llama-server engine${runtimeVersion ? ` · ${runtimeVersion}` : ""}`,
+        size: runtimeReady ? "" : runtimeBytes ? `≈ ${fmtSize(runtimeBytes)} download` : "size not reported",
+        status: runtimeReady ? (state.runtime?.managedLlamaCppHealthy ? "INSTALLED · HEALTHY" : "INSTALLED") : "MISSING",
+        statusTone: runtimeReady ? "ok" : "warn",
+        note: runtimeReady
+          ? "Used for local GGUF models, embeddings, and helper services."
+          : "Install this first: local models, embeddings, and helper services run on it.",
+        actions: runtimeReady ? [] : [actionButton("INSTALL RUNTIME", () => void installRuntime())],
+      }),
+      downloadRow({
+        title: "Local embedding model (managed)",
+        meta: "Qwen3-Embedding 0.6B Q8 · offline semantic memory + file search",
+        size: embeddingReady ? "" : `≈ ${fmtSize(embeddingBytes)}`,
+        status: embeddingReady ? (state.runtime?.embeddingHealthy ? "INSTALLED · HEALTHY" : "INSTALLED") : semanticActive ? "OPTIONAL" : "MISSING",
+        statusTone: embeddingReady ? "ok" : semanticActive ? "" : "warn",
+        note: embeddingReady
+          ? "Local embedding retrieval is ready."
+          : semanticActive
+            ? `Semantic retrieval is already active via ${semanticLabel || "the configured embedding provider"}; install this only for offline/local use.`
+            : "No embedding backend is active; install this or configure an embedding provider for semantic memory and search.",
+        actions: embeddingReady ? [] : [actionButton(semanticActive ? "INSTALL LOCAL" : "INSTALL EMBEDDING", () => void installEmbedding())],
+      }),
+      downloadRow({
+        title: "Recommended GGUF model · Qwen4 top pick",
+        meta: top ? `${top.hfRepo} / ${top.filename}` : "No top pick in this build",
+        size: top
+          ? `${top.sizeBytes ? fmtSize(top.sizeBytes) : "size not reported"}${projectorBytes ? ` + ${fmtSize(projectorBytes)} vision projector` : ""}`
+          : "",
+        status: top ? (topInstalled ? "INSTALLED" : "MISSING") : "UNAVAILABLE",
+        statusTone: top ? (topInstalled ? "ok" : "warn") : "warn",
+        note: "Coding/research model with vision projector; hardware auto-tune picks the final -c/-ngl for this machine. Large download.",
+        actions: top && !topInstalled ? [actionButton(`DOWNLOAD · ${fmtSize(top.sizeBytes)}`, () => void downloadCatalog(top))] : [],
+      }),
+      downloadRow({
+        title: "NInfer loop adapter (optional, small)",
+        meta: "MIT · WaveCut Looped-Qwen4-35B-A3B adapter",
+        size: `≈ ${fmtSize(FALLBACK_SIZES.loopAdapter)}`,
+        status: loopPath ? (loopPasses > 1 ? `CONFIGURED · ×${loopPasses}` : "CONFIGURED") : "OPTIONAL · NOT SET",
+        statusTone: loopPath ? "ok" : "",
+        note: "Adds recurrent depth to the NInfer boost server. CLASP never auto-downloads it: get the .ninfer adapter from Hugging Face, then choose the file with SET UP LOOP. Restart NInfer to apply.",
+        actions: [
+          ...(window.UI && typeof window.UI.ninferQuickDialog === "function"
+            ? [actionButton("SET UP LOOP", () => void openLoopAdapterSetup(), { primary: false })]
+            : []),
+          actionButton("GET ADAPTER ↗", () => openExternalUrl(HF_ADAPTER_URL), { primary: false }),
+        ],
+      }),
+      downloadRow({
+        title: "NInfer base + Engram packs (large, optional)",
+        meta: "Qwen4-35B-A3B Heretic V2 pack + Engram IQ4_NL · paths come from your NInfer settings",
+        size: `≈ ${fmtSize(FALLBACK_SIZES.ninferBase)} + ${fmtSize(FALLBACK_SIZES.ninferEngram)}`,
+        status: state.ninfer?.installed ? (state.ninfer?.healthy ? "RUNTIME RUNNING" : "RUNTIME INSTALLED") : "NOT CONFIGURED",
+        statusTone: state.ninfer?.installed ? "ok" : "",
+        note: "Never downloaded automatically. These packs are tens of gigabytes and machine-specific: install them once, point NInfer at the paths in SETUP, then use NINFER BOOST below.",
+        actions: [actionButton("NINFER STATUS", () => void refreshNinferStatus(), { primary: false })],
+      }),
+    ];
+    return el("div", { class: "mm-dl" },
+      el("div", { class: "mm-dl-head" },
+        el("div", { class: "mm-name" }, `INSTALL ESSENTIALS · ${readyCount}/3 READY`),
+        el("div", { class: "mm-note", style: "margin:0" }, diskText)),
+      lastError ? el("div", { class: "mm-alert" }, lastError) : "",
+      ...rows,
+      el("details", { class: "mm-details" },
+        el("summary", {}, "Why are the large NInfer packs not one-click downloads?"),
+        el("p", { class: "mm-dl-note", style: "margin:6px 0 0" },
+          "The NInfer base and Engram packs are tens of gigabytes and are provisioned outside the model catalog (their paths live in SETUP → NInfer). Auto-downloading them would commit that disk space without consent, so CLASP only explains and verifies them here. The small loop adapter is separate: its size and license are shown, but it stays a manual download because it is optional.")),
+      el("div", { class: "mm-progress", "aria-live": "polite" }));
+  }
+
+  function hfAccessCard() {
+    const { el } = UI();
+    const configured = state.hfTokenConfigured === true;
+    const input = el("input", {
+      class: "mm-input",
+      type: "password",
+      autocomplete: "off",
+      spellcheck: "false",
+      "data-mm-token": "1",
+      "aria-label": "Hugging Face read token",
+      placeholder: configured
+        ? "token stored — leave blank to keep, or paste a new token"
+        : "paste a READ token (only gated repositories need one)",
+    });
+    const save = el("button", { class: "mm-btn primary", type: "button", "data-mm-action": "hf-save", onClick: () => void saveHfTokenFromCard(input) }, "SAVE TOKEN");
+    const clear = el("button", { class: "mm-btn", type: "button", "data-mm-action": "hf-clear", onClick: () => void clearHfToken(), hidden: !configured }, "CLEAR TOKEN");
+    const link = el("button", { class: "mm-btn", type: "button", "data-mm-action": "hf-link", onClick: () => openExternalUrl(HF_TOKENS_URL) }, "CREATE READ TOKEN ↗");
+    return el("div", { class: "mm-card" },
+      el("h3", {}, "HUGGING FACE ACCESS"),
+      el("div", { class: "mm-toolbar", style: "margin:0 0 6px" }, statusPill(configured ? "TOKEN CONFIGURED" : "NO TOKEN", configured ? "ok" : "")),
+      el("p", { class: "mm-note", style: "margin:0" },
+        "Public models download without a token. Add one only for gated repositories so CLASP can fetch them during install or profile import."),
+      el("ul", { class: "mm-hf-list" },
+        el("li", {}, "Create a token at huggingface.co/settings/tokens (button below) → New token."),
+        el("li", {}, "Use READ access only: a classic token with the read role, or a fine-grained token with “Read access to public gated repositories”. Never create a write token for CLASP."),
+        el("li", {}, "CLASP keeps the token on this PC and never writes it into portable profiles, exports, or logs. After saving, the field stays blank and the app shows TOKEN CONFIGURED instead of the value.")),
+      el("div", { class: "mm-token-row" }, input, save, clear, link));
+  }
+
+  async function saveHfTokenFromCard(input) {
+    const token = String(input?.value || "").trim();
+    if (!token) {
+      UI().notify?.("Paste a READ token first. Leave the field blank to keep the stored token.", { tone: "", title: "HUGGING FACE" });
+      return;
+    }
+    await runUiAction("Saving Hugging Face token…", "HUGGING FACE", async () => {
+      await UI().rpc("saveLlamaConfig", { hfToken: token });
+      if (input) input.value = "";
+      state.hfTokenConfigured = true;
+      await refreshStateQuiet();
+      render();
+      UI().notify?.("Hugging Face token saved. The field stays blank and the token is never shown again.", { tone: "ok", title: "HUGGING FACE" });
+    });
+  }
+
+  async function clearHfToken() {
+    if (!window.confirm("Remove the stored Hugging Face token from this PC?")) return;
+    await runUiAction("Clearing Hugging Face token…", "HUGGING FACE", async () => {
+      await UI().rpc("saveLlamaConfig", { hfToken: "" });
+      state.hfTokenConfigured = false;
+      await refreshStateQuiet();
+      render();
+      UI().notify?.("Hugging Face token removed.", { tone: "ok", title: "HUGGING FACE" });
+    });
+  }
+
+  function profileCard() {
+    const { el } = UI();
+    const runtimeReady = runtimeInstalled(state);
+    const embeddingReady = embeddingInstalled(state);
+    return el("div", { class: "mm-card" },
+      el("h3", {}, "PORTABLE PROFILE"),
+      el("p", { class: "mm-note", style: "margin:0" },
+        "Portable profile = installed model list + Hugging Face sources + mmproj + quick picks + model settings. It contains NO HF token or provider API keys. Import it on another computer, paste a READ token there, and CLASP downloads missing files into the models folder. Hardware tuning is re-evaluated locally."),
+      el("div", { class: "mm-toolbar", style: "margin:8px 0" },
+        el("label", { class: "mm-note", style: "display:flex;gap:6px;align-items:center" },
+          el("input", { type: "checkbox", "data-mm-runtime": "1", checked: runtimeReady, disabled: runtimeReady }),
+          runtimeReady ? "llama.cpp detected" : "also install llama.cpp"),
+        el("label", { class: "mm-note", style: "display:flex;gap:6px;align-items:center" },
+          el("input", { type: "checkbox", "data-mm-embedding": "1", checked: embeddingReady, disabled: embeddingReady }),
+          embeddingReady ? "embedding detected" : "also install embedding"),
+        el("label", { class: "mm-note", style: "display:flex;gap:6px;align-items:center" },
+          el("input", { type: "checkbox", "data-mm-all": "1" }), "download every library model")),
+      el("div", { class: "mm-toolbar" },
+        el("button", { class: "mm-btn primary", type: "button", "data-mm-action": "export", onClick: () => void exportProfile() }, "EXPORT PORTABLE PROFILE"),
+        el("button", { class: "mm-btn", type: "button", "data-mm-action": "import", onClick: () => void importProfile() }, "IMPORT PROFILE"),
+        el("button", { class: "mm-btn", type: "button", "data-mm-action": "refresh", onClick: () => void load(true) }, "REFRESH")));
+  }
+
   function render() {
     if (!panel) return;
     const { el } = UI();
     const body = panel.querySelector(".mm-body");
     body.textContent = "";
     if (!state) {
-      body.append(el("p", { class: "mm-note" }, "Loading model overview…"));
+      body.append(el("p", { class: "mm-note" },
+        lastError ? `Model overview unavailable: ${lastError}` : "Loading model overview…"));
       return;
     }
     const top = state.topPick;
@@ -129,9 +617,7 @@
       el("div", { class: "mm-toolbar" },
         !topInstalled
           ? el("button", { class: "mm-btn primary", type: "button", "data-mm-action": "download", onClick: () => top && void downloadCatalog(top) }, "DOWNLOAD TOP PICK")
-          : el("span", { class: "mm-badge ok" }, "TOP PICK INSTALLED"),
-        el("button", { class: "mm-btn", type: "button", "data-mm-action": "export", onClick: () => void exportProfile() }, "EXPORT PROFILE"),
-        el("button", { class: "mm-btn", type: "button", "data-mm-action": "import", onClick: () => void importProfile() }, "IMPORT PROFILE")));
+          : el("span", { class: "mm-badge ok" }, "TOP PICK INSTALLED")));
 
     const current = el("div", { class: "mm-card" },
       el("h3", {}, "CURRENT"),
@@ -151,7 +637,6 @@
         `managed llama.cpp: ${runtimeState.managedLlamaCppInstalled ? `installed${runtimeState.managedLlamaCppVersion ? ` · ${runtimeState.managedLlamaCppVersion}` : ""}${runtimeState.managedLlamaCppHealthy ? " · healthy" : ""}` : "not installed"}`),
       el("div", { class: "mm-note" },
         `embedding: ${embeddingDetected ? `installed${runtimeState.embeddingVersion ? ` · ${runtimeState.embeddingVersion}` : ""}${runtimeState.embeddingHealthy ? " · healthy" : ""}` : "not installed"}`),
-      el("div", { class: "mm-note" }, `HF token: ${state.hfTokenConfigured ? "configured" : "not configured — import asks for one"}`),
       el("div", { class: "mm-toolbar" },
         el("button", {
           class: llamaDetected ? "mm-btn" : "mm-btn primary",
@@ -170,59 +655,160 @@
           onClick: () => void installEmbedding(),
         }, embeddingDetected ? "EMBEDDING DETECTED" : "INSTALL EMBEDDING")));
 
-    const ninferCard = el("div", { class: "mm-card mm-top" },
-      el("h3", {}, "NINFER BOOST — QUICK START"),
-      el("div", { class: "mm-name" }, "Qwen4-35B-A3B Heretic V2 · uncensored · 200K"),
-      el("div", { class: "mm-meta" }, "DFlash2 K6 · host experts · Engram IQ4_NL · port 8090"),
-      el("p", { class: "mm-note", style: "margin:8px 0 0" },
-        "Local NInfer engine for this machine. Quick start stops llama.cpp, loads the .ninfer pack, waits for the server, then makes NInfer the active provider. Switch back any time in SETUP."),
-      (() => {
-        const status = el("div", { class: "mm-note", style: "margin-top:8px" }, "Checking NInfer…");
-        const use = el("button", { class: "mm-btn primary", type: "button", "data-mm-action": "ninfer-use" }, "START & USE NINFER");
-        const stop = el("button", { class: "mm-btn", type: "button", "data-mm-action": "ninfer-stop" }, "STOP NINFER");
-        const paint = (st) => {
-          if (!st) { status.textContent = "NInfer status unavailable"; return; }
-          status.textContent = st.message || (st.healthy ? `running at ${st.url}` : "not running");
-          use.disabled = !!st.healthy;
-          stop.disabled = !st.managed;
-        };
-        const refresh = async () => {
-          try { paint(await rpc("ninferStatus")); }
-          catch (err) { status.textContent = `NInfer status failed: ${err.message || err}`; }
-        };
-        use.addEventListener("click", async () => {
+    const embeddingCard = (() => {
+    const { rpc, notify } = UI();
+    const embeddingState = state.embeddingState || {};
+    const choices = Array.isArray(embeddingState.models) ? embeddingState.models : [];
+    const recognized = choices.filter((choice) => choice.recognized === true && choice.installed !== false);
+    const activeId = embeddingState.resolved?.id || "";
+    const activeLabel = embeddingState.resolved?.label || "";
+    const activeSource = embeddingState.resolved?.ref?.source || "";
+    const activeRow = embeddingState.resolved
+      ? el("div", { class: "mm-row" },
+          el("div", {},
+            el("div", { class: "mm-name" }, `ACTIVE BACKEND · ${activeLabel}`),
+            el("div", { class: "mm-meta" }, `${activeSource} embedding · ${embeddingState.resolved.healthy ? "healthy" : "unhealthy"}`),
+            el("div", { class: "mm-note" }, activeSource === "provider"
+              ? "This is a cloud/provider embedding backend. Installing the local embedding model makes semantic retrieval work offline."
+              : "This backend is used for semantic retrieval now.")),
+          statusPill("ACTIVE", "ok"))
+      : "";
+    const row = (choice) => {
+      const isActive = choice.id === activeId;
+      const use = el("button", {
+        class: isActive ? "mm-btn" : "mm-btn primary",
+        type: "button",
+        "data-mm-action": "embedding-use",
+        disabled: isActive,
+        title: `Use ${choice.label} for semantic retrieval`,
+        onClick: async () => {
           use.disabled = true;
-          status.textContent = "Starting NInfer and stopping llama.cpp…";
           try {
-            const st = await rpc("ninferStart");
-            paint(st);
-            if (!st?.healthy) throw new Error(st?.message || "NInfer did not start");
-            const port = st.port || 8090;
-            await rpc("saveConfig", {
-              provider: {
-                provider: "ninfer",
-                model: "qwen4-35b-a3b",
-                contextWindow: st.config?.maxContext || 204800,
-                baseUrl: `http://127.0.0.1:${port}/v1`,
-                vision: true,
-                useServerDefaults: true,
-                apiKey: "ninfer",
-              },
-            });
-            notify("NInfer is active — model qwen4-35b-a3b", { tone: "ok", title: "NInfer boost" });
-            window.ClaspApp?.refreshChrome?.();
-          } catch (err) { notify(err.message || String(err), { tone: "error", title: "NInfer boost" }); }
+            await rpc("saveEmbeddingConfig", { embedding: { mode: "selected", selected: choice.ref } });
+            try { await rpc("embeddingProbe", { ref: choice.ref }); }
+            catch (error) { notify(`Selected, but probe failed: ${error.message || error}`, { tone: "warn", title: "EMBEDDING" }); }
+            state.embeddingState = await rpc("embeddingModels").catch(() => state.embeddingState);
+            render();
+            notify(`Embedding: ${choice.label}`, { tone: "ok", title: "EMBEDDING" });
+          } catch (error) { notify(error.message || String(error), { tone: "error", title: "EMBEDDING" }); }
           finally { use.disabled = false; }
-        });
-        stop.addEventListener("click", async () => {
+        },
+      }, isActive ? "ACTIVE" : "USE");
+      return el("div", { class: "mm-row" },
+        el("div", {},
+          el("div", { class: "mm-name" }, choice.label || "(embedding model)"),
+          el("div", { class: "mm-meta" }, `${choice.ref?.source === "managed" ? "managed" : "local file"}${choice.sizeBytes ? ` · ${fmtGb(choice.sizeBytes)}` : ""}`),
+          el("div", { class: "mm-note" }, choice.reason || (choice.recognized ? "recognized embedding family" : "not recognized as an embedding model"))),
+        el("div", { class: "mm-toolbar" }, use));
+    };
+    const auto = el("button", { class: "mm-btn", type: "button", "data-mm-action": "embedding-auto" }, "AUTO");
+    auto.addEventListener("click", async () => {
+      auto.disabled = true;
+      try {
+        await rpc("saveEmbeddingConfig", { embedding: { mode: "auto" } });
+        state.embeddingState = await rpc("embeddingModels").catch(() => state.embeddingState);
+        render();
+        notify("Embedding selection: AUTO", { tone: "ok", title: "EMBEDDING" });
+      } catch (error) { notify(error.message || String(error), { tone: "error", title: "EMBEDDING" }); }
+      finally { auto.disabled = false; }
+    });
+    return el("div", { class: "mm-card" },
+      el("h3", {}, "LOCAL EMBEDDING MODELS"),
+      el("div", { class: "mm-name" }, activeLabel ? `ACTIVE: ${activeLabel}` : "NO ACTIVE EMBEDDING"),
+      el("div", { class: "mm-note" },
+        "Embeddings add a semantic vector lane to capsule / know-how retrieval; they do not change model generation by themselves. " +
+        "Only Qwen-Embedding, Nomic-Embed and EmbeddingGemma GGUF families are recognized here — instruct/chat models are intentionally ignored."),
+      activeRow,
+      el("div", { class: "mm-toolbar" }, auto),
+      ...(recognized.length
+        ? recognized.map(row)
+        : [el("div", { class: "mm-empty" },
+            activeSource === "provider"
+              ? `No local embedding GGUF found (${choices.filter((choice) => !choice.recognized).length} chat/instruct GGUF files ignored). Semantic retrieval currently uses ${activeLabel} (${activeSource}); ordinary instruct/chat models are not embedding models.`
+              : `No recognized embedding model found (${choices.filter((choice) => !choice.recognized).length} chat/instruct GGUF files ignored). Install the managed embedding or place an embedding GGUF in the configured models folder.`)]),
+      ...(choices.some((choice) => !choice.recognized)
+        ? [el("details", { class: "mm-details" },
+            el("summary", {}, "Other GGUF files were not treated as embeddings"),
+            el("p", { class: "mm-note" },
+              "Files whose names do not identify an embedding family are ignored for embedding use. This is why instruct/chat models do not appear above."))]
+        : []));
+  })();
+
+  // NInfer card. It is built inside an IIFE that RETURNS the card: appending
+    // to `ninferCard` from an initializer of that same const is a temporal dead
+    // zone ReferenceError, and the old version also called bare rpc()/notify()
+    // where only `el` was in scope — together they made render() throw and the
+    // whole model manager show "Model overview unavailable".
+    const ninferCard = (() => {
+      const { rpc, notify } = UI();
+      const card = el("div", { class: "mm-card mm-top" },
+        el("h3", {}, "NINFER BOOST — QUICK START"),
+        el("div", { class: "mm-name" }, "Qwen4-35B-A3B Heretic V2 · uncensored · 200K"),
+        el("div", { class: "mm-meta" }, "DFlash2 K6 · host experts · Engram IQ4_NL · port 8090"),
+        el("p", { class: "mm-note", style: "margin:8px 0 0" },
+          "Local NInfer engine for this machine. Quick start stops llama.cpp, loads the .ninfer pack, waits for the server, then makes NInfer the active provider. Switch back any time in SETUP."));
+      const status = el("div", { class: "mm-note", style: "margin-top:8px" }, "Checking NInfer…");
+      const use = el("button", { class: "mm-btn primary", type: "button", "data-mm-action": "ninfer-use" }, "START & USE NINFER");
+      const stop = el("button", { class: "mm-btn", type: "button", "data-mm-action": "ninfer-stop" }, "STOP NINFER");
+      const refreshBtn = el("button", { class: "mm-btn", type: "button", "data-mm-action": "ninfer-refresh" }, "REFRESH STATUS");
+      const paint = (st) => {
+        if (!st) {
+          status.textContent = "NInfer status unavailable — the overview read did not return a status.";
+          use.disabled = true;
           stop.disabled = true;
-          try { await rpc("ninferStop"); await refresh(); notify("NInfer stopped", { tone: "ok", title: "NInfer boost" }); }
-          catch (err) { notify(err.message || String(err), { tone: "error", title: "NInfer boost" }); }
-          finally { stop.disabled = false; }
-        });
-        ninferCard.append(el("div", { class: "mm-toolbar" }, use, stop), status);
-        void refresh();
-      })());
+          return;
+        }
+        status.textContent = st.message || (st.healthy ? `running at ${st.url}` : "not running");
+        use.disabled = !!st.healthy;
+        stop.disabled = !st.managed;
+      };
+      use.addEventListener("click", async () => {
+        use.disabled = true;
+        status.textContent = "Starting NInfer and stopping llama.cpp…";
+        try {
+          const st = await rpc("ninferStart");
+          paint(st);
+          if (!st?.healthy) throw new Error(st?.message || "NInfer did not start");
+          const port = st.port || 8090;
+          await rpc("saveConfig", {
+            provider: {
+              provider: "ninfer",
+              model: "qwen4-35b-a3b",
+              contextWindow: st.config?.maxContext || 204800,
+              baseUrl: `http://127.0.0.1:${port}/v1`,
+              vision: true,
+              useServerDefaults: true,
+              apiKey: "ninfer",
+            },
+          });
+          state.ninfer = st;
+          notify("NInfer is active — model qwen4-35b-a3b", { tone: "ok", title: "NInfer boost" });
+          window.ClaspApp?.refreshChrome?.();
+        } catch (err) {
+          notify(err.message || String(err), { tone: "error", title: "NInfer boost" });
+        } finally {
+          use.disabled = false;
+          void refreshNinferStatus();
+        }
+      });
+      stop.addEventListener("click", async () => {
+        stop.disabled = true;
+        try {
+          await rpc("ninferStop");
+          state.ninfer = await rpc("ninferStatus").catch(() => state.ninfer);
+          paint(state.ninfer || null);
+          notify("NInfer stopped", { tone: "ok", title: "NInfer boost" });
+        } catch (err) {
+          notify(err.message || String(err), { tone: "error", title: "NInfer boost" });
+        } finally {
+          stop.disabled = false;
+        }
+      });
+      refreshBtn.addEventListener("click", () => void refreshNinferStatus());
+      card.append(el("div", { class: "mm-toolbar" }, use, stop, refreshBtn), status);
+      paint(state.ninfer || null);
+      return card;
+    })();
     const installed = el("div", { class: "mm-card" },
       el("h3", {}, `INSTALLED (${state.installed?.length || 0})`),
       ...(state.installed?.length
@@ -235,73 +821,80 @@
       el("div", { class: "mm-empty" }, "Recommended models can be downloaded directly; download progress appears in the RUN log/status."));
 
     body.append(
-      el("div", { class: "mm-toolbar" },
-        el("input", {
-          class: "mm-input",
-          type: "password",
-          placeholder: "Hugging Face token for gated downloads (optional)",
-          "data-mm-token": "1",
-          autocomplete: "off",
-          spellcheck: "false",
-        }),
-        el("label", { class: "mm-note", style: "display:flex;gap:6px;align-items:center" },
-          el("input", { type: "checkbox", "data-mm-runtime": "1", checked: llamaDetected, disabled: llamaDetected }),
-          llamaDetected ? "llama.cpp detected" : "install llama.cpp"),
-        el("label", { class: "mm-note", style: "display:flex;gap:6px;align-items:center" },
-          el("input", { type: "checkbox", "data-mm-embedding": "1", checked: embeddingDetected, disabled: embeddingDetected }),
-          embeddingDetected ? "embedding detected" : "install embedding"),
-        el("label", { class: "mm-note", style: "display:flex;gap:6px;align-items:center" },
-          el("input", { type: "checkbox", "data-mm-all": "1" }), "download every library model")),
-      el("div", { class: "mm-toolbar" },
-        el("button", { class: "mm-btn primary", type: "button", "data-mm-action": "export", onClick: () => void exportProfile() }, "EXPORT PORTABLE PROFILE"),
-        el("button", { class: "mm-btn", type: "button", "data-mm-action": "import", onClick: () => void importProfile() }, "IMPORT PROFILE"),
-        el("button", { class: "mm-btn", type: "button", "data-mm-action": "refresh", onClick: () => void load(true) }, "REFRESH")),
-      el("p", { class: "mm-note" },
-        "Portable profile = installed model list + Hugging Face sources + mmproj + quick picks + model settings. It contains NO HF token or provider API keys. On another computer, import it, enter the token there, and CLASP downloads missing files into LM Studio publisher/model folders. Hardware tuning is re-evaluated locally."),
-      el("div", { class: "mm-progress" }),
-      el("div", { class: "mm-grid" }, topCard, current, runtime, ninferCard),
+      setupLaunch ? setupBanner() : "",
+      el("div", { class: "mm-section-title" }, "INSTALL ESSENTIALS · DOWNLOAD CENTER"),
+      downloadCenterCard(),
+      el("div", { class: "mm-section-title" }, "HUGGING FACE ACCESS"),
+      hfAccessCard(),
+      el("div", { class: "mm-grid" }, topCard, current, runtime, embeddingCard, ninferCard),
+      el("div", { class: "mm-section-title" }, "PORTABLE PROFILE"),
+      profileCard(),
       el("div", { class: "mm-section-title" }, "INSTALLED + QUICK PICKS"),
       installed,
       el("div", { class: "mm-section-title" }, "CATALOG"),
       recommendations);
   }
 
+  /** One authoritative read of the three host views this modal shows. */
+  async function fetchOverview() {
+    const { rpc } = UI();
+      const [overview, integrations, ninfer, embeddingState] = await Promise.all([
+    rpc("llamaModelOverview"),
+    rpc("integrationsList").catch(() => []),
+    rpc("ninferStatus").catch(() => null),
+    rpc("embeddingModels").catch(() => null),
+  ]);
+    return {
+      ...(overview || {}),
+      integrations: Array.isArray(integrations) ? integrations : [],
+      ninfer: ninfer || null,
+    };
+  }
+
   async function load(showNotice) {
-    const { rpc, notify } = UI();
+    const { notify } = UI();
     if (busy) return;
     setBusy(true, "Reading model library…");
+    let failure = "";
     try {
-      state = await rpc("llamaModelOverview");
+      state = await fetchOverview();
       render();
       if (showNotice) notify("Model overview refreshed", { tone: "ok", title: "MODELS" });
     } catch (error) {
+      failure = String(error?.message || error || "model overview unavailable");
       state = null;
       render();
-      if (panel) {
-        const progress = panel.querySelector(".mm-progress");
-        if (progress) progress.textContent = String(error?.message || error || "model overview unavailable");
-      }
-      notify(error?.message || String(error), { tone: "error", title: "MODELS" });
+      notify(failure, { tone: "error", title: "MODELS" });
     } finally {
-      setBusy(false, "");
+      setBusy(false, "", failure);
     }
   }
 
   async function downloadCatalog(row) {
     const { rpc, notify } = UI();
-    if (busy) return;
-    const progress = panel && panel.querySelector(".mm-progress");
-    setBusy(true, `Downloading ${row.filename}… large files can take a long time.`);
+    if (busy || !row) return;
+    const projectorBytes = topPickProjectorBytes(row);
+    const totalBytes = Number(row.sizeBytes || 0) + projectorBytes;
+    if (totalBytes >= 5 * 1024 ** 3) {
+      const proceed = window.confirm(
+        `Download ${row.filename}?\n\n≈ ${fmtSize(totalBytes)}${projectorBytes ? " (model + vision projector)" : ""}. ` +
+          "Large downloads can take a long time — keep CLASP open while the download runs.",
+      );
+      if (!proceed) return;
+    }
+    setBusy(true, `Downloading ${row.filename}…`);
+    let failure = "";
     try {
       const result = await rpc("llamaDownloadModel", { repo: row.hfRepo, filename: row.filename, catalogId: row.id });
       if (!result?.ok) throw new Error(result?.message || "download failed");
+      await refreshStateQuiet();
+      render();
       notify(result.message || "Model downloaded", { tone: "ok", title: "MODELS" });
-      await load(false);
     } catch (error) {
-      notify(error?.message || String(error), { tone: "error", title: "MODELS" });
-      if (progress) progress.textContent = String(error?.message || error || "download failed");
+      failure = String(error?.message || error || "download failed");
+      notify(failure, { tone: "error", title: "MODELS" });
     } finally {
-      setBusy(false, "");
+      setBusy(false, "", failure);
     }
   }
 
@@ -309,15 +902,17 @@
     const { rpc, notify } = UI();
     if (busy) return;
     setBusy(true, "Building portable profile…");
+    let failure = "";
     try {
       const result = await rpc("exportModelProfile");
       if (result?.canceled) return;
       if (!result?.ok) throw new Error(result?.message || "export failed");
       notify(`Exported ${result.path}`, { tone: "ok", title: "MODEL PROFILE" });
     } catch (error) {
-      notify(error?.message || String(error), { tone: "error", title: "MODEL PROFILE" });
+      failure = String(error?.message || error || "export failed");
+      notify(failure, { tone: "error", title: "MODEL PROFILE" });
     } finally {
-      setBusy(false, "");
+      setBusy(false, "", failure);
     }
   }
 
@@ -329,6 +924,7 @@
     const installEmbedding = !!(panel && panel.querySelector('input[data-mm-embedding]')?.checked);
     const downloadAll = !!(panel && panel.querySelector('input[data-mm-all]')?.checked);
     setBusy(true, "Choose a portable profile JSON file…");
+    let failure = "";
     try {
       const result = await rpc("importModelProfile", {
         ...(token.trim() ? { hfToken: token.trim() } : {}),
@@ -338,25 +934,33 @@
       });
       if (result?.canceled) return;
       if (!result?.ok) throw new Error(result?.message || "import failed");
+      await refreshStateQuiet();
+      render();
       notify(result.message || "Model profile imported", { tone: "ok", title: "MODEL PROFILE" });
-      await load(false);
     } catch (error) {
-      notify(error?.message || String(error), { tone: "error", title: "MODEL PROFILE" });
+      failure = String(error?.message || error || "import failed");
+      notify(failure, { tone: "error", title: "MODEL PROFILE" });
     } finally {
-      setBusy(false, "");
+      setBusy(false, "", failure);
     }
   }
 
   async function chooseFolder() {
     const { rpc, notify } = UI();
     if (busy) return;
+    let failure = "";
     try {
       const picked = await rpc("pickLlamaPath", { kind: "modelsDir" });
       if (!picked?.path) return;
+      setBusy(true, "Updating models folder…");
       await rpc("saveLlamaConfig", { modelsDir: picked.path });
-      await load(true);
+      await refreshStateQuiet();
+      render();
     } catch (error) {
-      notify(error?.message || String(error), { tone: "error", title: "MODELS" });
+      failure = String(error?.message || error || "models folder change failed");
+      notify(failure, { tone: "error", title: "MODELS" });
+    } finally {
+      setBusy(false, "", failure);
     }
   }
 
@@ -364,15 +968,18 @@
     const { rpc, notify } = UI();
     if (busy) return;
     setBusy(true, "Installing managed llama.cpp…");
+    let failure = "";
     try {
       const result = await rpc("llamaInstall");
       if (!result?.ok) throw new Error(result?.message || "install failed");
+      await refreshStateQuiet();
+      render();
       notify(result.message || "llama.cpp installed", { tone: "ok", title: "MODELS" });
-      await load(false);
     } catch (error) {
-      notify(error?.message || String(error), { tone: "error", title: "MODELS" });
+      failure = String(error?.message || error || "install failed");
+      notify(failure, { tone: "error", title: "MODELS" });
     } finally {
-      setBusy(false, "");
+      setBusy(false, "", failure);
     }
   }
 
@@ -380,14 +987,18 @@
     const { rpc, notify } = UI();
     if (busy) return;
     setBusy(true, "Installing managed embedding model…");
+    let failure = "";
     try {
-      await rpc("integrationInstall", { id: "qwen3-embedding-0.6b-q8" });
+      const result = await rpc("integrationInstall", { id: "qwen3-embedding-0.6b-q8" });
+      if (result && result.ok === false) throw new Error(result.error || result.message || "embedding install failed");
+      await refreshStateQuiet();
+      render();
       notify("Embedding model installed", { tone: "ok", title: "MODELS" });
-      await load(false);
     } catch (error) {
-      notify(error?.message || String(error), { tone: "error", title: "MODELS" });
+      failure = String(error?.message || error || "embedding install failed");
+      notify(failure, { tone: "error", title: "MODELS" });
     } finally {
-      setBusy(false, "");
+      setBusy(false, "", failure);
     }
   }
 
@@ -396,6 +1007,7 @@
       void load(false);
       return;
     }
+    setupLaunch = detectSetupLaunch();
     ensureCss();
     const { el } = UI();
     panel = el("div", { class: "mm-panel", role: "dialog", "aria-modal": "true", "aria-label": "CLASP model manager" });
@@ -404,7 +1016,9 @@
       el("div", { class: "mm-head" },
         el("div", {},
           el("div", { class: "mm-title" }, "MODEL MANAGER"),
-          el("div", { class: "mm-sub" }, "installed · recommended Qwen4 top pick · portable profile")),
+          el("div", { class: "mm-sub" }, setupLaunch
+            ? "installer download center · start here"
+            : "download center · essentials · Hugging Face access · portable profile")),
         closeButton),
       el("div", { class: "mm-body" }));
     overlay = el("div", { class: "mm-overlay" });
@@ -438,7 +1052,7 @@
         topbarModels.type = "button";
         topbarModels.className = "btn mini topbar-models";
         topbarModels.textContent = "MODELS";
-        topbarModels.title = "Model manager — installed models, Qwen4 top pick, portable profiles";
+        topbarModels.title = "Model manager — install essentials (runtime, embedding, recommended model), Hugging Face access, portable profiles";
         topbarModels.addEventListener("click", open);
         Object.assign(topbarModels.style, { marginLeft: "8px", flexShrink: "0" });
         modelCell.append(topbarModels);

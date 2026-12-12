@@ -77,9 +77,21 @@ function Set-ClaspMenu([string]$keyPath, [string]$command) {
 }
 
 $claspCmd = Join-Path $BinDir "clasp.cmd"
-# Explorer: call the .cmd via cmd so batch runs; avoid nested "" quoting quirks.
-$folderCmd = "cmd.exe /d /c call `"$claspCmd`" `"%1`""
-$bgCmd = "cmd.exe /d /c call `"$claspCmd`" `"%V`""
+# Prefer the installed Electron runtime directly: this is the same normal
+# executable the Desktop shortcut targets, not a wscript/VBS detour.
+$InstalledRoot = Join-Path $env:LOCALAPPDATA "Programs\CLASP"
+$InstalledExe = Join-Path $InstalledRoot "CLASP.exe"
+$InstalledMain = Join-Path $InstalledRoot "dist\main\index.js"
+$UseInstalledExe = (Test-Path $InstalledExe) -and (Test-Path $InstalledMain)
+if ($UseInstalledExe) {
+  $folderCmd = 'cmd.exe /d /c start "" /D "' + $InstalledRoot + '" "' + $InstalledExe + '" --project "%1"'
+  $bgCmd = 'cmd.exe /d /c start "" /D "' + $InstalledRoot + '" "' + $InstalledExe + '" --project "%V"'
+  Write-Output "OK context menu uses installed CLASP.exe: $InstalledExe"
+} else {
+  # Explorer: call the .cmd via cmd so batch runs; avoid nested "" quoting quirks.
+  $folderCmd = "cmd.exe /d /c call `"$claspCmd`" `"%1`""
+  $bgCmd = "cmd.exe /d /c call `"$claspCmd`" `"%V`""
+}
 # Folder: right-click a folder
 Set-ClaspMenu `
   "HKCU:\Software\Classes\Directory\shell\CLASP" `
@@ -88,6 +100,19 @@ Set-ClaspMenu `
 Set-ClaspMenu `
   "HKCU:\Software\Classes\Directory\Background\shell\CLASP" `
   $bgCmd
+
+# Install marker used by the NSIS updater to detect an existing installation and
+# update it in place. Source/dev installs get the same marker as installed builds.
+$pkg = Get-Content (Join-Path $RepoRoot "package.json") -Raw | ConvertFrom-Json
+$installKey = "HKCU:\Software\CLASP"
+New-Item -Path $installKey -Force | Out-Null
+Set-ItemProperty -Path $installKey -Name InstallLocation -Value $RepoRoot
+Set-ItemProperty -Path $installKey -Name ProductName -Value "CLASP"
+Set-ItemProperty -Path $installKey -Name Version -Value ([string]$pkg.version)
+if (-not (Get-ItemProperty -Path $installKey -Name InstallMode -ErrorAction SilentlyContinue)) {
+  Set-ItemProperty -Path $installKey -Name InstallMode -Value "source"
+}
+Write-Output "OK install marker=$installKey version=$($pkg.version)"
 
 Write-Output "OK context menu: Directory + Directory\Background -> Open with CLASP"
 Write-Output "OK clasp-home=$RepoRoot"

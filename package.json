@@ -1,6 +1,6 @@
 {
   "name": "clasp",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
   "license": "SEE LICENSE IN LICENSE",
   "description": "CLASP — model-driven coding/agent framework (Electron desktop)",
@@ -77,6 +77,10 @@
         "to": "clasp.cmd"
       },
       {
+        "from": "scripts/clasp-cli.cmd",
+        "to": "clasp-cli.cmd"
+      },
+      {
         "from": "scripts/design-dna",
         "to": "design-dna"
       }
@@ -90,10 +94,12 @@
     },
     "nsis": {
       "oneClick": false,
+      "perMachine": false,
       "allowToChangeInstallationDirectory": true,
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
       "shortcutName": "CLASP",
+      "runAfterFinish": true,
       "installerIcon": "assets/icon.ico",
       "uninstallerIcon": "assets/icon.ico",
       "include": "build/installer.nsh"

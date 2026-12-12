@@ -354,13 +354,85 @@
         title: "Show/hide reasoning + status lines (model console) in this transcript",
         "aria-pressed": "true",
       }, "LOG");
+      // NInfer recurrent-depth quick control. Hidden unless the active provider
+      // is NInfer; the shared dialog owns the parameter form and save path.
+      // Raw window.clasp.rpc returns {ok,result}; unwrap it here (the IDE's
+      // later rpc helper is not initialized yet at panel build time).
+      const quickRpc = async (method, params = {}) => {
+        const res = await window.clasp.rpc(method, params);
+        if (!res || res.ok !== true) throw new Error((res && res.error) || `rpc ${method} failed`);
+        return res.result;
+      };
+      const loopBtn = el("button", {
+        class: "ag-btn ag-btn-mini",
+        type: "button",
+        hidden: true,
+        title: "NInfer loop quick control (recurrent depth)",
+      }, "LOOP");
+      const refreshNinferQuick = async () => {
+        try {
+          const cfg = await quickRpc("getConfig", {});
+          const providerText = String(document.getElementById("provider")?.textContent || "").toLowerCase();
+          const active = String(cfg?.provider?.provider || "") === "ninfer" || providerText.includes("ninfer");
+          let loop = cfg?.ninfer || {};
+          let status = null;
+          try { status = await quickRpc("ninferStatus", {}); } catch { /* optional */ }
+          if (!String(loop.loopAdapterPath || "").trim() && status?.config) {
+            loop = status.config;
+          }
+          const passes = Number(loop.loopPasses || 1);
+          const hasAdapter = !!String(loop.loopAdapterPath || "").trim();
+          const live = status?.loopActive === true && status?.loopEvidence?.passes > 1;
+          loopBtn.hidden = !active;
+          if (!active) return;
+          loopBtn.textContent = live
+            ? `LOOP ×${status.loopEvidence.passes} ACTIVE`
+            : hasAdapter
+              ? (passes > 1 ? `LOOP ×${passes}` : "LOOP OFF")
+              : "LOOP SETUP";
+          loopBtn.classList.toggle("is-on", live || (hasAdapter && passes > 1));
+          loopBtn.title = live
+            ? `NInfer server log confirms ${status.loopEvidence.passes} passes over core layers ${status.loopEvidence.coreLayers} (${status.loopEvidence.layerVisits} layer visits/token)`
+            : "NInfer loop quick control";
+        } catch { loopBtn.hidden = true; }
+      };
+      loopBtn.addEventListener("click", async () => {
+        loopBtn.disabled = true;
+        try {
+          const cfg = await quickRpc("getConfig", {});
+          let loopConfig = cfg?.ninfer || {};
+          if (!String(loopConfig.loopAdapterPath || "").trim()) {
+            try {
+              const status = await quickRpc("ninferStatus", {});
+              loopConfig = status?.config || loopConfig;
+            } catch { /* keep getConfig result */ }
+          }
+          const saved = await window.UI.ninferQuickDialog({
+            config: loopConfig,
+            onSave: async (patch) => {
+              await quickRpc("saveNinferConfig", patch);
+              notify("NInfer loop settings saved. Press STOP/START NINFER to apply.", { tone: "ok", title: "NInfer loop" });
+            },
+          });
+          if (saved) await refreshNinferQuick();
+        } catch (error) {
+          notify(error.message || String(error), { tone: "error", title: "NInfer loop" });
+        } finally {
+          loopBtn.disabled = false;
+        }
+      });
+      window.addEventListener("focus", () => { void refreshNinferQuick(); });
+      window.setTimeout(() => { void refreshNinferQuick(); }, 1200);
+      window.setInterval(() => { void refreshNinferQuick(); }, 6_000);
+      void refreshNinferQuick();
+
       const head = el("header", { class: "ag-head" },
         el("div", { class: "ag-head-row" },
           el("span", { class: "ag-mark", "aria-hidden": "true" }, "✳"),
           el("span", { class: "ag-head-id" },
             el("span", { class: "ag-kicker" }, "ASSISTANT"),
             stateWrap),
-          el("span", { class: "ag-head-actions" }, newBtn, stopBtn, logBtn, clearBtn)),
+          el("span", { class: "ag-head-actions" }, loopBtn, newBtn, stopBtn, logBtn, clearBtn)),
         el("div", { class: "ag-head-meta" }, modelEl, tokEl, ctxMeterEl));
 
       const progressFill = el("span", { class: "ag-progress-fill" });

@@ -1809,8 +1809,107 @@ window.UI = (() => {
     })();
   }
 
+  /**
+   * Quick NInfer loop control shared by RUN and IDE. The caller supplies the
+   * current `ninfer` config and an onSave callback, so the same UI drives the
+   * existing saveNinferConfig RPC without duplicating transport logic.
+   */
+  function ninferQuickDialog({ config = {}, onSave } = {}) {
+    return new Promise((resolve) => {
+      const root = $("#dialogRoot");
+      const adapter = el("input", { type: "text", placeholder: "Looped Qwen adapter .ninfer", style: "width:100%" });
+      adapter.value = String(config.loopAdapterPath || "");
+      const enabled = el("input", { type: "checkbox" });
+      enabled.checked = Number(config.loopPasses || 1) > 1;
+      const passes = el("select", { "aria-label": "Recurrent passes" },
+        el("option", { value: "1" }, "1 pass (base)"),
+        el("option", { value: "2" }, "2 passes"),
+        el("option", { value: "3" }, "3 passes"),
+        el("option", { value: "4" }, "4 passes"));
+      passes.value = String(Math.max(1, Math.min(4, Number(config.loopPasses || 1))));
+      const omega = el("input", { type: "number", step: "0.05", min: "0", max: "2", placeholder: "adapter default", style: "width:100%" });
+      omega.value = config.loopCdOmega != null ? String(config.loopCdOmega) : "";
+      const cdRef = el("select", { "aria-label": "LoopCD reference" },
+        el("option", { value: "" }, "adapter default"),
+        el("option", { value: "prev" }, "previous pass"),
+        el("option", { value: "first" }, "first pass"));
+      cdRef.value = config.loopCdRef || "";
+      const kv = el("select", { "aria-label": "Loop KV mode" },
+        el("option", { value: "" }, "adapter default"),
+        el("option", { value: "per-pass" }, "per-pass"),
+        el("option", { value: "last-full" }, "last-full"),
+        el("option", { value: "last-all" }, "last-all"));
+      kv.value = config.loopKv || "";
+      const status = el("p", { class: "sub", style: "margin:10px 0 0" }, "");
+      const cancel = el("button", { class: "btn", type: "button" }, "Cancel");
+      const save = el("button", { class: "btn primary", type: "button" }, "SAVE LOOP SETTINGS");
+      const syncEnabled = () => {
+        const on = enabled.checked;
+        passes.disabled = !on;
+        omega.disabled = !on;
+        cdRef.disabled = !on;
+        kv.disabled = !on;
+        status.textContent = on
+          ? "Recurrent passes run inside NInfer. Use a lower context on 24 GB cards; press STOP/START NINFER to apply."
+          : "Loop off: the base adapter is loaded with one pass.";
+      };
+      enabled.addEventListener("change", syncEnabled);
+      syncEnabled();
+      const dialog = el("div", { class: "dialog-backdrop" },
+        el("section", { class: "dialog", role: "dialog", "aria-modal": "true", "aria-labelledby": "ninferQuickTitle" },
+          el("div", { class: "hd", id: "ninferQuickTitle" }, " NINFER LOOP"),
+          el("div", { class: "dialog-body" },
+            el("p", { class: "sub", style: "margin:0 0 10px" },
+              "Optional recurrent depth for the selected NInfer model. Adapter path is stored in the NInfer settings."),
+            el("label", { class: "field wide" }, el("span", { class: "lbl" }, "LOOP ADAPTER (.ninfer)"), adapter),
+            el("label", { class: "field" }, el("span", { class: "lbl" }, "LOOP ENABLED"), enabled),
+            el("label", { class: "field" }, el("span", { class: "lbl" }, "RECURRENT PASSES"), passes),
+            el("label", { class: "field" }, el("span", { class: "lbl" }, "LOOPCD OMEGA"), omega),
+            el("label", { class: "field" }, el("span", { class: "lbl" }, "LOOPCD REFERENCE"), cdRef),
+            el("label", { class: "field" }, el("span", { class: "lbl" }, "LOOP KV MODE"), kv),
+            status),
+          el("div", { class: "dialog-actions" }, cancel, save)));
+      const done = (value) => {
+        document.removeEventListener("keydown", onKey, true);
+        dialog.remove();
+        resolve(value);
+      };
+      const onKey = (event) => { if (event.key === "Escape") { event.stopPropagation(); done(false); } };
+      document.addEventListener("keydown", onKey, true);
+      cancel.addEventListener("click", () => done(false));
+      dialog.addEventListener("click", (event) => { if (event.target === dialog) done(false); });
+      save.addEventListener("click", async () => {
+        const adapterPath = adapter.value.trim();
+        if (enabled.checked && !adapterPath) {
+          status.textContent = "Choose the loop adapter path first.";
+          status.className = "sub fail";
+          return;
+        }
+        save.disabled = true;
+        status.className = "sub";
+        status.textContent = "Saving...";
+        try {
+          await onSave({
+            loopAdapterPath: adapterPath,
+            loopPasses: enabled.checked ? Number(passes.value) || 3 : 1,
+            loopCdOmega: omega.value.trim() === "" ? undefined : Number(omega.value),
+            loopCdRef: cdRef.value || undefined,
+            loopKv: kv.value || undefined,
+          });
+          done(true);
+        } catch (error) {
+          status.textContent = error && error.message ? error.message : String(error);
+          status.className = "sub fail";
+          save.disabled = false;
+        }
+      });
+      root.appendChild(dialog);
+    });
+  }
+
   return {
     $, el, setChildren, fmt, now, motionPreference, rpc, notify,
+    confirmDialog, choiceDialog, textInputDialog, permissionDialog, enhancePromptDialog, ninferQuickDialog,
     confirmDialog, choiceDialog, textInputDialog, permissionDialog, enhancePromptDialog,
     planPreviewDialog, viewPlanPath,
     asciiRouteMark, screenHeading, panel, foldPanel, applyUiScale, readUiScale, skeleton,

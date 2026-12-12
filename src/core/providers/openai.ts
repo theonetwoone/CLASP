@@ -429,12 +429,12 @@ export class OpenAIProvider implements Provider {
     // llama.cpp is NOT one of those: thinking there is controlled via
     // chat_template_kwargs + --reasoning-budget, and the card sampling
     // (temperature!) must reach the server untouched.
-    if (this.name !== "llamacpp" && resolution.transport === "native") {
+    if (!this.localLike && resolution.transport === "native") {
       Object.assign(body, resolution.native);
       // o-series / gpt-5 reasoning models REJECT a non-default temperature —
       // omit it on reasoning calls instead of sending it.
       if (thinkingOn) delete body.temperature;
-    } else if (this.name !== "llamacpp" && thinkingOn && effort && this.isCustomEndpoint()) {
+    } else if (!this.localLike && thinkingOn && effort && this.isCustomEndpoint()) {
       // Legacy-compatible fallback for custom OpenAI-compatible endpoints only.
       //
       // It used to run for api.openai.com too, which meant a plain non-reasoning model

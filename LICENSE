@@ -64,5 +64,44 @@ No rights are granted except those expressly stated below.
    you. On termination you must stop using the software and destroy all copies
    in your possession or control.
 
+9. PROTECTED ARCHITECTURE — CAPSULES, ABSTRACTION, AND RECEIPTS
+   The following are "Protected Components" and are part of the proprietary
+   architecture of CLASP, whether they appear in source code, prompts, schemas,
+   documentation, diagrams, comments, generated artifacts, or runtime output:
+   - the capsule model and capsule lifecycle (creation, promotion, demotion,
+     repair, retention, provenance, and scope semantics);
+   - the abstraction / compression layers, including context compilation,
+     summarization, band/plane representations, and reconstruction logic;
+   - the memory and knowledge representation schemas, routing and retrieval
+     policies, and embedding/vector layouts;
+   - evaluation harnesses, benchmark fixtures, scoring rules, receipts,
+     fingerprints, and calibration profiles;
+   - orchestration prompts, system prompts, tool contracts, and the design of
+     the agent loop.
+
+   You may not extract, copy, port, translate, reimplement, or use any Protected
+   Component to build, train, evaluate, or improve a competing product, model,
+   agent framework, context system, memory system, or benchmark, including by
+   clean-room reconstruction from behavior, outputs, documentation, or receipts.
+   Viewing source code under this license does not grant a license to its ideas
+   or architecture beyond running the unmodified software for personal use.
+
+10. NO MODEL TRAINING OR DISTILLATION
+   You may not use CLASP, its source, prompts, Protected Components, outputs,
+   traces, receipts, or generated datasets to train, fine-tune, distill,
+   evaluate, or otherwise develop any machine-learning model or agent system,
+   or to create training data for any such model, without the Author's prior
+   written permission.
+
+11. NO CIRCUMVENTION
+   You may not remove, obscure, bypass, or separately reimplement license
+   checks, notices, attribution, or technical measures that protect the
+   Protected Components. Any attempt to do so is a breach of this license.
+
+12. SURVIVAL AND RESERVATION
+   This license does not transfer any ownership of CLASP or its Protected
+   Components. All rights not expressly granted are reserved by the Author.
+   The restrictions in Sections 3, 4, 9, 10, and 11 survive termination.
+
 This license is not legal advice. For permissions beyond this license, contact
 the Author through the project repository.

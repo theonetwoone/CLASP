@@ -38,6 +38,7 @@ export const CLASP_MCP_BRIDGE_TOOLS: Array<{ name: string; blurb: string }> = [
   { name: "clasp_session_read", blurb: "read bounded evidence from a completed run" },
   { name: "clasp_tools_list", blurb: "curated CLASP tool names" },
   { name: "clasp_tool_call", blurb: "call a curated tool (memory/research/ingest/read…)" },
+  { name: "clasp_dev_selftest", blurb: "DEV-LOCKED: run allowlisted compiled checks (project control only)" },
 ];
 
 export interface ClaspMcpStatus {
@@ -163,6 +164,8 @@ export interface ClaspMcpHandlers {
     args: Record<string, unknown>,
   ) => Promise<{ ok: boolean; output: string; error?: string; data?: unknown; content?: ToolResultContent }>;
   listToolNames: () => string[];
+  /** Dev-locked troubleshooting only; handler must reject without full project control. */
+  devSelfTest: (script?: string) => Promise<unknown> | unknown;
 }
 
 function textResult(payload: unknown) {
@@ -631,6 +634,21 @@ function buildServer(handlers: ClaspMcpHandlers): McpServer {
       );
       return toMcpToolResult(result);
     },
+  );
+
+  server.registerTool(
+    "clasp_dev_selftest",
+    {
+      description:
+        "DEV-LOCKED troubleshooting tool. Runs an allowlisted set of compiled CLASP checks " +
+        "inside the current checkout and returns exit codes plus bounded output tails. " +
+        "Requires DEV PROJECT CONTROL; never available in safe curated MCP mode. " +
+        "Pass a script filename to run one check so a long suite can be split across calls.",
+      inputSchema: {
+        script: z.string().optional().describe("Optional single compiled check filename, e.g. gap-closure-checks.js"),
+      },
+    },
+    async ({ script }) => textResult(await handlers.devSelfTest(typeof script === "string" ? script : undefined)),
   );
 
   return server;

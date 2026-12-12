@@ -15,6 +15,7 @@ import { ExactAtom, normalizeExactAtoms } from "../memory/exact";
 import { assessCapsuleQuality } from "../memory/quality";
 import { createHash } from "crypto";
 import { ChatMessage, estimateTokens, Provider } from "../providers/types";
+import { HOST_EVIDENCE_LABEL } from "../context/prompt-assembler";
 import { chatJsonTask } from "../providers/structured";
 import { estimateMessageEnvelopeTokens } from "../context/request-budget";
 import {
@@ -512,6 +513,19 @@ export function pruneToolResults(
 
 function isRunMemoryMessage(message: ChatMessage): boolean {
   return message.content.includes(RUN_MEMORY_START) && message.content.includes(RUN_MEMORY_END);
+}
+
+/**
+ * Host inspection evidence is injected as a user-role message because tool
+ * messages are text-only and screenshots need vision attachments. It is not the
+ * user speaking, so it must not be hoisted verbatim forever like a genuine user
+ * turn. Keep the latest evidence block as the current reference; older blocks are
+ * distillable and their exact text remains recoverable through the cold tier.
+ */
+function isHostEvidenceMessage(message: ChatMessage): boolean {
+  return message.role === "user" &&
+    typeof message.content === "string" &&
+    message.content.trimStart().startsWith(HOST_EVIDENCE_LABEL);
 }
 
 function parseJsonObject(text: string): Record<string, unknown> | null {
@@ -1898,11 +1912,20 @@ export async function maybeCompact(
     // this protects the user's own words whatever they were.
     const protectedUserMessages: ChatMessage[] = [];
     const userPositions = new Set<number>();
+    let latestHostEvidence = -1;
+    for (let position = 0; position < middle.length; position += 1) {
+      if (isHostEvidenceMessage(middle[position])) latestHostEvidence = position;
+    }
     for (let position = 0; position < middle.length; position += 1) {
       const message = middle[position];
       if (message.role !== "user") continue;
       // A synthetic run-memory/notebook block is the harness talking, not the user.
       if (isRunMemoryMessage(message)) continue;
+      if (isHostEvidenceMessage(message)) {
+        // Keep the newest inspection as a comparison reference. Earlier host
+        // evidence is not a user constraint; it is distillable run context.
+        if (position !== latestHostEvidence) continue;
+      }
       userPositions.add(position);
       protectedUserMessages.push(message);
     }

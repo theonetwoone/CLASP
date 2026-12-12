@@ -18,7 +18,7 @@ import {
   populatedLayers,
   tokenize,
 } from "./capsule";
-import { depthForIntent, DepthGrade, bandsForReceiver, type ReceiverServePlan, type ReceiverSignals } from "./bands";
+import { depthForIntent, DepthGrade, bandsForReceiver, bandToLayer, type ReceiverServePlan, type ReceiverSignals } from "./bands";
 import { edgesFromCapsule, planBreadth } from "./coalition";
 import type { ActivationBalanceMode, ActivationRoute, ActivationRouteReceipt } from "./activation";
 import { renderActivationReceipt, routeCapsules } from "./activation";
@@ -219,6 +219,8 @@ export interface ServedField {
   text: string;
   served: ServedNode[];
   serveIntent: ServeIntent;
+  /** Receiver depth plan actually used, when the caller named a receiver. */
+  receiverPlan?: { bands: string[]; exemplars: boolean; reason: string };
   /**
    * Near-identical primary candidates removed before they could crowd the peel. */
   suppressed: TwinSuppression[];
@@ -685,9 +687,16 @@ export function serveField(store: MemoryBackend, query: string, opts: ServeOptio
   const receiverPlan: ReceiverServePlan | undefined = opts.receiver
     ? bandsForReceiver({ ...opts.receiver, dose: opts.modelDose })
     : undefined;
-  const empty: ServedField = { text: "", served: [], serveIntent, suppressed: [] };
+  const empty: ServedField = {
+    text: "",
+    served: [],
+    serveIntent,
+    suppressed: [],
+    ...(receiverPlan ? { receiverPlan: { bands: [...receiverPlan.bands], exemplars: receiverPlan.exemplars, reason: receiverPlan.reason } } : {}),
+  };
   const includeExact =
-    opts.includeExact !== undefined ? opts.includeExact : serveIntent === "audit";
+    (opts.includeExact !== undefined ? opts.includeExact : serveIntent === "audit") &&
+    (receiverPlan ? receiverPlan.bands.includes("E") : true);
   const allowFailures = !!(opts.includeFailures || opts.includePendingFailures);
   const exclude =
     opts.excludeIds instanceof Set
@@ -854,6 +863,18 @@ export function serveField(store: MemoryBackend, query: string, opts: ServeOptio
   }
   // spark/perform/harden never pay Evidence layer even if depthHint asks.
   if (intentCap >= Layer.Evidence) serveIntent = "audit";
+  // Receiver plan is the upper bound on band depth, not a lower bound: a strong
+  // receiver is allowed to stop at B0+B1, while the automatic salience/intent path
+  // still decides whether to serve less. Without a receiver, this block is inert.
+  if (receiverPlan) {
+    const receiverMax = Math.max(
+      0,
+      ...receiverPlan.bands.filter((band) => band !== "E").map((band) => bandToLayer(band as never)),
+    );
+    if (Number.isFinite(receiverMax)) {
+      intentCap = Math.min(intentCap, receiverMax) as typeof intentCap;
+    }
+  }
   // Receiver peel profile: shallow through_band only (never deepen past intent).
   if (!opts.throughBand && opts.depthHint === undefined && opts.maxLayerCap !== undefined && Number.isFinite(opts.maxLayerCap)) {
     intentCap = Math.min(
@@ -1137,5 +1158,6 @@ export function serveField(store: MemoryBackend, query: string, opts: ServeOptio
       ? { competition: { pairs: listedPairs, omitted: competitionPairs.length - listedPairs.length } }
       : {}),
     ...(gate ? { activation: gate } : {}),
+    ...(receiverPlan ? { receiverPlan: { bands: [...receiverPlan.bands], exemplars: receiverPlan.exemplars, reason: receiverPlan.reason } } : {}),
   };
 }

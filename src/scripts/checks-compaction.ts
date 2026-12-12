@@ -1305,6 +1305,44 @@ export async function runCompactionCheck(
     })(),
     "emergency shrink of an over-protected hot tail",
   );
+  // ── (n) host evidence is distilled run context, not a permanent user constraint ──
+  {
+    const filler = "filler evidence row ".repeat(240);
+    const historyWithHost: Array<{ role: ChatRole; content: string }> = [
+      msg("system", "You are CLASP."),
+      msg("user", "Build the tide desk."),
+    ];
+    for (let index = 0; index < 10; index += 1) {
+      historyWithHost.push(msg("assistant", filler));
+      historyWithHost.push(msg("tool", filler));
+    }
+    const oldHost = `Host evidence: OLD INSPECTION ${"old pixels ".repeat(300)}`;
+    const latestHost = `Host evidence: LATEST INSPECTION ${"latest pixels ".repeat(300)}`;
+    historyWithHost.push(msg("user", oldHost));
+    historyWithHost.push(msg("assistant", "Recorded the old inspection."));
+    historyWithHost.push(msg("user", latestHost));
+    historyWithHost.push(msg("user", "CONSTRAINT: keep the print stylesheet."));
+    for (let index = 0; index < 8; index += 1) {
+      historyWithHost.push(msg("assistant", filler));
+      historyWithHost.push(msg("tool", filler));
+    }
+    historyWithHost.push(msg("assistant", "most recent turn"));
+    const hostProvider = new MockProvider([{ match: () => true, reply: { text: "{}" } }]);
+    const compactedHost = await maybeCompact(historyWithHost, hostProvider, 4_000, [], { force: true });
+    const contents = (compactedHost.messages || []).map((message) => String(message.content ?? ""));
+    checkFn(
+      "(n) older host inspections are compactable while the latest evidence and genuine user constraint survive",
+      contents.some((text) => text.includes("LATEST INSPECTION")) &&
+        !contents.some((text) => text.includes("OLD INSPECTION")) &&
+        contents.some((text) => text === "CONSTRAINT: keep the print stylesheet."),
+      JSON.stringify({
+        count: contents.length,
+        latest: contents.some((text) => text.includes("LATEST INSPECTION")),
+        old: contents.some((text) => text.includes("OLD INSPECTION")),
+        constraint: contents.some((text) => text === "CONSTRAINT: keep the print stylesheet."),
+      }),
+    );
+  }
   const compactionSource = fs.readFileSync(
     path.join(__dirname, "../../src/core/agent/compaction.ts"),
     "utf8",

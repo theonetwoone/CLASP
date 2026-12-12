@@ -37,6 +37,17 @@ function forEachLedgerLine(
   visit: (line: string, isLast: boolean, endsWithNewline: boolean) => void | boolean,
   chunkBytes = 256 * 1024,
 ): { ok: boolean; missing?: boolean; error?: string } {
+  // A directory can be opened for reading on Windows, and readSync then returns
+  // zero bytes, which made a blocked ledger look like an empty ready ledger.
+  try {
+    if (fs.statSync(file).isDirectory()) {
+      return { ok: false, error: `ledger path is a directory: ${file}` };
+    }
+  } catch (error) {
+    const err = error as NodeJS.ErrnoException;
+    if (err && err.code === "ENOENT") return { ok: false, missing: true };
+    return { ok: false, error: err instanceof Error ? err.message : String(error) };
+  }
   let fd: number;
   try {
     fd = fs.openSync(file, "r");

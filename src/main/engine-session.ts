@@ -20,6 +20,7 @@ import { DELEGATE_CHILD_CONCLUSION_RESERVE } from "../core/agent/continuation";
 import { approvalRememberKey, requiresExplicitConsent } from "../core/agent/approval-key";
 import { summarizeIssues, validateWith } from "../core/tools/schema-validator";
 import { integrationManager } from "../core/integrations/manager";
+import { managedIntegration } from "../core/integrations/manifests";
 import { IngestPageSchema } from "../core/memory/ingest-job";
 import { inspectIngestSource } from "../core/memory/ingest-inspect";
 import {
@@ -40,6 +41,9 @@ import {
   type SourceRelation,
   type ThroughBand,
 } from "../core/kernel/contracts";
+import { buildPortableCapsuleBundle, writePortableCapsuleBundle, readPortableCapsuleBundle } from "../core/memory/portable-bundle";
+import { isSafeArchiveId, loadArchive, saveArchive } from "../core/memory/archive";
+import { claspHome } from "../core/paths";
 import { GoalStore } from "../core/goals/store";
 import { extractWorkspaceMentions } from "../core/workspace/mentions";
 import {
@@ -91,6 +95,7 @@ import {
   saveBaselineDirEverywhere,
   saveGlobalConfig,
   saveProjectConfig,
+  scrubPersistedApiKeys,
 } from "../core/config";
 import {
   isProfileProvider,
@@ -104,6 +109,11 @@ import {
   providerApiKeyFlags,
   providerApiKeyStates,
   setProviderApiKey,
+  getHfToken as readHfToken,
+  setHfToken as storeHfToken,
+  clearHfToken as clearStoredHfToken,
+  hfTokenConfigured,
+  hfTokenState,
 } from "../core/secure-secrets";
 import { distillBaselineToStandard } from "../core/context/distill";
 import { resolveBaselineDir } from "../core/context/expectations";
@@ -312,6 +322,10 @@ import {
   LLAMA_CATALOG,
   applyTuneToConfig,
   downloadGguf,
+  downloadHfFile,
+  validateHfToken,
+  redactHfSecrets,
+  HF_TOKEN_GUIDANCE,
   ensureLlamaRunning,
   getCatalogModel,
   installLlamaServer,
@@ -399,6 +413,95 @@ function llamaConsoleStatus(p: LlamaStartProgress): Record<string, unknown> {
       elapsedMs: p.elapsedMs,
     },
   };
+}
+
+/**
+ * Approved NInfer loop adapter (MIT, WaveCut/Looped-Qwen4-35B-A3B-Adapter-NInfer-v3)
+ * pinned to the reviewed revision. The guided plan offers this small overlay on
+ * its own; the 20+ GB base .ninfer packs are deliberately NOT part of it.
+ */
+const GUIDED_NINFER_ADAPTER = {
+  repo: "WaveCut/Looped-Qwen4-35B-A3B-Adapter-NInfer-v3",
+  revision: "5e13a90626745128c0ba05af38695dee8b14ed58",
+  filename: "Looped-Qwen4-35B-A3B-adapter-ninfer-v3.ninfer",
+  sizeBytes: 51_261_440,
+  sha256: "74b678ac7b68370579e732f41f7239de60ed56d6ec780ad671b10ef4198e3807",
+} as const;
+
+const GIB = 1024 ** 3;
+
+/**
+ * Effective HF token for the download layer only.
+ *
+ * The vault is the source of truth. A legacy plaintext token can still exist in
+ * memory when `loadConfig` could not migrate it (OS encryption unavailable in
+ * CLI/smoke); using it for this session is safe because it never gets written.
+ */
+function effectiveHfToken(cfg: ClaspConfig): string | undefined {
+  const fromVault = String(readHfToken() || "").trim();
+  if (fromVault) return fromVault;
+  const legacy = String(
+    cfg.llama?.hfToken || (cfg as ClaspConfig & { hfToken?: string }).hfToken || "",
+  ).trim();
+  return legacy || undefined;
+}
+
+/** Free bytes on the volume that holds `dir`, or null when the platform/API cannot say. */
+function freeDiskBytes(dir: string): number | null {
+  try {
+    const statfs = (fs as unknown as {
+      statfsSync?: (target: string) => { bsize?: number; bavail?: number; bfree?: number };
+    }).statfsSync;
+    if (!statfs) return null;
+    const stats = statfs(dir);
+    const bsize = Number(stats?.bsize);
+    const blocks = Number(stats?.bavail ?? stats?.bfree);
+    if (Number.isFinite(bsize) && Number.isFinite(blocks) && bsize > 0) return bsize * blocks;
+  } catch {
+    /* unknown filesystem */
+  }
+  return null;
+}
+
+export interface GuidedDownloadItem {
+  id: "runtime" | "embedding" | "recommended-model" | "ninfer-adapter";
+  label: string;
+  detail: string;
+  installed: boolean;
+  requiredBytes: number | null;
+  requiresToken: boolean;
+  action: "install-integration" | "download-gguf" | "download-hf-file";
+  integrationId?: string;
+  hfRepo?: string;
+  hfFilename?: string;
+  catalogId?: string;
+  url?: string;
+  destPath?: string;
+  sha256?: string;
+  status: "installed" | "ready" | "needs-token" | "blocked-disk" | "unsupported";
+  guidance?: string;
+}
+
+export interface GuidedDownloadPlan {
+  ok: true;
+  token: {
+    configured: boolean;
+    state: "valid" | "invalid" | "missing" | "unverified";
+    /** Safe guidance only — never the token. */
+    message: string;
+  };
+  disk: {
+    freeBytes: number | null;
+    freeGb: number | null;
+    pendingBytes: number;
+    pendingGb: number;
+    state: "ok" | "tight" | "insufficient" | "unknown";
+    message: string;
+  };
+  items: GuidedDownloadItem[];
+  /** Item ids that are not installed, in the order the guided flow offers them. */
+  recommendedOrder: GuidedDownloadItem["id"][];
+  message: string;
 }
 
 export interface EngineSessionOptions {
@@ -3612,10 +3715,18 @@ export class EngineSession {
 
   // --- config / provider ----------------------------------------------------
 
-  /** Effective config with the apiKey REDACTED. */
+  /**
+   * Effective config with credentials REDACTED.
+   *
+   * The Hugging Face token is not part of the config response at all any more —
+   * only its vault-backed configured state. `llama.hfToken` is dropped even when
+   * a legacy in-memory value exists, so a renderer can never receive it.
+   */
   getConfig(): ClaspConfig & {
     apiKeyByProvider?: Partial<Record<string, boolean>>;
     apiKeyStateByProvider?: Partial<Record<string, "missing" | "ready" | "unavailable">>;
+    hfTokenConfigured?: boolean;
+    hfTokenState?: "missing" | "ready" | "unavailable";
   } {
     this.ensureInit();
     const config = this.config as ClaspConfig;
@@ -3646,8 +3757,14 @@ export class EngineSession {
           apiKey: config.peelJudgeProvider.apiKey ? "••••••••" : undefined,
         }
       : undefined;
+    const llamaSafe = config.llama
+      ? (Object.fromEntries(
+          Object.entries(config.llama).filter(([key]) => key !== "hfToken"),
+        ) as ClaspConfig["llama"])
+      : undefined;
     return {
       ...config,
+      llama: llamaSafe,
       provider,
       taskAuditProvider,
       planProvider,
@@ -3656,7 +3773,10 @@ export class EngineSession {
       apiKeyByProvider: providerApiKeyFlags(),
       apiKeyStateByProvider: providerApiKeyStates(),
       gitToken: config.gitToken ? "••••••••" : undefined,
-      hfToken: (config as ClaspConfig & { hfToken?: string }).hfToken ? "••••••••" : undefined,
+      // State only. The token itself has no RPC surface.
+      hfToken: undefined,
+      hfTokenConfigured: hfTokenConfigured() || !!effectiveHfToken(config),
+      hfTokenState: hfTokenState(),
     };
   }
 
@@ -3719,6 +3839,109 @@ export class EngineSession {
       String(srcPath ?? ""),
       mode === "replace" ? "replace" : "merge",
     );
+  }
+
+  /** Export canonical capsules + their A-plane archive records as one portable bundle. */
+  memoryExportBundle(
+    scope: "project" | "global",
+    destPath: string,
+  ): { ok: true; path: string; count: number; archiveCount: number; digest: string; scope: "project" | "global" } {
+    this.ensureInit();
+    const store = this.store as MergedCapsuleStore;
+    const targetScope = scope === "global" ? "global" : "project";
+    const capsules = targetScope === "global" ? store.global.all() : store.project.all();
+    // Follow the store's own root. In isolated/benchmark mode the global store is
+    // project-rooted; claspHome() would pair it with the real user's archives.
+    const archiveRoot = targetScope === "global" ? store.global.root : this.root;
+    const bundle = buildPortableCapsuleBundle({ scope: targetScope, capsules, archiveRoot });
+    return { ...writePortableCapsuleBundle(String(destPath ?? ""), bundle), scope: targetScope };
+  }
+
+  /** Import a portable capsule bundle: merge/replace capsules, then restore archives. */
+  memoryImportBundle(
+    scope: "project" | "global",
+    srcPath: string,
+    mode: "merge" | "replace" = "merge",
+    trusted = false,
+  ): {
+    ok: true;
+    path: string;
+    imported: number;
+    total: number;
+    archiveCount: number;
+    digest: string;
+    mode: "merge" | "replace";
+    scope: "project" | "global";
+    trusted: boolean;
+  } {
+    this.ensureInit();
+    const loaded = readPortableCapsuleBundle(String(srcPath ?? ""));
+    const targetScope = scope === "global" ? "global" : "project";
+    if (loaded.bundle.scope !== targetScope) {
+      throw new Error(
+        `bundle scope is ${loaded.bundle.scope}, target is ${targetScope}; export from the matching scope or use the explicit legacy JSON import`,
+      );
+    }
+    const store = this.store as MergedCapsuleStore;
+    const bundleCapsuleIds = new Set(loaded.bundle.capsules.map((capsule) => capsule.id));
+    const importCapsules = loaded.bundle.capsules.map((capsule) =>
+      trusted ? capsule : { ...capsule, status: "pending" as const },
+    );
+    const archiveRoot = targetScope === "global" ? store.global.root : this.root;
+    const tmp = path.join(os.tmpdir(), `clasp-memory-bundle-${Date.now()}-${process.pid}.json`);
+    try {
+      fs.writeFileSync(tmp, JSON.stringify({ version: 2, capsules: importCapsules }, null, 2), "utf8");
+      const res = store.importJson(targetScope, tmp, mode === "replace" ? "replace" : "merge");
+      let restoredArchives = 0;
+      for (const archive of loaded.bundle.archives) {
+        if (!isSafeArchiveId(archive.capsuleId) || !bundleCapsuleIds.has(archive.capsuleId)) continue;
+        const previous = loadArchive(archiveRoot, archive.capsuleId);
+        const unique = <T>(values: T[]): T[] => {
+          const seen = new Set<string>();
+          const out: T[] = [];
+          for (const value of values) {
+            const key = typeof value === "string" ? value : JSON.stringify(value);
+            if (seen.has(key)) continue;
+            seen.add(key);
+            out.push(value);
+          }
+          return out;
+        };
+        const merged: typeof archive = previous
+          ? {
+              ...previous,
+              sourceRefs: unique([...(previous.sourceRefs || []), ...(archive.sourceRefs || [])]),
+              discarded: unique([...(previous.discarded || []), ...(archive.discarded || [])]),
+              compileTrace: unique([...(previous.compileTrace || []), ...(archive.compileTrace || [])]),
+              approvals: unique([...(previous.approvals || []), ...(archive.approvals || [])]),
+              priorVersions: unique([...(previous.priorVersions || []), ...(archive.priorVersions || [])]).slice(-12),
+              updatedAt: Date.now(),
+            }
+          : archive;
+        saveArchive(archiveRoot, merged);
+        restoredArchives += 1;
+      }
+      if (mode === "replace") {
+        const keep = new Set(store.storeFor(targetScope).all().map((capsule) => capsule.id));
+        const dir = path.join(archiveRoot, ".clasp", "archive");
+        try {
+          for (const name of fs.readdirSync(dir)) {
+            if (!name.endsWith(".json")) continue;
+            const id = name.slice(0, -5);
+            if (isSafeArchiveId(id) && !keep.has(id)) fs.rmSync(path.join(dir, name), { force: true });
+          }
+        } catch { /* no archive directory yet */ }
+      }
+      return {
+        ...res,
+        archiveCount: restoredArchives,
+        digest: loaded.bundle.manifest.digest,
+        scope: targetScope,
+        trusted,
+      };
+    } finally {
+      try { fs.rmSync(tmp, { force: true }); } catch { /* temp cleanup only */ }
+    }
   }
 
   /** Live provider capability flags (vision/streaming/tools). */
@@ -6351,6 +6574,7 @@ export class EngineSession {
     const scopedGet = (capsuleId: string) => requestedScope
       ? store.storeFor(requestedScope).get(capsuleId)
       : store.get(capsuleId);
+    let approvedReceipt: Capsule["reconstructionReceipt"];
     const probeBeforeApprove = async (
       cap: Capsule,
     ): Promise<
@@ -6425,20 +6649,34 @@ export class EngineSession {
       }
 
       // The receipt the gate just judged is the one the approval is bound to.
-      cap.reconstructionReceipt = probe.receipt;
-      if (probe.receipt.assessmentVersion === 2) stampBandEdges(cap);
+      //
+      // It must travel WITH the status write: `scopedGet` returns the merged
+      // store's read-only coalition projection (`projectCoalitionView` clones every
+      // capsule), so assigning the receipt to `cap` here mutates a copy that is
+      // discarded. Passing the receipt separately keeps `CapsuleStore.setStatus`'s
+      // "no approval without a fresh receipt" guard satisfied atomically.
+      approvedReceipt = probe.receipt;
       // Similarity never mutates another capsule here. Semantic mapping may
       // later connect this exact approved revision as same, complementary,
       // conflicting, specialized, implemented, or constrained.
     }
-    const approvalCapsule = status === "approved" ? scopedGet(String(id ?? "")) : undefined;
     const ok = store.setStatus(
       String(id ?? ""),
       status,
-      approvalCapsule?.reconstructionReceipt,
+      status === "approved" ? approvedReceipt : undefined,
       requestedScope,
     );
     if (!ok) return { ok: false };
+    if (status === "approved" && approvedReceipt?.assessmentVersion === 2) {
+      // Endpoint hashes must be stamped on the STORED capsule, not on the projected
+      // copy above, or every band edge would read as freshness-unverified.
+      const stampScope = requestedScope || store.scopeOf(String(id ?? "")) || "project";
+      const stored = store.storeFor(stampScope).get(String(id ?? ""));
+      if (stored) {
+        stampBandEdges(stored);
+        store.storeFor(stampScope).putById(stored);
+      }
+    }
     let holographyQueued = false;
     if (status === "approved") {
       const scope = requestedScope || store.scopeOf(String(id ?? "")) || "project";
@@ -6988,11 +7226,26 @@ export class EngineSession {
     }
   }
 
-  saveLlamaConfig(patch: Partial<LlamaCppConfig>, opts?: { bypassPin?: boolean }): {
+  saveLlamaConfig(rawPatch: Partial<LlamaCppConfig>, opts?: { bypassPin?: boolean }): {
     ok: boolean;
     llama: ReturnType<typeof normalizeLlamaConfig>;
+    hfTokenConfigured?: boolean;
   } {
     this.ensureInit();
+    /**
+     * The Hugging Face token is a credential, not a llama.cpp setting: it goes to
+     * the OS-encrypted vault and is removed from the patch before any merge or
+     * write. Renderer compatibility (the SETUP HF TOKEN field still posts
+     * `hfToken`) is kept, but no config.json will ever contain it again.
+     */
+    const patch: Partial<LlamaCppConfig> = { ...rawPatch };
+    const hfTokenPatch = patch.hfToken;
+    delete patch.hfToken;
+    if (hfTokenPatch !== undefined) {
+      const tokenValue = String(hfTokenPatch || "").trim();
+      if (tokenValue && tokenValue !== "••••••••") storeHfToken(tokenValue);
+      else if (!tokenValue) clearStoredHfToken();
+    }
     const cur = normalizeLlamaConfig((this.config as ClaspConfig).llama);
     /**
      * OPERATOR PIN GUARD — see LlamaCppConfig.pinConfig.
@@ -7095,11 +7348,11 @@ export class EngineSession {
       }
     }
     const next = normalizeLlamaConfig(merged);
+    // Belt and braces: a legacy/in-memory token must never be serialized, even
+    // if it arrived through a full-config patch instead of the hfToken field.
+    delete next.hfToken;
     saveProjectConfig(this.root, { llama: next });
     saveGlobalConfig({ llama: next });
-    if (patch.hfToken != null) {
-      saveGlobalConfig({ hfToken: String(patch.hfToken || "") || undefined });
-    }
     // When llamacpp is the active provider, keep contextWindow + baseUrl in sync
     // so mid-run compact fires before the server rejects oversized prompts.
     const cfg = this.config as ClaspConfig;
@@ -7144,7 +7397,11 @@ export class EngineSession {
         llama: (this.config as ClaspConfig).llama,
       });
     }
-    return { ok: true, llama: normalizeLlamaConfig((this.config as ClaspConfig).llama) };
+    return {
+      ok: true,
+      llama: normalizeLlamaConfig((this.config as ClaspConfig).llama),
+      hfTokenConfigured: hfTokenConfigured(),
+    };
   }
 
   async getLlamaHardware() {
@@ -7281,7 +7538,7 @@ export class EngineSession {
   async llamaResolveModel(query: string) {
     this.ensureInit();
     const cfg = this.config as ClaspConfig;
-    const token = cfg.llama?.hfToken || cfg.hfToken;
+    const token = effectiveHfToken(cfg);
     const hw = await probeHardware();
     return resolveModelQuery(query, { token, hardware: hw });
   }
@@ -7825,7 +8082,10 @@ export class EngineSession {
         modelsDirIsLmStudio: path.resolve(modelsDir).toLowerCase() === path.resolve(lmStudioModelsDir()).toLowerCase(),
       },
       modelsDirIsLmStudio: path.resolve(modelsDir).toLowerCase() === path.resolve(lmStudioModelsDir()).toLowerCase(),
-      hfTokenConfigured: !!(llama.hfToken || cfg.hfToken),
+      // Server-side snapshot so the renderer still sees the active embedding
+      // backend even if its optional embeddingModels RPC is unavailable.
+      embeddingState: { ...resolvedEmbeddingState(), models: listEmbeddingModels(cfg) },
+      hfTokenConfigured: hfTokenConfigured() || !!effectiveHfToken(cfg),
     };
   }
 
@@ -7865,7 +8125,18 @@ export class EngineSession {
     const targetModelsDir = opts.modelsDir && path.isAbsolute(opts.modelsDir)
       ? opts.modelsDir
       : (llama.modelsDir && path.isAbsolute(llama.modelsDir) ? llama.modelsDir : lmStudioModelsDir());
-    const token = String(opts.hfToken || llama.hfToken || cfg.hfToken || "").trim();
+    const token = String(opts.hfToken || effectiveHfToken(cfg) || "").trim();
+    // A token typed on the import dialog is a credential: persist it encrypted,
+    // never in the llama config patch below. If the OS vault is unavailable the
+    // import still runs with the in-memory value, and the result says so.
+    let hfTokenNotice = "";
+    if (opts.hfToken && token) {
+      try {
+        storeHfToken(token);
+      } catch {
+        hfTokenNotice = " · HF token NOT saved: OS-encrypted storage unavailable (no plaintext was written)";
+      }
+    }
     const plan = planPortableModelImport(parsed.profile, { modelsDir: targetModelsDir });
     const downloaded: string[] = [];
     const skipped: string[] = [];
@@ -7950,7 +8221,6 @@ export class EngineSession {
       modelsDir: targetModelsDir,
       quickRuns: importedQuickRuns,
       autoTune: true,
-      ...(token ? { hfToken: token } : {}),
       ...(currentModel ? {
         modelPath: currentModel.modelPath,
         ...(currentModel.mmprojPath ? { mmprojPath: currentModel.mmprojPath } : {}),
@@ -7987,7 +8257,7 @@ export class EngineSession {
         `quick picks ${importedQuickRuns.length}`,
         ...(failed.length ? [`failed ${failed.length}: ${failed.map((item) => `${item.id} (${item.error})`).join("; ")}`] : []),
         ...(plan.localOnlyUnavailable.length ? [`local-only models cannot be fetched: ${plan.localOnlyUnavailable.map((model) => model.label).join(", ")}`] : []),
-      ].join(" · "),
+      ].join(" · ") + hfTokenNotice,
       modelsDir: targetModelsDir,
       downloaded,
       skipped,
@@ -8001,7 +8271,7 @@ export class EngineSession {
   async llamaDownloadModel(opts: { repo: string; filename: string; catalogId?: string }) {
     this.ensureInit();
     const cfg = this.config as ClaspConfig;
-    const token = cfg.llama?.hfToken || cfg.hfToken;
+    const token = effectiveHfToken(cfg);
     const subdir = lmStudioSubdirForRepo(opts.repo);
     const res = await downloadGguf({
       repo: opts.repo,
@@ -8059,6 +8329,409 @@ export class EngineSession {
     return res;
   }
 
+  // --- Hugging Face token (vault-backed) + guided downloads ------------------
+
+  /**
+   * Token CONFIGURATION state only. There is deliberately no RPC that returns the
+   * token: the renderer can show configured/not-configured and replace/clear it,
+   * and the raw value is handed only to the HTTPS download layer.
+   */
+  getHfTokenStatus(): {
+    ok: boolean;
+    configured: boolean;
+    state: "missing" | "ready" | "unavailable";
+    message: string;
+  } {
+    this.ensureInit();
+    const configured = hfTokenConfigured() || !!effectiveHfToken(this.config as ClaspConfig);
+    const state = hfTokenState();
+    const legacyOnly = !hfTokenConfigured() && configured;
+    return {
+      ok: true,
+      configured,
+      state: legacyOnly ? "ready" : state,
+      message: !configured
+        ? "No Hugging Face token is configured. " + HF_TOKEN_GUIDANCE.create
+        : legacyOnly
+          ? "A Hugging Face token is in use for this session only (OS encryption was unavailable when it was loaded). Run the desktop app to store it encrypted."
+          : state === "unavailable"
+            ? "A Hugging Face token is stored but cannot be decrypted on this machine — paste it again to replace it."
+            : "A Hugging Face token is stored in the OS-encrypted vault. Its value is never returned or displayed.",
+    };
+  }
+
+  /** Save a token (encrypted). Returns configured state; never the token. */
+  saveHfToken(token?: string): {
+    ok: boolean;
+    configured: boolean;
+    state: "missing" | "ready" | "unavailable";
+    message: string;
+  } {
+    this.ensureInit();
+    const value = String(token ?? "").trim();
+    if (!value || value === "••••••••") {
+      const status = this.getHfTokenStatus();
+      return {
+        ok: true,
+        configured: status.configured,
+        state: status.state,
+        message: status.configured ? status.message : "No Hugging Face token was provided.",
+      };
+    }
+    try {
+      storeHfToken(value);
+    } catch {
+      const status = this.getHfTokenStatus();
+      return { ok: false, configured: status.configured, state: status.state, message: HF_TOKEN_GUIDANCE.encryption };
+    }
+    return {
+      ok: true,
+      configured: true,
+      state: "ready",
+      message: "Hugging Face token saved to the OS-encrypted vault. It is never shown again and never written to config.json.",
+    };
+  }
+
+  /** Remove the stored token (and any legacy plaintext copy on disk). */
+  clearHfToken(): {
+    ok: boolean;
+    configured: boolean;
+    state: "missing" | "ready" | "unavailable";
+    message: string;
+  } {
+    this.ensureInit();
+    clearStoredHfToken();
+    if (this.config) {
+      delete (this.config as ClaspConfig & { hfToken?: string }).hfToken;
+      if (this.config.llama) this.config.llama = { ...this.config.llama, hfToken: undefined };
+    }
+    // A legacy plaintext token would otherwise be migrated back by the next load.
+    try {
+      scrubPersistedApiKeys(this.root);
+    } catch {
+      /* best-effort scrub */
+    }
+    this.config = loadConfig(this.root);
+    const configured = hfTokenConfigured() || !!effectiveHfToken(this.config as ClaspConfig);
+    return {
+      ok: !configured,
+      configured,
+      state: hfTokenState(),
+      message: configured
+        ? "A Hugging Face token is still configured."
+        : "Hugging Face token cleared.",
+    };
+  }
+
+  /** Validate the stored token without exposing it. Network failure = unverified, not invalid. */
+  async validateHfTokenStored(): Promise<{
+    ok: boolean;
+    configured: boolean;
+    state: "valid" | "invalid" | "missing" | "unverified";
+    name?: string;
+    message: string;
+  }> {
+    this.ensureInit();
+    const token = effectiveHfToken(this.config as ClaspConfig);
+    const validation = await validateHfToken(token);
+    return {
+      ok: validation.state === "valid",
+      configured: !!token,
+      state: validation.state,
+      ...(validation.name ? { name: validation.name } : {}),
+      message: validation.message,
+    };
+  }
+
+  /**
+   * Guided download plan: what a fresh install needs, what is already present,
+   * which items need the gated HF token, and whether the disk can take it.
+   *
+   * Read-only apart from an optional whoami token validation; downloads are
+   * started separately by `guidedDownloadRun` so the user chooses selection.
+   * The NInfer item is the small loop ADAPTER only — base .ninfer packs (20+ GB)
+   * are never offered here.
+   */
+  async guidedDownloadPlan(opts?: { validateToken?: boolean }): Promise<GuidedDownloadPlan> {
+    this.ensureInit();
+    const cfg = this.config as ClaspConfig;
+    const llama = normalizeLlamaConfig(cfg.llama);
+    const modelsDir = llamaModelsDir(llama);
+    const installedModels = scanLocalGgufModels(modelsDir);
+    const hw = await probeHardware();
+    const token = effectiveHfToken(cfg);
+    const tokenValidation = opts?.validateToken === false
+      ? {
+          state: (token ? "unverified" : "missing") as "unverified" | "missing",
+          message: token ? HF_TOKEN_GUIDANCE.unavailable : HF_TOKEN_GUIDANCE.missing,
+        }
+      : await validateHfToken(token);
+    const tokenConfigured = !!token;
+
+    const itemStatus = (
+      installed: boolean,
+      requiresToken: boolean,
+      requiredBytes: number | null,
+      freeBytes: number | null,
+    ): GuidedDownloadItem["status"] => {
+      if (installed) return "installed";
+      if (requiresToken && (!tokenConfigured || tokenValidation.state === "invalid")) return "needs-token";
+      if (requiredBytes != null && freeBytes != null && freeBytes < requiredBytes) return "blocked-disk";
+      return "ready";
+    };
+
+    let runtimeStatus: { installed: boolean; healthy: boolean; version: string; repair?: string };
+    try {
+      runtimeStatus = integrationManager.status("llama.cpp");
+    } catch {
+      runtimeStatus = { installed: false, healthy: false, version: "", repair: "integration status unavailable" };
+    }
+    let embeddingStatus: { installed: boolean; healthy: boolean; version: string; repair?: string };
+    try {
+      embeddingStatus = integrationManager.status("qwen3-embedding-0.6b-q8");
+    } catch {
+      embeddingStatus = { installed: false, healthy: false, version: "", repair: "integration status unavailable" };
+    }
+    const embeddingManifest = managedIntegration("qwen3-embedding-0.6b-q8");
+    const embeddingSize = Number(embeddingManifest?.sizeBytes) > 0 ? Number(embeddingManifest?.sizeBytes) : null;
+
+    const topPick = getCatalogModel("qwen4-35b-a3b-uncensored-ad-q4") || suggestBestCatalogFit(LLAMA_CATALOG, hw);
+    const modelInstalled = !!topPick && (
+      installedModels.some((model) => model.filename.toLowerCase() === topPick.filename.toLowerCase()) ||
+      path.basename(String(llama.modelPath || "")).toLowerCase() === topPick.filename.toLowerCase()
+    );
+
+    const ninferCfg = normalizeNinferConfig(cfg.ninfer, this.root);
+    const adapterDir = ninferCfg.modelPath
+      ? path.dirname(ninferCfg.modelPath)
+      : path.join(claspHome(), "integrations", "ninfer", "models");
+    const adapterDest = path.join(adapterDir, GUIDED_NINFER_ADAPTER.filename);
+    let adapterInstalled = false;
+    try {
+      adapterInstalled = fs.existsSync(adapterDest) && fs.statSync(adapterDest).size === GUIDED_NINFER_ADAPTER.sizeBytes;
+    } catch {
+      adapterInstalled = false;
+    }
+
+    const freeBytes = freeDiskBytes(modelsDir);
+    const items: GuidedDownloadItem[] = [
+      {
+        id: "runtime",
+        label: "llama.cpp runtime",
+        detail: `Managed llama.cpp ${runtimeStatus.version || "runtime"} for local models and the embedding server.`,
+        installed: runtimeStatus.installed,
+        requiredBytes: null,
+        requiresToken: false,
+        action: "install-integration",
+        integrationId: "llama.cpp",
+        status: "installed",
+      },
+      {
+        id: "embedding",
+        label: "Local embedding model (Qwen3 Embedding 0.6B Q8)",
+        detail: "Powers semantic capsule retrieval; small (~0.6 GB) and optional but recommended.",
+        installed: embeddingStatus.installed,
+        requiredBytes: embeddingSize,
+        requiresToken: false,
+        action: "install-integration",
+        integrationId: "qwen3-embedding-0.6b-q8",
+        status: "installed",
+      },
+      ...(topPick
+        ? [{
+            id: "recommended-model" as const,
+            label: `Recommended model: ${topPick.label}`,
+            detail: `${topPick.quant} · ${(topPick.sizeBytes / GIB).toFixed(1)} GB · ${topPick.paramsB}B params${topPick.moe ? ` (${topPick.activeParamsB ?? "?"}B active)` : ""}. A ~${(topPick.sizeBytes / GIB).toFixed(1)} GB download; select it only if you want this model.`,
+            installed: modelInstalled,
+            requiredBytes: topPick.sizeBytes,
+            requiresToken: true,
+            action: "download-gguf" as const,
+            hfRepo: topPick.hfRepo,
+            hfFilename: topPick.filename,
+            catalogId: topPick.id,
+            status: "installed" as const,
+          }]
+        : []),
+      {
+        id: "ninfer-adapter",
+        label: "NInfer loop adapter (small overlay, no base model)",
+        detail: "Looped Qwen4 adapter for an already-installed NInfer base pack; attaches with --loop-adapter. Does not download a multi-GB base model.",
+        installed: adapterInstalled,
+        requiredBytes: GUIDED_NINFER_ADAPTER.sizeBytes,
+        requiresToken: false,
+        action: "download-hf-file",
+        url: `https://huggingface.co/${GUIDED_NINFER_ADAPTER.repo}/resolve/${GUIDED_NINFER_ADAPTER.revision}/${GUIDED_NINFER_ADAPTER.filename}`,
+        destPath: adapterDest,
+        sha256: GUIDED_NINFER_ADAPTER.sha256,
+        status: "installed",
+      },
+    ];
+    for (const item of items) {
+      item.status = itemStatus(item.installed, item.requiresToken, item.requiredBytes, freeBytes);
+      if (item.status === "needs-token") item.guidance = HF_TOKEN_GUIDANCE.missing;
+      if (item.status === "blocked-disk") {
+        item.guidance = `Not enough free disk space on the models volume: needs ${((item.requiredBytes || 0) / GIB).toFixed(1)} GB` +
+          (freeBytes != null ? `, ${(freeBytes / GIB).toFixed(1)} GB free.` : ".");
+      }
+    }
+    const pendingBytes = items
+      .filter((item) => !item.installed && typeof item.requiredBytes === "number")
+      .reduce((sum, item) => sum + (item.requiredBytes || 0), 0);
+    const diskState: GuidedDownloadPlan["disk"]["state"] = freeBytes == null
+      ? "unknown"
+      : freeBytes < pendingBytes
+        ? "insufficient"
+        : freeBytes < pendingBytes * 1.15
+          ? "tight"
+          : "ok";
+    const recommendedOrder = items.filter((item) => item.status === "ready").map((item) => item.id);
+    return {
+      ok: true,
+      token: {
+        configured: tokenConfigured,
+        state: tokenValidation.state,
+        message: tokenValidation.message,
+      },
+      disk: {
+        freeBytes,
+        freeGb: freeBytes == null ? null : Number((freeBytes / GIB).toFixed(1)),
+        pendingBytes,
+        pendingGb: Number((pendingBytes / GIB).toFixed(1)),
+        state: diskState,
+        message: freeBytes == null
+          ? "Free disk space could not be measured; downloads still verify availability when they start."
+          : diskState === "insufficient"
+            ? `The selected components need ~${(pendingBytes / GIB).toFixed(1)} GB, but only ${(freeBytes / GIB).toFixed(1)} GB is free on the models volume.`
+            : diskState === "tight"
+              ? `~${(pendingBytes / GIB).toFixed(1)} GB needed with ${(freeBytes / GIB).toFixed(1)} GB free — close to full.`
+              : `~${(pendingBytes / GIB).toFixed(1)} GB needed; ${(freeBytes / GIB).toFixed(1)} GB free.`,
+      },
+      items,
+      recommendedOrder,
+      message: recommendedOrder.length
+        ? `${recommendedOrder.length} guided component(s) ready to download${tokenConfigured ? "" : " (a Hugging Face token may be needed for gated repositories)"}.`
+        : "Every guided component is already installed (or blocked by disk/token — see items).",
+    };
+  }
+
+  /**
+   * Execute selected guided-download items. Reuses the existing download paths:
+   * `llamaInstall` → managed llama.cpp, `integrationManager.install` → embedding,
+   * `llamaDownloadModel` → catalog GGUF (+ projector/auto-tune), and the shared
+   * `downloadHfFile` → the NInfer loop overlay. Token and errors are redacted.
+   */
+  async guidedDownloadRun(selection?: {
+    ids?: GuidedDownloadItem["id"][];
+    validateToken?: boolean;
+  }): Promise<{
+    ok: boolean;
+    downloaded: GuidedDownloadItem["id"][];
+    skipped: GuidedDownloadItem["id"][];
+    failed: Array<{ id: GuidedDownloadItem["id"]; message: string }>;
+    message: string;
+  }> {
+    this.ensureInit();
+    const plan = await this.guidedDownloadPlan({ validateToken: selection?.validateToken });
+    const ids = Array.isArray(selection?.ids) && selection?.ids.length
+      ? selection.ids
+      : plan.recommendedOrder;
+    const downloaded: GuidedDownloadItem["id"][] = [];
+    const skipped: GuidedDownloadItem["id"][] = [];
+    const failed: Array<{ id: GuidedDownloadItem["id"]; message: string }> = [];
+    if (!ids.length) {
+      return {
+        ok: true,
+        downloaded,
+        skipped: plan.items.filter((item) => item.installed).map((item) => item.id),
+        failed,
+        message: "Nothing to download — every guided component is installed or currently blocked (see the plan for token/disk guidance).",
+      };
+    }
+    for (const id of ids) {
+      const item = plan.items.find((candidate) => candidate.id === id);
+      if (!item) {
+        failed.push({ id, message: "unknown guided download item" });
+        continue;
+      }
+      if (item.status === "installed") {
+        skipped.push(id);
+        continue;
+      }
+      if (item.status === "needs-token" || item.status === "blocked-disk") {
+        failed.push({ id, message: item.guidance || item.status });
+        continue;
+      }
+      this.emit({
+        type: "status",
+        timestamp: Date.now(),
+        data: { message: `Guided download: ${item.label}…` },
+      } as never);
+      try {
+        if (id === "runtime") {
+          const result = await this.llamaInstall();
+          if (result.ok) downloaded.push(id);
+          else failed.push({ id, message: redactHfSecrets(result.message) });
+        } else if (id === "embedding") {
+          const status = await integrationManager.install(item.integrationId || "qwen3-embedding-0.6b-q8", new Set());
+          if (status.installed) downloaded.push(id);
+          else failed.push({ id, message: redactHfSecrets(status.repair || "embedding model did not install") });
+        } else if (id === "recommended-model" && item.hfRepo && item.hfFilename) {
+          const result = await this.llamaDownloadModel({
+            repo: item.hfRepo,
+            filename: item.hfFilename,
+            ...(item.catalogId ? { catalogId: item.catalogId } : {}),
+          });
+          if (result.ok) downloaded.push(id);
+          else failed.push({ id, message: redactHfSecrets(result.message) });
+        } else if (id === "ninfer-adapter" && item.url && item.destPath) {
+          const result = await downloadHfFile({
+            url: item.url,
+            destPath: item.destPath,
+            token: effectiveHfToken(this.config as ClaspConfig),
+            sha256: item.sha256,
+            sizeBytes: GUIDED_NINFER_ADAPTER.sizeBytes,
+            onProgress: (progress) => {
+              this.emit({
+                type: "status",
+                timestamp: Date.now(),
+                data: {
+                  message: `NInfer loop adapter ${Math.round((progress.bytes / (progress.total || progress.bytes)) * 100)}%`,
+                  hfDownload: progress,
+                },
+              } as never);
+            },
+          });
+          if (result.ok) {
+            downloaded.push(id);
+            // Installed means usable: point NinferConfig at it (passes untouched).
+            try {
+              await this.saveNinferConfig({ loopAdapterPath: item.destPath });
+            } catch {
+              /* the adapter is on disk; the user can set it in SETUP */
+            }
+          } else {
+            failed.push({ id, message: redactHfSecrets(result.message) });
+          }
+        } else {
+          failed.push({ id, message: "guided item is missing its download source" });
+        }
+      } catch (error) {
+        failed.push({ id, message: redactHfSecrets(error instanceof Error ? error.message : String(error)) });
+      }
+    }
+    return {
+      ok: failed.length === 0,
+      downloaded,
+      skipped,
+      failed,
+      message: [
+        `guided download: ${downloaded.length} done`,
+        `${skipped.length} already installed`,
+        ...(failed.length ? [`${failed.length} failed: ${failed.map((entry) => `${entry.id} (${entry.message})`).join("; ")}`] : []),
+      ].join(" · "),
+    };
+  }
+
   async llamaStart() {
     this.ensureInit();
     const llama = normalizeLlamaConfig((this.config as ClaspConfig).llama);
@@ -8096,15 +8769,31 @@ export class EngineSession {
   async saveNinferConfig(patch: Partial<NinferConfig>) {
     this.ensureInit();
     const current = normalizeNinferConfig((this.config as ClaspConfig).ninfer, this.root);
-    const next = normalizeNinferConfig({ ...current, ...patch }, this.root);
+    // Diagnostic/UI clients may send explicit undefined for fields they did not
+    // edit. Those must not erase the saved loop configuration; only defined keys
+    // are a patch.
+    const defined = Object.fromEntries(
+      Object.entries(patch).filter(([, value]) => value !== undefined),
+    );
+    const next = normalizeNinferConfig({ ...current, ...defined }, this.root);
     saveGlobalConfig({ ninfer: next });
     this.config = loadConfig(this.root);
     // Keep the active NInfer provider endpoint in step with a changed port.
     const active = (this.config as ClaspConfig).provider;
     if (active?.provider === "ninfer") {
       const baseUrl = `http://127.0.0.1:${next.port}/v1`;
-      if (String(active.baseUrl || "") !== baseUrl) {
-        saveGlobalConfig({ provider: { ...active, baseUrl } });
+      // The launcher uses ninfer.maxContext for --max-context while the context
+      // compiler/lease use provider.contextWindow. They must be one value.
+      const providerPatch = {
+        ...active,
+        baseUrl,
+        contextWindow: next.maxContext,
+      };
+      if (
+        String(active.baseUrl || "") !== baseUrl ||
+        Number(active.contextWindow || 0) !== next.maxContext
+      ) {
+        saveGlobalConfig({ provider: providerPatch });
         this.config = loadConfig(this.root);
       }
     }

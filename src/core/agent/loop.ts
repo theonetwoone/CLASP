@@ -91,7 +91,7 @@ import {
   buildResearchDelegationPacket,
   isResearchDelegationPacket,
 } from "./delegation-packets";
-import { labelHostEvidence, PromptAssembler } from "../context/prompt-assembler";
+import { HOST_EVIDENCE_LABEL, labelHostEvidence, PromptAssembler } from "../context/prompt-assembler";
 import {
   payloadBudgetFromContext,
   resolveContextBudget,
@@ -9239,9 +9239,67 @@ ${renderRunWorkingSet(parsed)}
             continue;
           }
         }
+        /**
+         * FINAL FIT-TO-WINDOW before a budget terminal.
+         *
+         * Measured: an emergency shrink fitted, then the next turn's host evidence
+         * put the estimate back over the line and the run ended with thousands of
+         * tokens physically unused. Do one last deterministic fit after every other
+         * recovery: strip image bytes, keep the latest host-inspection block, and
+         * drop older host evidence (it is not a user constraint; its exact text is
+         * still recoverable through the cold index). Never drop genuine user turns.
+         */
+        const finalFit = emergencyContextShrink(messages, 2);
+        let latestHost = -1;
+        for (let index = 0; index < finalFit.length; index += 1) {
+          const message = finalFit[index];
+          if (
+            message.role === "user" &&
+            String(message.content || "").trimStart().startsWith(HOST_EVIDENCE_LABEL)
+          ) latestHost = index;
+        }
+        const fittedMessages = finalFit.filter((message, index) =>
+          !(message.role === "user" &&
+            String(message.content || "").trimStart().startsWith(HOST_EVIDENCE_LABEL) &&
+            index !== latestHost),
+        );
+        const finalFitEstimate = estimateMessageEnvelopeTokens(
+          fittedMessages,
+          (text) => provider.estimateTokens(text),
+          provider.name,
+        ) + runtimePromptOverheadTokens + toolSchemaReserve;
+        if (finalFitEstimate + completionReserve <= currentContextBudget.modelContextTokens * 0.98) {
+          messages = repairAssistantToolPairing(fittedMessages);
+          compactionPass += 1;
+          ledger.append("context.compacted", {
+            hardClamp: false,
+            finalFit: true,
+            estimatedPrompt,
+            finalFitEstimatedPrompt: finalFitEstimate,
+            activeContextTarget: currentContextBudget.modelContextTokens,
+            completionReserve,
+            receiptPass: compactionPass,
+          });
+          injectHostInstruction(
+            "host.context-final-fit",
+            "The context window was fitted by removing older host evidence and image bytes. " +
+              "Genuine user instructions remain. Checkpoint the exact next atomic step in todo/run_notes, " +
+              "then continue; reopen a specific file or evidence id only when its exact text is needed.",
+            "final context fit",
+          );
+          emitter.emit("status", {
+            message:
+              `context fitted to the window (~${finalFitEstimate.toLocaleString()} prompt + ` +
+              `~${completionReserve.toLocaleString()} reserve / ${currentContextBudget.modelContextTokens.toLocaleString()}) — continuing instead of terminating`,
+            iteration: iterations,
+            degraded: true,
+          });
+          continue;
+        }
         ledger.append("context.compacted", {
           hardClamp: true,
           estimatedPrompt,
+          finalFitEstimatedPrompt: finalFitEstimate,
           activeContextTarget: currentContextBudget.modelContextTokens,
           completionReserve,
           omittedOptionalContext: assembledPrompt.omittedOptional,
@@ -12850,7 +12908,19 @@ ${renderRunWorkingSet(parsed)}
         }
       }
       if (pendingHostUserMessages.length) {
-        messages.push(...pendingHostUserMessages);
+        // The same artifact BEFORE/CURRENT block is re-injected after every
+        // inspection call. It is evidence, not a new user turn; carry each
+        // content+attachment identity once in this batch.
+        const seenHost = new Set<string>();
+        for (const hostMessage of pendingHostUserMessages) {
+          const attachmentKey = (hostMessage.attachments || [])
+            .map((item) => `${item.name || ""}:${item.mime || ""}:${String(item.data || "").length}`)
+            .join("|");
+          const key = `${String(hostMessage.content || "")}\u0001${attachmentKey}\u0001${(hostMessage.visionEvidencePaths || []).join("|")}`;
+          if (seenHost.has(key)) continue;
+          seenHost.add(key);
+          messages.push(hostMessage);
+        }
       }
     }
   } catch (err) {

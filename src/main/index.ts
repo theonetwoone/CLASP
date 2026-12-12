@@ -11,6 +11,8 @@ import * as path from "path";
 import { bootSqlJs } from "../core/sqljs";
 import { integrationManager } from "../core/integrations/manager";
 import { shutdownLocalEmbeddingRuntimes } from "../core/search/managed-embedding";
+import { stopNinfer } from "../core/integrations/ninfer";
+import { stopLlama } from "../core/integrations/llamacpp";
 import { EngineHost, parseProjectRootFromArgv } from "./engine-host";
 import { shutdownBrowseSessions } from "./browse-page";
 import {
@@ -90,23 +92,43 @@ if (!gotTheLock) {
   }
 }
 if (!gotTheLock) {
-  bootTrace("single-instance lock unavailable: another CLASP instance is running or the user-data folder is locked");
-  try {
-    dialog.showErrorBox(
-      "CLASP is already running",
-      "Another CLASP window appears to be open, or its app-data folder is locked.\n\n" +
-        `App data: ${app.getPath("userData")}\n` +
-        `Boot log: ${path.join(app.getPath("userData"), "clasp-boot.log")}\n\n` +
-        "Close any CLASP window (Task Manager: end all CLASP/electron processes) and try again.",
-    );
-  } catch {
-    /* headless: log only */
-  }
+  // Normal second launch: the primary instance owns the single-instance lock
+  // and receives the `second-instance` event. Exit this process silently so a
+  // shortcut/double-click focuses the running window instead of showing an
+  // "already running" error box.
+  bootTrace("single-instance secondary launch: focusing the primary instance");
   app.quit();
 }
 
 let win: BrowserWindow | null = null;
 let host: EngineHost | null = null;
+
+/** Installer/first-run entry point: open the in-app download center. */
+const OPEN_DOWNLOADS = process.argv.some(
+  (arg) => arg === "--setup=downloads" || arg === "--open-model-manager",
+);
+
+function openDownloadsWhenReady(): void {
+  if (!OPEN_DOWNLOADS || !win) return;
+  let attempts = 0;
+  const tick = (): void => {
+    attempts += 1;
+    if (!win || win.isDestroyed()) return;
+    win.webContents
+      .executeJavaScript("!!(window.ClaspModelManager && typeof window.ClaspModelManager.open === 'function')")
+      .then((ready) => {
+        if (ready) {
+          win?.webContents.executeJavaScript("window.ClaspModelManager.open()").catch(() => {});
+          return;
+        }
+        if (attempts < 20) setTimeout(tick, 500);
+      })
+      .catch(() => {
+        if (attempts < 20) setTimeout(tick, 500);
+      });
+  };
+  setTimeout(tick, 1200);
+}
 
 function appIconPath(): string {
   const base = path.join(app.getAppPath(), "assets");
@@ -179,6 +201,7 @@ function createWindow(): void {
   // Renderer sources stay uncompiled under src/renderer.
   bootTrace("window-created");
   win.loadFile(path.join(app.getAppPath(), "src", "renderer", "index.html"));
+  win.webContents.once("did-finish-load", openDownloadsWhenReady);
   win.on("closed", () => {
     bootTrace("window-closed");
     win = null;
@@ -293,6 +316,11 @@ app.on("before-quit", (event) => {
   }
   shutdownBrowseSessions();
   host?.emergencyStop();
+  // Local inference engines are child processes; closing the desktop must not
+  // leave them holding VRAM/RAM. Do this synchronously before the async MCP/
+  // integration shutdown so the GPU is released even if that shutdown hangs.
+  try { stopNinfer(); } catch { /* not managed */ }
+  try { stopLlama(); } catch { /* not managed */ }
   const finish = () => { if (!ownedShutdownComplete) { ownedShutdownComplete = true; app.quit(); } };
   const deadline = setTimeout(finish, 6_000);
   void Promise.allSettled([host?.shutdownMcp(), stopDesktopSessions(), integrationManager.shutdownAll(), shutdownLocalEmbeddingRuntimes()])

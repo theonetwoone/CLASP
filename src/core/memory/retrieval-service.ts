@@ -232,6 +232,77 @@ export function formatSemanticCounts(counts?: Partial<SemanticLaneCounts>): stri
   return `semantic lane counts: indexed ${Number(counts.indexedVectors ?? 0)} vectors/${Number(counts.indexedCapsules ?? 0)} capsules, eligible ${Number(counts.eligibleCapsules ?? 0)}, semantic candidates ${Number(counts.semanticCandidates ?? 0)}`;
 }
 
+/**
+ * Coverage is a RECEIPT, not a ranking signal and not persisted memory.
+ *
+ * It answers the question the activation counters already contain: did the
+ * task's own declared keys reach any approved knowledge, and if so did that
+ * knowledge actually reach the served field? It never creates, merges, or
+ * promotes a capsule; residual learning remains a separate, explicit action.
+ */
+export type MemoryCoverageStatus = "covered" | "partial" | "gap";
+
+export interface MemoryCoverageReceipt {
+  status: MemoryCoverageStatus;
+  reason: string;
+  taskTokenCount: number;
+  matchedKeyCount: number;
+  activatedCount: number;
+  servedCount: number;
+  /** Activated candidates the serve step did not carry (budget/dedup). */
+  activatedNotServed: string[];
+  /** Candidate ids that matched keys but were excluded before serving. */
+  excluded: Array<{ id: string; reason: string }>;
+  /** Approved capsules with no usable declared B0 key. */
+  unroutableCount: number;
+}
+
+export function memoryCoverageFrom(
+  activation: Pick<ActivationRouteReceipt, "taskTokens" | "matchedKeys" | "activated" | "excluded" | "unroutable">,
+  servedIds: string[],
+): MemoryCoverageReceipt {
+  const served = new Set(servedIds);
+  const activated = activation.activated.map((entry) => entry.id);
+  const activatedNotServed = activated.filter((id) => !served.has(id));
+  const excluded = activation.excluded.map((entry) => ({ id: entry.id, reason: String(entry.reason) }));
+  const base = {
+    taskTokenCount: activation.taskTokens.length,
+    matchedKeyCount: activation.matchedKeys.length,
+    activatedCount: activated.length,
+    servedCount: servedIds.length,
+    activatedNotServed,
+    excluded,
+    unroutableCount: activation.unroutable.length,
+  };
+  if (!activated.length) {
+    return {
+      ...base,
+      status: "gap",
+      reason: activation.matchedKeys.length
+        ? "declared keys matched, but no capsule survived the activation decision"
+        : "no approved capsule declared a key that matched this task",
+    };
+  }
+  if (activatedNotServed.length) {
+    return {
+      ...base,
+      status: "partial",
+      reason: "activated knowledge did not all reach the served field (budget, duplicate suppression, or rendering)",
+    };
+  }
+  return {
+    ...base,
+    status: "covered",
+    reason: "every activated capsule reached the served field",
+  };
+}
+
+export function renderMemoryCoverage(coverage: MemoryCoverageReceipt): string {
+  return `memory coverage: ${coverage.status} — ${coverage.reason} ` +
+    `(task tokens ${coverage.taskTokenCount}, matched keys ${coverage.matchedKeyCount}, ` +
+    `activated ${coverage.activatedCount}, served ${coverage.servedCount})`;
+}
+
 /** Bounded: a head that can be handed a thousand ids is a head nothing can reason about. */
 const MAX_SEMANTIC_ADMISSIONS = 32;
 

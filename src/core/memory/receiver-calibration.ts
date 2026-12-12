@@ -1742,8 +1742,20 @@ export function serveFingerprintInputs(cfg: {
     thinking?: boolean;
     reasoningEffort?: "minimal" | "low" | "medium" | "high";
     useServerDefaults?: boolean;
+    vision?: boolean;
   };
   llama?: unknown;
+  ninfer?: {
+    modelPath?: string;
+    engramPath?: string;
+    maxContext?: number;
+    port?: number;
+    loopAdapterPath?: string;
+    loopPasses?: number;
+    loopCdOmega?: number;
+    loopCdRef?: "prev" | "first";
+    loopKv?: "per-pass" | "last-full" | "last-all";
+  };
 }): {
   modelId: string;
   inferenceBackend: string;
@@ -1768,11 +1780,18 @@ export function serveFingerprintInputs(cfg: {
   const backend = String(cfg.provider?.provider || "");
   const modelId = String(cfg.provider?.model || "");
   const local = backend === "llamacpp";
+  const isNinfer = backend === "ninfer";
   const llama = normalizeLlamaConfig(cfg.llama);
-  const localSource = String(llama.modelPath || modelId || "");
+  const ninfer = cfg.ninfer || {};
+  const localSource = String((isNinfer ? ninfer.modelPath : llama.modelPath) || modelId || "");
   const resolvedLocalSource = local
     ? resolveModelPath(localSource, llama) || localSource
-    : "";
+    : isNinfer
+      ? localSource
+      : "";
+  const ninferModelHash = isNinfer && localSource ? sampledModelArtifactHash(localSource) : "";
+  const ninferEngramHash = isNinfer && ninfer.engramPath ? sampledModelArtifactHash(ninfer.engramPath) : "";
+  const ninferAdapterHash = isNinfer && ninfer.loopAdapterPath ? sampledModelArtifactHash(ninfer.loopAdapterPath) : "";
   const run = local
     ? resolveRunParams(modelId || localSource, { thinking: llama.thinking })
     : null;
@@ -1819,18 +1838,26 @@ export function serveFingerprintInputs(cfg: {
     : cfg.provider?.repeatPenalty;
   const contextWindow = local
     ? llama.contextSize
-    : Math.max(0, Math.floor(Number(cfg.provider?.contextWindow || 0)));
+    : isNinfer
+      ? Math.max(0, Math.floor(Number(ninfer.maxContext || cfg.provider?.contextWindow || 0)))
+      : Math.max(0, Math.floor(Number(cfg.provider?.contextWindow || 0)));
   const maxTokens = agentCompletionMaxTokens({
     provider: backend,
     thinking,
     effort: reasoningEffort,
   });
-  const modelRevision = local
+  const modelRevision = local || isNinfer
     ? path.basename(localSource || modelId || "unspecified")
     : modelId || "unspecified";
   const modelArtifactHash = local
     ? sampledModelArtifactHash(resolvedLocalSource)
-    : "provider-managed";
+    : isNinfer
+      ? sha16(JSON.stringify({
+          model: ninferModelHash,
+          engram: ninferEngramHash,
+          adapter: ninferAdapterHash,
+        }))
+      : "provider-managed";
   const chatTemplateHash = local && run
     ? sha16(JSON.stringify({
         serverArgs: run.serverArgs,
@@ -1838,13 +1865,27 @@ export function serveFingerprintInputs(cfg: {
         extraArgs: llama.extraArgs || "",
         skipAutoServerArgs: llama.skipAutoServerArgs === true,
       }))
-    : "provider-managed";
+    : isNinfer
+      ? sha16(JSON.stringify({
+          model: path.basename(localSource || ""),
+          engram: path.basename(String(ninfer.engramPath || "")),
+          loopAdapter: path.basename(String(ninfer.loopAdapterPath || "")),
+          loopPasses: ninfer.loopPasses || 0,
+          loopCdOmega: ninfer.loopCdOmega ?? null,
+          loopCdRef: ninfer.loopCdRef || "",
+          loopKv: ninfer.loopKv || "",
+          contextWindow,
+          vision: cfg.provider ? cfg.provider.vision !== false : true,
+        }))
+      : "provider-managed";
   const quantization =
     local && localSource
       ? inferModelFromFilename(localSource).quant
       : local
         ? "unspecified"
-        : "n/a";
+        : isNinfer && localSource
+          ? inferModelFromFilename(localSource).quant || "unknown"
+          : "n/a";
   return {
     modelId,
     inferenceBackend: backend,

@@ -117,7 +117,11 @@ export interface LlamaCppConfig {
   minP?: number;
   presencePenalty?: number;
   repeatPenalty?: number;
-  /** Hugging Face token for gated downloads. */
+  /**
+   * LEGACY READ-ONLY. The Hugging Face token lives in the OS-encrypted secret
+   * vault; `loadConfig` migrates any plaintext value found here into it and
+   * removes it from config.json. Never write this field.
+   */
   hfToken?: string;
   /** Advanced: override OpenAI base URL (normally managed). */
   baseUrlOverride?: string;

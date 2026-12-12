@@ -30,23 +30,61 @@ function archiveDir(root: string): string {
   return path.join(root, ".clasp", "archive");
 }
 
+/**
+ * Capsule ids are also file names. A bundle is an untrusted interchange file, so
+ * never let its archive ids traverse out of .clasp/archive or address arbitrary
+ * JSON on disk.
+ */
+export function isSafeArchiveId(capsuleId: unknown): capsuleId is string {
+  const id = String(capsuleId ?? "");
+  return (
+    id.length > 0 &&
+    id.length <= 200 &&
+    /^[A-Za-z0-9][A-Za-z0-9._:-]*$/.test(id) &&
+    !id.includes("..")
+  );
+}
+
+/** Normalize a parsed archive before it can reach append/save paths. */
+export function normalizeArchive(raw: unknown, capsuleId?: string): CapsuleArchive | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const value = raw as Record<string, unknown>;
+  const id = String(capsuleId ?? value.capsuleId ?? "");
+  if (!isSafeArchiveId(id)) return null;
+  const array = <T>(input: unknown): T[] => (Array.isArray(input) ? (input as T[]) : []);
+  return {
+    capsuleId: id,
+    sourceRefs: array<string>(value.sourceRefs).map(String).filter(Boolean),
+    discarded: array<ArchiveDiscarded>(value.discarded),
+    compileTrace: array<string>(value.compileTrace).map(String).filter(Boolean),
+    approvals: array<ArchiveApproval>(value.approvals),
+    priorVersions: array<{ at: number; snapshot: Record<string, unknown> }>(value.priorVersions)
+      .filter((item) => item && typeof item === "object" && item.snapshot && typeof item.snapshot === "object"),
+    updatedAt: Number(value.updatedAt) || Date.now(),
+  };
+}
+
 function fileFor(root: string, capsuleId: string): string {
+  if (!isSafeArchiveId(capsuleId)) throw new Error(`unsafe capsule archive id: ${capsuleId}`);
   return path.join(archiveDir(root), `${capsuleId}.json`);
 }
 
 export function loadArchive(root: string, capsuleId: string): CapsuleArchive | null {
+  if (!isSafeArchiveId(capsuleId)) return null;
   try {
-    return JSON.parse(fs.readFileSync(fileFor(root, capsuleId), "utf8")) as CapsuleArchive;
+    return normalizeArchive(JSON.parse(fs.readFileSync(fileFor(root, capsuleId), "utf8")), capsuleId);
   } catch {
     return null;
   }
 }
 
 export function saveArchive(root: string, archive: CapsuleArchive): void {
+  const normalized = normalizeArchive(archive, archive?.capsuleId);
+  if (!normalized) throw new Error("refusing to save a malformed capsule archive");
   fs.mkdirSync(archiveDir(root), { recursive: true });
-  const file = fileFor(root, archive.capsuleId);
-  const tmp = `${file}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify(archive, null, 2));
+  const file = fileFor(root, normalized.capsuleId);
+  const tmp = `${file}.${process.pid}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify(normalized, null, 2));
   fs.renameSync(tmp, file);
 }
 

@@ -56,8 +56,14 @@ set "INSTALL_ROOT="
 
 if exist "%HOME_FILE%" set /p INSTALL_ROOT=<"%HOME_FILE%"
 
-REM Preferred: the installed app (kept current by `npm run sync:installed`,
-REM launched through its proven wscript entrypoint, project argument supported).
+REM Preferred: the installed app's normal CLASP.exe launcher.
+if exist "%LOCALAPPDATA%\Programs\CLASP\CLASP.exe" (
+  set "EXE=%LOCALAPPDATA%\Programs\CLASP\CLASP.exe"
+  set "MODE=launcher"
+  goto have_exe
+)
+
+REM Fallback: the installed app's wscript entrypoint.
 if exist "%LOCALAPPDATA%\Programs\CLASP\launch-clasp.vbs" (
   set "EXE=%LOCALAPPDATA%\Programs\CLASP\launch-clasp.vbs"
   set "MODE=installed"
@@ -122,6 +128,11 @@ exit /b 1
 REM Never pass install-root as CLASP_HOME.
 set "CLASP_HOME="
 echo target=!TARGET! mode=!MODE! exe=!EXE!>> "%LOG%"
+
+if /I "!MODE!"=="launcher" (
+  start "" "!EXE!" --project "!TARGET!"
+  exit /b 0
+)
 
 if /I "!MODE!"=="packaged" (
   start "" "!EXE!" --project "!TARGET!"

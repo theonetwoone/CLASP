@@ -4224,4 +4224,73 @@ body[data-motion="reduced"] .assistant-voice-sheet {
   letter-spacing: .6px; padding: 0 4px; cursor: pointer;
 }
 .run-steer-row .steer-tool-select:disabled { opacity: .45; cursor: default; }
-.run-steer-row .steer-tool-select:focus-visible { outline: 2px solid var(--acid); outline-offset: 1px; }
+.run-steer-row .steer-tool-select:focus-visible { outline: 2px solid var(--acid); outline-offset: 1px; }/* SETUP quick search */
+.setup-search-input {
+  flex: 1 1 250px;
+  min-width: min(250px, 100%);
+  max-width: 420px;
+  min-height: 30px;
+  padding: 4px 10px;
+  font-size: 10px;
+}
+.setup-search-results {
+  margin: -12px 0 18px;
+  padding: 10px;
+  border: 2px solid var(--ink);
+  background: var(--paper);
+  box-shadow: 4px 4px 0 var(--ink);
+}
+.setup-search-list { display: grid; gap: 4px; }
+.setup-search-result {
+  display: grid;
+  grid-template-columns: minmax(120px, .35fr) 1fr;
+  gap: 10px;
+  align-items: center;
+  width: 100%;
+  padding: 7px 9px;
+  text-align: left;
+  border: 1px solid color-mix(in srgb, var(--ink) 35%, transparent);
+  background: color-mix(in srgb, var(--paper) 94%, var(--acid));
+  cursor: pointer;
+  font: inherit;
+  color: var(--ink);
+}
+.setup-search-result:hover, .setup-search-result:focus-visible {
+  background: var(--acid);
+  border-color: var(--ink);
+}
+.setup-search-result-group {
+  color: var(--violet);
+  font-size: 8px;
+  font-weight: 950;
+  letter-spacing: .8px;
+  text-transform: uppercase;
+}/* NInfer loop quick controls (RUN + IDE) */
+.run-ninfer-quick {
+  border-color: color-mix(in srgb, var(--violet) 55%, var(--ink));
+}
+.run-ninfer-quick.is-on,
+.ag-btn.is-on {
+  background: var(--acid) !important;
+  color: var(--ink) !important;
+  border-color: var(--ink) !important;
+}.run-ninfer-live {
+  padding: 3px 7px;
+  border: 2px solid var(--ink);
+  background: color-mix(in srgb, var(--acid) 72%, var(--paper));
+  color: var(--ink);
+  font-size: 9px;
+  font-weight: 900;
+  letter-spacing: .4px;
+  white-space: nowrap;
+}.update-chip {
+  background: var(--acid);
+  color: var(--ink);
+  border: 2px solid var(--ink);
+  font-weight: 900;
+  animation: update-chip-pulse 1.6s ease-in-out infinite;
+}
+@keyframes update-chip-pulse {
+  0%, 100% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--acid) 55%, transparent); }
+  50% { box-shadow: 0 0 0 3px color-mix(in srgb, var(--acid) 30%, transparent); }
+}

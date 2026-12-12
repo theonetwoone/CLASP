@@ -50,25 +50,36 @@ $InstalledRoot = Join-Path $env:LOCALAPPDATA "Programs\CLASP"
 $InstalledVbs = Join-Path $InstalledRoot "launch-clasp.vbs"
 $InstalledElectron = Join-Path $InstalledRoot "node_modules\electron\dist\electron.exe"
 $InstalledIco = Join-Path $InstalledRoot "assets\icon.ico"
-$UseInstalled = (Test-Path $InstalledVbs) -and (Test-Path $InstalledElectron)
+$InstalledExe = Join-Path $InstalledRoot "CLASP.exe"
+$UseInstalled = (Test-Path $InstalledExe) -and (Test-Path (Join-Path $InstalledRoot "dist\main\index.js"))
+$RepoElectron = Join-Path $Root "node_modules\electron\dist\electron.exe"
+$RepoMain = Join-Path $Root "dist\main\index.js"
 
 function New-ClaspShortcut([string]$lnkPath) {
   $w = New-Object -ComObject WScript.Shell
   $sc = $w.CreateShortcut($lnkPath)
-  $sc.TargetPath = Join-Path $env:WINDIR "System32\wscript.exe"
   if ($UseInstalled) {
-    $sc.Arguments = "`"$InstalledVbs`""
+    # Normal Windows app shortcut: CLASP.exe is a tiny native launcher that
+    # starts the Electron runtime from its own directory.
+    $sc.TargetPath = $InstalledExe
+    $sc.Arguments = ""
     $sc.WorkingDirectory = $InstalledRoot
     $sc.Description = "CLASP - model-driven coding workbench"
     if (Test-Path $InstalledIco) { $sc.IconLocation = "$InstalledIco,0" }
-    elseif (Test-Path $Ico) { $sc.IconLocation = "$Ico,0" }
+  } elseif ((Test-Path $RepoElectron) -and (Test-Path $RepoMain)) {
+    $sc.TargetPath = $RepoElectron
+    $sc.Arguments = "."
+    $sc.WorkingDirectory = $Root
+    $sc.Description = "CLASP - model-driven coding workbench"
+    if (Test-Path $Ico) { $sc.IconLocation = "$Ico,0" }
   } else {
+    $sc.TargetPath = Join-Path $env:WINDIR "System32\wscript.exe"
     $sc.Arguments = "`"$Vbs`""
     $sc.WorkingDirectory = $Root
     $sc.Description = "CLASP - model-driven coding workbench"
     if (Test-Path $Ico) { $sc.IconLocation = "$Ico,0" }
   }
-  $sc.WindowStyle = 7
+  $sc.WindowStyle = 1
   $sc.Save()
 }
 

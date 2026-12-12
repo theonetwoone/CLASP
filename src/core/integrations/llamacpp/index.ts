@@ -51,9 +51,18 @@ export {
 } from "./hardware";
 export {
   downloadGguf,
+  downloadHfFile,
   ggufDownloadUrl,
   listRepoGgufs,
   searchHfModels,
+  classifyHfHttpFailure,
+  validateHfToken,
+  redactHfSecrets,
+  HF_TOKEN_GUIDANCE,
+  type HfDownloadErrorClass,
+  type HfFileDownloadResult,
+  type HfTokenValidation,
+  type HfTokenValidationState,
 } from "./hf";
 export {
   parseModelPaste,

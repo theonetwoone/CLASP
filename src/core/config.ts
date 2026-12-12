@@ -30,7 +30,7 @@ import {
   profileFor,
   type ProviderProfiles,
 } from "./provider-profiles";
-import { getProviderApiKey, resolveAndMigrateApiKey } from "./secure-secrets";
+import { getProviderApiKey, migrateLegacyHfToken, resolveAndMigrateApiKey } from "./secure-secrets";
 import {
   DEFAULT_REASONING_CONFIG,
   EmbeddingConfigSchema,
@@ -163,6 +163,8 @@ export interface ClaspConfig {
   reasoning: ReasoningConfig;
   /** One application-wide local or hosted semantic retrieval model selection. */
   embedding: EmbeddingConfig;
+  /** Check GitHub Releases for a newer installer at startup; user-toggleable. */
+  autoUpdateCheck?: boolean;
   /**
    * Optional independent model used only for the fresh no-tools completion
    * audit. Empty model = use the run provider in a fresh context.
@@ -292,7 +294,12 @@ export interface ClaspConfig {
   llama?: LlamaCppConfig;
   /** Optional local NInfer boost server (separate port, .ninfer packs). */
   ninfer?: NinferConfig;
-  /** Hugging Face token for gated GGUF downloads (also readable from llama.hfToken). */
+  /**
+   * LEGACY READ-ONLY field. The Hugging Face token now lives in the OS-encrypted
+   * secret vault; `loadConfig` migrates any plaintext value found here (or in
+   * `llama.hfToken`) into the vault and scrubs the config files. Never write this
+   * field — `stripProviderApiKeys` removes it from every persisted patch.
+   */
   hfToken?: string;
   /**
    * Per-provider SETUP prefs (base URL + recent models). API keys are NOT here —
@@ -471,7 +478,15 @@ export function globalConfigPath(): string {
   return path.join(claspHome(), "config.json");
 }
 
-/** API keys live in the encrypted vault — never persist them in config.json. */
+/**
+ * Secrets live in the encrypted vault — never in config.json.
+ *
+ * Provider API keys are scrubbed from the five provider blocks. The Hugging Face
+ * token is scrubbed from BOTH places older builds could have written it: the
+ * top-level `hfToken` and `llama.hfToken`. This runs on every config write, so a
+ * future caller cannot reintroduce a plaintext token even by passing one in a
+ * patch; `loadConfig` migrates any token already on disk into the vault.
+ */
 function stripProviderApiKeys(obj: Record<string, unknown>): boolean {
   let changed = false;
   const scrub = (key: string) => {
@@ -488,6 +503,16 @@ function stripProviderApiKeys(obj: Record<string, unknown>): boolean {
   scrub("planProvider");
   scrub("architectProvider");
   scrub("peelJudgeProvider");
+  const scrubHfToken = (block: object | undefined): void => {
+    if (!block) return;
+    const record = block as Record<string, unknown>;
+    if ("hfToken" in record) {
+      delete record.hfToken;
+      changed = true;
+    }
+  };
+  scrubHfToken(obj);
+  scrubHfToken(obj.llama as object | undefined);
   return changed;
 }
 
@@ -587,6 +612,7 @@ export function loadConfig(projectRoot?: string): ClaspConfig {
   );
   const embedding = EmbeddingConfigSchema.safeParse(cfg.embedding);
   cfg.embedding = embedding.success ? embedding.data : { mode: "auto" };
+  if (typeof cfg.autoUpdateCheck !== "boolean") cfg.autoUpdateCheck = true;
   if (
     cfg.selfImproveMode !== "auto" &&
     cfg.selfImproveMode !== "on" &&
@@ -619,6 +645,41 @@ export function loadConfig(projectRoot?: string): ClaspConfig {
   applyCanonicalReasoning(cfg.planProvider);
   applyCanonicalReasoning(cfg.architectProvider);
   applyCanonicalReasoning(cfg.peelJudgeProvider);
+
+  /**
+   * HUGGING FACE TOKEN — MIGRATE PLAINTEXT INTO THE OS-ENCRYPTED VAULT.
+   *
+   * Older builds wrote the token to `hfToken` and later to `llama.hfToken` in
+   * config.json (project or global). That is a plaintext credential next to the
+   * settings, so on load we move it to the vault and then scrub both config
+   * files. The token never survives in `cfg` after a successful migration, so
+   * every consumer that logs or serializes config cannot leak it.
+   *
+   * If encryption is unavailable (plain node/CLI, OS vault broken), migration
+   * fails safely: the token stays in memory for THIS session only and the disk
+   * copy is left untouched for a later Electron load to migrate. Deleting it
+   * here would destroy the only copy of a credential the user cannot re-read
+   * from the UI.
+   */
+  const legacyHfToken = String(
+    (cfg.llama && typeof (cfg.llama as { hfToken?: unknown }).hfToken === "string"
+      ? (cfg.llama as { hfToken?: string }).hfToken
+      : "") ||
+    (typeof (cfg as ClaspConfig & { hfToken?: unknown }).hfToken === "string"
+      ? String((cfg as ClaspConfig & { hfToken?: unknown }).hfToken)
+      : ""),
+  ).trim();
+  let migratedHfToken = false;
+  if (legacyHfToken && legacyHfToken !== "••••••••") {
+    migratedHfToken = migrateLegacyHfToken(legacyHfToken);
+    if (migratedHfToken) {
+      delete (cfg as ClaspConfig & { hfToken?: string }).hfToken;
+      if (cfg.llama) cfg.llama = { ...cfg.llama, hfToken: undefined };
+    } else {
+      (cfg as ClaspConfig & { hfToken?: string }).hfToken = legacyHfToken;
+      if (cfg.llama) cfg.llama = { ...cfg.llama, hfToken: legacyHfToken };
+    }
+  }
 
   // Hydrate API keys from OS-encrypted vault (migrate plaintext out of config).
   const hadPlain =
@@ -674,7 +735,7 @@ export function loadConfig(projectRoot?: string): ClaspConfig {
     );
     if (judgeKey) cfg.peelJudgeProvider.apiKey = judgeKey;
   }
-  if (hadPlain) scrubPersistedApiKeys(projectRoot);
+  if (hadPlain || migratedHfToken) scrubPersistedApiKeys(projectRoot);
   return cfg;
 }
 

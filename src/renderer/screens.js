@@ -13,6 +13,39 @@ window.Screens = (() => {
     makePlanDocCard, viewPlanPath,
     makeRunLogImageStrip, readLogShowModel, setLogShowModel, logModelHiddenCount } = window.UI;
 
+  /**
+   * Electron can deny navigator.clipboard when the window is unfocused or the
+   * permission handler is absent ("Write permission denied"). Keep the modern
+   * API as the first path and fall back to a temporary textarea + execCommand,
+   * which works inside the renderer without an extra IPC surface.
+   */
+  const copyTextToClipboard = async (text) => {
+    const value = String(text ?? "");
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(value);
+        return true;
+      }
+    } catch { /* fall through */ }
+    try {
+      const area = document.createElement("textarea");
+      area.value = value;
+      area.setAttribute("readonly", "");
+      area.style.position = "fixed";
+      area.style.left = "-9999px";
+      area.style.top = "0";
+      document.body.appendChild(area);
+      area.focus();
+      area.select();
+      area.setSelectionRange(0, area.value.length);
+      const ok = document.execCommand("copy");
+      area.remove();
+      return ok;
+    } catch {
+      return false;
+    }
+  };
+
   const surface = (...children) => el("div", { class: "screen-surface" }, ...children);
 
   const EDIT_TOOLS = new Set(["write_file", "edit_file"]);
@@ -1636,7 +1669,7 @@ window.Screens = (() => {
       const copyBtn = el("button", { class: "btn mini", type: "button" }, "COPY CONFIG");
       copyBtn.addEventListener("click", async () => {
         try {
-          await navigator.clipboard.writeText(snippet);
+          if (!(await copyTextToClipboard(snippet))) throw new Error("clipboard write denied");
           notify("Cursor mcp.json snippet copied", { tone: "ok", title: "MCP" });
         } catch (e) {
           notify(e.message || String(e), { tone: "error", title: "Copy failed" });
@@ -2539,6 +2572,7 @@ window.Screens = (() => {
       offEntry();
       offState();
       offCopy();
+      if (ninferPoll) window.clearInterval(ninferPoll);
       // The llama-down poll is a 2.5s RPC loop. It used to survive leaving RUN, so every remount
       // added one more live poller talking to the engine (and each poll probes the local model
       // server) — one of the ways the app got slower the longer it stayed open.
@@ -2573,6 +2607,79 @@ window.Screens = (() => {
           el("span", { class: "sub" },
             "Localhost MCP bridge for Cursor / other agents (also in SETUP)."))));
 
+    // NInfer loop quick control: visible only when the active provider is NInfer.
+    // The full parameters live in the shared dialog; this is the one-click entry.
+    const ninferQuickBtn = el("button", {
+      class: "btn mini run-ninfer-quick",
+      type: "button",
+      hidden: true,
+      title: "NInfer recurrent-depth quick control",
+    }, "NINFER LOOP");
+    const ninferLiveBadge = el("span", { class: "run-ninfer-live", hidden: true }, "");
+    let ninferQuickCfg = null;
+    let ninferLoopEvidence = null;
+    let ninferPoll = 0;
+    const refreshNinferQuick = async () => {
+      try {
+        const cfg = await rpc("getConfig");
+        const active = String(cfg?.provider?.provider || "") === "ninfer";
+        ninferQuickCfg = cfg?.ninfer || {};
+        let status = null;
+        try { status = await rpc("ninferStatus"); } catch { /* status is optional */ }
+        if (!String(ninferQuickCfg.loopAdapterPath || "").trim() && status?.config) {
+          ninferQuickCfg = status.config;
+        }
+        ninferQuickBtn.hidden = !active;
+        if (!active) return;
+        const passes = Number(ninferQuickCfg.loopPasses || 1);
+        const hasAdapter = !!String(ninferQuickCfg.loopAdapterPath || "").trim();
+        const live = status?.loopActive === true && status?.loopEvidence?.passes > 1;
+        ninferLoopEvidence = live ? status.loopEvidence : null;
+        ninferQuickBtn.textContent = live
+          ? `NINFER LOOP ×${status.loopEvidence.passes} ACTIVE`
+          : hasAdapter
+            ? (passes > 1 ? `NINFER LOOP ×${passes} CONFIGURED` : "NINFER LOOP OFF")
+            : "NINFER LOOP SETUP";
+        ninferQuickBtn.classList.toggle("is-on", live || (hasAdapter && passes > 1));
+        ninferLiveBadge.hidden = !live;
+        ninferLiveBadge.textContent = live
+          ? `NInfer loop active · ${status.loopEvidence.layerVisits} layer visits/token · ${status.loopEvidence.coreLayers}`
+          : "";
+        ninferLiveBadge.title = live
+          ? `Server log confirms ${status.loopEvidence.passes} recurrent passes over core layers ${status.loopEvidence.coreLayers}`
+          : "";
+      } catch { ninferQuickBtn.hidden = true; ninferLiveBadge.hidden = true; }
+    };
+    ninferPoll = window.setInterval(() => { void refreshNinferQuick(); }, 5_000);
+    ninferQuickBtn.addEventListener("click", async () => {
+      ninferQuickBtn.disabled = true;
+      try {
+        const cfg = await rpc("getConfig");
+        let loopConfig = cfg?.ninfer || {};
+        if (!String(loopConfig.loopAdapterPath || "").trim()) {
+          try {
+            const status = await rpc("ninferStatus");
+            loopConfig = status?.config || loopConfig;
+          } catch { /* keep getConfig result */ }
+        }
+        const saved = await window.UI.ninferQuickDialog({
+          config: loopConfig,
+          onSave: async (patch) => {
+            await rpc("saveNinferConfig", patch);
+            notify("NInfer loop settings saved. Press STOP/START NINFER to apply.", {
+              tone: "ok", title: "NInfer loop",
+            });
+          },
+        });
+        if (saved) await refreshNinferQuick();
+      } catch (error) {
+        notify(error.message || String(error), { tone: "error", title: "NInfer loop" });
+      } finally {
+        ninferQuickBtn.disabled = false;
+      }
+    });
+    void refreshNinferQuick();
+
     runCols.replaceChildren(
       el("div", { class: "run-main" },
         panel("WORKSPACE",
@@ -2595,6 +2702,8 @@ window.Screens = (() => {
                 inspectBtn,
                 enhanceBtn,
                 modeMenu,
+                ninferQuickBtn,
+                ninferLiveBadge,
                 toolMenu,
                 desktopControlStatus,
                 viewBtn,
@@ -2965,7 +3074,8 @@ window.Screens = (() => {
           const button = (label, callback) => { const node = el("button", { class: "btn mini", type: "button" }, label); node.addEventListener("click", async () => { node.disabled = true; try { await callback(); } catch (error) { notify(error.message, { tone: "error", title: "Evolve repair" }); } finally { node.disabled = false; } }); actions.appendChild(node); };
           button("INSPECT PLAN / RECEIPTS", async () => { receipt.textContent = JSON.stringify(await rpc("improvementAction", { action: "inspect", id: proposal.id }), null, 2); });
           if (proposal.action.kind === "source-development") button("COPY DEVELOPMENT BRIEF", async () => {
-            await navigator.clipboard.writeText(`Separate development task requiring your explicit authorization against a CLASP source checkout. Do not hot-patch the running application.\n${proposal.action.brief}\nAffected modules: ${proposal.affectedModules.join(", ")}\nExpected improvement: ${proposal.expectedCapabilityDelta}\nEvidence: ${proposal.evidenceRefs.join(", ")}\nValidation: ${proposal.validationStrategy}\nCompatibility: ${proposal.compatibility}\nRollback: ${proposal.rollback}\nCompile changes and use a controlled restart; record the resulting outcome against ${proposal.id}.`);
+            const copied = await copyTextToClipboard(`Separate development task requiring your explicit authorization against a CLASP source checkout. Do not hot-patch the running application.\n${proposal.action.brief}\nAffected modules: ${proposal.affectedModules.join(", ")}\nExpected improvement: ${proposal.expectedCapabilityDelta}\nEvidence: ${proposal.evidenceRefs.join(", ")}\nValidation: ${proposal.validationStrategy}\nCompatibility: ${proposal.compatibility}\nRollback: ${proposal.rollback}\nCompile changes and use a controlled restart; record the resulting outcome against ${proposal.id}.`);
+            if (!copied) throw new Error("clipboard write denied");
             notify("Development brief copied. Select the intended checkout before authorizing source changes.", { tone: "ok", title: "Evolve" });
           });
           if (record.state === "proposed") button(proposal.action.kind === "source-development" ? "MARK DEVELOPMENT REQUIRED" : "REVIEW & APPLY", async () => {
@@ -6117,7 +6227,7 @@ window.Screens = (() => {
 
     const copyText = async (text, label) => {
       try {
-        await navigator.clipboard.writeText(text || "");
+        if (!(await copyTextToClipboard(text || ""))) throw new Error("clipboard write denied");
         notify(`Copied ${label}`, { tone: "ok", title: "MCP" });
       } catch (err) {
         notify(err.message || String(err), { tone: "error", title: "Copy failed" });
@@ -7689,36 +7799,70 @@ window.Screens = (() => {
           el("p", { class: "sub" },
             "Working folder for this project — where the agent reads and writes files."),
           rootRow,
-          el("div", { class: "action-row", style: "margin-top:12px" },
-            (() => {
-              const shortcutBtn = el("button", {
-                class: "btn",
-                type: "button",
-                title: "Create Desktop + Start Menu shortcuts (opens CLASP with no terminal)",
-              }, "INSTALL DESKTOP SHORTCUT");
-              shortcutBtn.addEventListener("click", async () => {
-                shortcutBtn.disabled = true;
-                shortcutBtn.textContent = "INSTALLING…";
-                try {
-                  const res = await rpc("installDesktopShortcut");
-                  if (!res.ok) throw new Error(res.error || "shortcut install failed");
-                  notify(
-                    res.desktop
-                      ? "Desktop + Start Menu shortcuts ready"
-                      : "Shortcuts installed",
-                    { tone: "ok", title: "Shortcut" },
-                  );
-                } catch (err) {
-                  notify(err.message, { tone: "error", title: "Shortcut failed" });
-                } finally {
-                  shortcutBtn.disabled = false;
-                  shortcutBtn.textContent = "INSTALL DESKTOP SHORTCUT";
+          (() => {
+            const auto = el("input", { type: "checkbox", "aria-label": "Automatically check for updates" });
+            const status = el("p", { class: "sub", style: "margin:6px 0 0" }, "Checking update settings…");
+            const check = el("button", { class: "btn mini", type: "button", id: "setupUpdateCheck" }, "CHECK NOW");
+            const install = el("button", { class: "btn primary mini", type: "button", id: "setupUpdateInstall", hidden: true }, "INSTALL UPDATE");
+            const release = el("button", { class: "btn mini btn-ghost", type: "button", hidden: true }, "RELEASE NOTES");
+            let info = null;
+            const paint = (state) => {
+              if (!state) return;
+              auto.checked = state.autoCheck !== false;
+              status.textContent = state.autoCheck === false
+                ? "Automatic update checks are off. CLASP only checks when you press CHECK NOW."
+                : "CLASP checks GitHub Releases for a newer installer at startup.";
+            };
+            auto.addEventListener("change", async () => {
+              try { paint(await rpc("saveUpdateSettings", { autoCheck: auto.checked })); }
+              catch (error) { notify(error.message || String(error), { tone: "error", title: "UPDATES" }); }
+            });
+            check.addEventListener("click", async () => {
+              check.disabled = true;
+              status.textContent = "Checking GitHub Releases…";
+              try {
+                info = await rpc("updateCheck", { force: true });
+                if (!info?.ok) {
+                  status.textContent = info?.error || "Could not check for updates.";
+                  return;
                 }
-              });
-              return shortcutBtn;
-            })()),
-          el("p", { class: "sub", style: "margin:8px 0 0" },
-            "Shortcut opens CLASP like a normal app (no terminal). Full installer later: npm run dist.")),
+                if (info.available) {
+                  status.textContent = `CLASP ${info.latestVersion} is available (current ${info.currentVersion}). ` +
+                    "The installer updates the existing installation in place and preserves your projects and ~/.clasp data.";
+                  install.hidden = false;
+                  release.hidden = !info.releaseUrl;
+                } else {
+                  status.textContent = `CLASP ${info.currentVersion} is up to date.`;
+                  install.hidden = true;
+                  release.hidden = true;
+                }
+              } catch (error) {
+                status.textContent = error.message || String(error);
+              } finally { check.disabled = false; }
+            });
+            install.addEventListener("click", async () => {
+              install.disabled = true;
+              status.textContent = "Downloading installer… CLASP will close and restart the installer.";
+              try {
+                const result = await rpc("updateDownloadAndInstall");
+                if (!result?.ok) status.textContent = result?.message || "Update could not be started.";
+              } catch (error) { status.textContent = error.message || String(error); }
+              finally { install.disabled = false; }
+            });
+            release.addEventListener("click", () => {
+              if (info?.releaseUrl) void rpc("openExternal", { url: info.releaseUrl });
+            });
+            void rpc("getUpdateSettings").then(paint).catch(() => {
+              status.textContent = "Update settings unavailable.";
+            });
+            return el("div", { class: "setup-subsection", style: "margin-top:14px" },
+              el("strong", { class: "setup-subsection-title" }, "UPDATES"),
+              el("p", { class: "sub", style: "margin:4px 0 8px" },
+                "GitHub Releases only; no telemetry. Updates use the installer so shortcuts, Start Menu, context menus, PATH and the CLI are repaired automatically."),
+              el("label", { class: "sub", style: "display:flex;gap:8px;align-items:center;margin-bottom:8px" }, auto, "Check for updates automatically"),
+              el("div", { class: "action-row" }, check, install, release),
+              status);
+          })()),
         setupSection("plan-provider", "SPECIALIST MODELS (OPTIONAL)", false,
           el("p", { class: "sub", style: "margin:0 0 14px" },
             "Most users should keep both roles on the main model. If you assign a specialist, choose only its provider and model here; " +
@@ -7859,7 +8003,7 @@ window.Screens = (() => {
         tokenBudgetsPanel,
         setupSection("memory", "MEMORY", false,
           el("p", { class: "sub", style: "margin:0 0 10px" },
-            "Working store is SQLite (.clasp/memory.sqlite). Export JSON anytime for investigation; " +
+            "Working store is SQLite (.clasp/memory.sqlite). EXPORT BUNDLE carries canonical capsules + A-plane archive records in one portable file; " +
             "import the same format back into capsule memory. Approval probe + repair notes below."),
           (() => {
             const infoEl = el("p", { class: "sub", id: "setupMemoryPersist", style: "margin:0 0 10px" }, "…");
@@ -7893,6 +8037,11 @@ window.Screens = (() => {
             const importModeSel = el("select", { "aria-label": "Import mode" },
               el("option", { value: "merge", selected: "selected" }, "merge (upsert)"),
               el("option", { value: "replace" }, "replace (wipe target first)"));
+            const trustedBundleInput = el("input", { type: "checkbox", "aria-label": "Trust imported capsule status" });
+            const trustedBundleRow = el("label", { class: "field", style: "margin:0;min-width:180px" },
+              el("span", { class: "lbl" }, "BUNDLE TRUST"),
+              el("span", { class: "sub" }, "unchecked = imported capsules become pending; check only for your own backup"),
+              trustedBundleInput);
             const importProjectBtn = el("button", {
               class: "btn mini",
               type: "button",
@@ -7903,6 +8052,63 @@ window.Screens = (() => {
               type: "button",
               title: "Import a memory.json into ~/.clasp global capsule store",
             }, "IMPORT → GLOBAL…");
+            const exportBundleProjectBtn = el("button", {
+              class: "btn mini",
+              type: "button",
+              title: "Self-contained project capsule bundle: canonical capsules + A-plane archive records",
+            }, "EXPORT PROJECT BUNDLE…");
+            const exportBundleGlobalBtn = el("button", {
+              class: "btn mini",
+              type: "button",
+              title: "Self-contained global capsule bundle: canonical capsules + A-plane archive records",
+            }, "EXPORT GLOBAL BUNDLE…");
+            const importBundleProjectBtn = el("button", {
+              class: "btn mini",
+              type: "button",
+              title: "Import a portable capsule bundle into this project's capsule store",
+            }, "IMPORT BUNDLE → PROJECT…");
+            const importBundleGlobalBtn = el("button", {
+              class: "btn mini",
+              type: "button",
+              title: "Import a portable capsule bundle into the global capsule store",
+            }, "IMPORT BUNDLE → GLOBAL…");
+            const runExportBundle = async (scope) => {
+              try {
+                const pick = await rpc("pickMemoryExportPath", { scope });
+                if (!pick || pick.cancelled || !pick.path) return;
+                const res = await rpc("memoryExportBundle", { scope, path: pick.path });
+                notify(
+                  `Exported ${res.count} capsule(s) + ${res.archiveCount} archive(s) → ${res.path} · ${res.digest}`,
+                  { tone: "ok", title: "Capsule bundle" },
+                );
+                refreshInfo();
+              } catch (err) {
+                notify(err.message || String(err), { tone: "error", title: "Bundle export failed" });
+              }
+            };
+            const runImportBundle = async (scope) => {
+              try {
+                const mode = importModeSel.value === "replace" ? "replace" : "merge";
+                if (mode === "replace") {
+                  const ok = window.confirm(
+                    scope === "global"
+                      ? "Replace ALL global capsules with this portable bundle?"
+                      : "Replace ALL project capsules with this portable bundle?",
+                  );
+                  if (!ok) return;
+                }
+                const pick = await rpc("pickMemoryImportPath");
+                if (!pick || pick.cancelled || !pick.path) return;
+                const res = await rpc("memoryImportBundle", { scope, path: pick.path, mode, trusted: trustedBundleInput.checked });
+                notify(
+                  `Imported ${res.imported} capsule(s) + ${res.archiveCount} archive(s) → ${scope} (${res.mode}); store now ${res.total}`,
+                  { tone: "ok", title: "Capsule bundle" },
+                );
+                refreshInfo();
+              } catch (err) {
+                notify(err.message || String(err), { tone: "error", title: "Bundle import failed" });
+              }
+            };
             const runExport = async (scope) => {
               try {
                 const pick = await rpc("pickMemoryExportPath", { scope });
@@ -7948,15 +8154,24 @@ window.Screens = (() => {
             exportGlobalBtn.addEventListener("click", () => void runExport("global"));
             importProjectBtn.addEventListener("click", () => void runImport("project"));
             importGlobalBtn.addEventListener("click", () => void runImport("global"));
+            exportBundleProjectBtn.addEventListener("click", () => void runExportBundle("project"));
+            exportBundleGlobalBtn.addEventListener("click", () => void runExportBundle("global"));
+            importBundleProjectBtn.addEventListener("click", () => void runImportBundle("project"));
+            importBundleGlobalBtn.addEventListener("click", () => void runImportBundle("global"));
             return el("div", { style: "margin-bottom:12px" },
               infoEl,
               el("div", { class: "action-row", style: "flex-wrap:wrap;gap:8px" },
                 exportProjectBtn, exportGlobalBtn),
+              el("div", { class: "action-row", style: "flex-wrap:wrap;gap:8px;margin-top:8px" },
+                exportBundleProjectBtn, exportBundleGlobalBtn),
               el("div", { class: "action-row", style: "flex-wrap:wrap;gap:8px;margin-top:8px;align-items:center" },
                 el("label", { class: "field", style: "margin:0;min-width:140px" },
                   el("span", { class: "lbl" }, "IMPORT MODE"),
                   importModeSel),
-                importProjectBtn, importGlobalBtn));
+                trustedBundleRow,
+                importProjectBtn, importGlobalBtn),
+              el("div", { class: "action-row", style: "flex-wrap:wrap;gap:8px;margin-top:8px" },
+                importBundleProjectBtn, importBundleGlobalBtn));
           })(),
           probeOnPromoteRow,
           ingestSanitizeRow,
@@ -10477,6 +10692,14 @@ window.Screens = (() => {
       setupGrid.replaceChildren(...groups);
       const openAndFocusPanel = (panel) => {
         if (!panel) return;
+        const ownerGroup = panel.closest(".setup-group");
+        if (ownerGroup && ownerGroup.hidden) {
+          // Search/quick-jump can reach an advanced panel; leave Essentials mode
+          // so the target is actually visible instead of focusing a hidden node.
+          setupEssentials = false;
+          localStorage.setItem("clasp.setup.essentials", "0");
+          applySetupMode();
+        }
         panel.open = true;
         panel.scrollIntoView({ behavior: "smooth", block: "start" });
         panel.classList.remove("setup-ping");
@@ -10487,6 +10710,68 @@ window.Screens = (() => {
       const directPanels = (group) => [...group.querySelectorAll(":scope > .setup-group-panels > details.panel-fold")];
       const panelTitle = (panel) => panel.querySelector(":scope > summary .panel-fold-title")?.textContent?.trim() || "Setting";
       const panelId = (panel) => panel.getAttribute("data-fold-id") || "";
+
+      // SETTINGS SEARCH — a single field over every visible setting, including the
+      // body text. The Setup page is a long numbered map; "where is NInfer / MCP /
+      // memory export?" should not require opening every group.
+      const setupSearchInput = el("input", {
+        type: "search",
+        class: "setup-search-input",
+        placeholder: "Search settings…",
+        "aria-label": "Search settings",
+        autocomplete: "off",
+        spellcheck: "false",
+      });
+      const setupSearchResults = el("div", { class: "setup-search-results", hidden: true, "aria-live": "polite" });
+      const searchablePanels = groups.flatMap((group) => {
+        const groupTitle = group.querySelector(".setup-group-heading h2")?.textContent || "Settings";
+        return directPanels(group).map((panel) => ({
+          panel,
+          groupTitle,
+          title: panelTitle(panel),
+          haystack: `${groupTitle} ${panelTitle(panel)} ${panel.textContent || ""}`.toLowerCase(),
+        }));
+      });
+      const renderSetupSearch = () => {
+        const tokens = String(setupSearchInput.value || "").toLowerCase().split(/\s+/).filter(Boolean);
+        if (!tokens.length) {
+          setupSearchResults.hidden = true;
+          setupSearchResults.replaceChildren();
+          return;
+        }
+        const matches = searchablePanels
+          .filter((entry) => tokens.every((token) => entry.haystack.includes(token)))
+          .slice(0, 12);
+        setupSearchResults.hidden = false;
+        setupSearchResults.replaceChildren(
+          matches.length
+            ? el("div", { class: "setup-search-list" }, ...matches.map((entry) => {
+                const button = el("button", { class: "setup-search-result", type: "button" },
+                  el("span", { class: "setup-search-result-group" }, entry.groupTitle),
+                  el("strong", {}, entry.title));
+                button.addEventListener("click", () => {
+                  openAndFocusPanel(entry.panel);
+                  setupSearchInput.value = "";
+                  renderSetupSearch();
+                });
+                return button;
+              }))
+            : el("p", { class: "sub", style: "margin:0" }, `No setting matches "${setupSearchInput.value.trim()}".`),
+        );
+      };
+      setupSearchInput.addEventListener("input", renderSetupSearch);
+      setupSearchInput.addEventListener("keydown", (event) => {
+        if (event.key === "Escape") {
+          setupSearchInput.value = "";
+          renderSetupSearch();
+          setupSearchInput.blur();
+        }
+        if (event.key === "Enter") {
+          const first = setupSearchResults.querySelector(".setup-search-result");
+          if (first instanceof HTMLElement) first.click();
+        }
+      });
+
       const setupOverview = el("section", { class: "setup-overview", "aria-label": "Settings overview" },
         el("div", { class: "setup-overview-head" },
           el("div", {},
@@ -10507,6 +10792,36 @@ window.Screens = (() => {
                   return button;
                 })));
           })));
+      let setupEssentials = localStorage.getItem("clasp.setup.essentials") !== "0";
+      const essentialPanelIds = new Set(["project", "provider", "memory", "mcp"]);
+      const setupModeBtn = el("button", {
+        class: "btn mini setup-mode-btn",
+        type: "button",
+        title: "Show only the settings most people need; search still finds everything.",
+      }, "SHOW ALL SETTINGS");
+      const setupModeHint = el("span", { class: "setup-mode-hint" }, "ESSENTIALS ONLY");
+      function applySetupMode() {
+        setupModeBtn.textContent = setupEssentials ? "SHOW ALL SETTINGS" : "ESSENTIALS ONLY";
+        setupModeHint.textContent = setupEssentials ? "ESSENTIALS ONLY" : "ALL SETTINGS";
+        setupOverview.hidden = setupEssentials;
+        for (const group of groups) {
+          const panels = directPanels(group);
+          for (const panel of panels) {
+            panel.hidden = setupEssentials && !essentialPanelIds.has(panelId(panel));
+          }
+          group.hidden = panels.every((panel) => panel.hidden);
+        }
+        for (const button of setupMap.querySelectorAll("[data-setup-group]")) {
+          const group = groups.find((entry) => entry.dataset.setupGroup === button.dataset.setupGroup);
+          button.hidden = !group || group.hidden;
+        }
+      }
+      setupModeBtn.addEventListener("click", () => {
+        setupEssentials = !setupEssentials;
+        localStorage.setItem("clasp.setup.essentials", setupEssentials ? "1" : "0");
+        applySetupMode();
+      });
+
       const jumpSelect = el("select", { class: "setup-jump-select", "aria-label": "Jump directly to a setting" },
         el("option", { value: "" }, "Jump directly to a setting…"));
       groups.forEach((group) => {
@@ -10522,15 +10837,28 @@ window.Screens = (() => {
       });
       const setupMap = el("nav", { class: "setup-map", "aria-label": "Settings categories" },
         el("span", { class: "setup-map-label" }, "QUICK JUMP"),
+        setupSearchInput,
         jumpSelect,
         ...groups.map((group) => {
           const heading = group.querySelector(".setup-group-heading h2")?.textContent || "Settings";
           const index = group.querySelector(".setup-group-index")?.textContent || "";
-          const button = el("button", { class: "btn mini", type: "button" }, `${index} ${heading}`);
-          button.addEventListener("click", () => group.scrollIntoView({ behavior: "smooth", block: "start" }));
+          const button = el("button", { class: "btn mini", type: "button", dataset: { setupGroup: group.dataset.setupGroup || "" } }, `${index} ${heading}`);
+          button.addEventListener("click", () => {
+            if (group.hidden) {
+              setupEssentials = false;
+              localStorage.setItem("clasp.setup.essentials", "0");
+              applySetupMode();
+            }
+            group.scrollIntoView({ behavior: "smooth", block: "start" });
+          });
           return button;
-        }));
-      setupGrid.before(setupOverview, setupMap);
+        }),
+        setupSearchResults,
+        el("span", { class: "setup-mode-wrap" }, setupModeHint, setupModeBtn));
+      // Search and quick-jump sit ABOVE the overview: a long settings page must expose
+      // its navigation before it asks the user to read a wall of cards.
+      setupGrid.before(setupMap, setupOverview);
+      applySetupMode();
     }
 
     async function buildNinferPanel(config) {
@@ -10542,11 +10870,28 @@ window.Screens = (() => {
       const engramInput = el("input", { type: "text", "aria-label": "NInfer Engram table", placeholder: "…\\Qwen4-Engram-IQ4_NL.ninfer" });
       const portInput = el("input", { type: "text", inputmode: "numeric", "aria-label": "NInfer port" });
       const ctxInput = el("input", { type: "text", inputmode: "numeric", "aria-label": "NInfer context" });
+      const loopInput = el("input", { type: "text", "aria-label": "NInfer loop adapter", placeholder: "optional — Looped Qwen adapter .ninfer" });
+      const passesInput = el("input", { type: "text", inputmode: "numeric", "aria-label": "Recurrent passes", placeholder: "3" });
+      const omegaInput = el("input", { type: "text", inputmode: "decimal", "aria-label": "LoopCD omega", placeholder: "adapter default" });
+      const cdRefSel = el("select", { "aria-label": "LoopCD reference" },
+        el("option", { value: "" }, "adapter default"),
+        el("option", { value: "prev" }, "previous pass"),
+        el("option", { value: "first" }, "first pass"));
+      const loopKvSel = el("select", { "aria-label": "Loop KV mode" },
+        el("option", { value: "" }, "adapter default"),
+        el("option", { value: "per-pass" }, "per-pass"),
+        el("option", { value: "last-full" }, "last-full"),
+        el("option", { value: "last-all" }, "last-all"));
       exeInput.value = cfg.exePath || "";
       modelInput.value = cfg.modelPath || "";
       engramInput.value = cfg.engramPath || "";
       portInput.value = String(cfg.port || 8090);
       ctxInput.value = String(cfg.maxContext || 204800);
+      loopInput.value = cfg.loopAdapterPath || "";
+      passesInput.value = cfg.loopPasses ? String(cfg.loopPasses) : "";
+      omegaInput.value = cfg.loopCdOmega != null ? String(cfg.loopCdOmega) : "";
+      cdRefSel.value = cfg.loopCdRef || "";
+      loopKvSel.value = cfg.loopKv || "";
       const statusEl = el("p", { class: "sub", style: "margin:8px 0 0" }, "Checking NInfer…");
       const buttons = {
         save: el("button", { class: "btn mini", type: "button" }, "SAVE NINFER SETTINGS"),
@@ -10559,15 +10904,25 @@ window.Screens = (() => {
         engramPath: engramInput.value.trim(),
         port: Number(portInput.value) || 8090,
         maxContext: Number(ctxInput.value) || 204800,
+        loopAdapterPath: loopInput.value.trim() || undefined,
+        loopPasses: Number(passesInput.value) || undefined,
+        loopCdOmega: omegaInput.value.trim() === "" ? undefined : Number(omegaInput.value),
+        loopCdRef: cdRefSel.value || undefined,
+        loopKv: loopKvSel.value || undefined,
       });
       const paint = (status) => {
         const c = status?.config || {};
         if (!exeInput.value && c.exePath) exeInput.value = c.exePath;
         if (!modelInput.value && c.modelPath) modelInput.value = c.modelPath;
         if (!engramInput.value && c.engramPath) engramInput.value = c.engramPath;
+        if (!loopInput.value && c.loopAdapterPath) loopInput.value = c.loopAdapterPath;
+        if (!passesInput.value && c.loopPasses) passesInput.value = String(c.loopPasses);
+        if (!omegaInput.value && c.loopCdOmega != null) omegaInput.value = String(c.loopCdOmega);
+        if (!cdRefSel.value && c.loopCdRef) cdRefSel.value = c.loopCdRef;
+        if (!loopKvSel.value && c.loopKv) loopKvSel.value = c.loopKv;
         statusEl.textContent = status?.message || "NInfer status unavailable";
         statusEl.className = `sub ${status?.healthy ? "ok" : status?.ok ? "warn" : "fail"}`;
-        buttons.start.disabled = !status?.installed || !!status?.healthy;
+        buttons.start.disabled = !status?.installed || (!!status?.healthy && !status?.restartRequired);
         buttons.stop.disabled = !status?.managed;
       };
       refreshNinferPanel = async () => {
@@ -10602,13 +10957,19 @@ window.Screens = (() => {
         el("p", { class: "lbl", style: "margin:0 0 6px" }, "NINFER BOOST (LOCAL)"),
         el("p", { class: "sub", style: "margin:0 0 10px" },
           "Uncensored Qwen4 boost server. It uses port 8090 so the managed llama.cpp server keeps 8080. " +
-          "Starting NInfer stops llama.cpp first; starting llama.cpp stops a CLASP-managed NInfer."),
+          "Starting NInfer stops llama.cpp first; starting llama.cpp stops a CLASP-managed NInfer. " +
+          "Optional loop adapter enables recurrent Qwen4 passes; leave it empty for the protected baseline."),
         el("div", { class: "form-grid" },
           el("label", { class: "field wide" }, el("span", { class: "lbl" }, "NINFER EXECUTABLE"), exeInput),
           el("label", { class: "field wide" }, el("span", { class: "lbl" }, "MODEL PACK (.ninfer)"), modelInput),
           el("label", { class: "field wide" }, el("span", { class: "lbl" }, "ENGRAM TABLE (.ninfer)"), engramInput),
           el("label", { class: "field" }, el("span", { class: "lbl" }, "PORT"), portInput),
-          el("label", { class: "field" }, el("span", { class: "lbl" }, "CONTEXT"), ctxInput)),
+          el("label", { class: "field" }, el("span", { class: "lbl" }, "CONTEXT"), ctxInput),
+          el("label", { class: "field wide" }, el("span", { class: "lbl" }, "LOOP ADAPTER (.ninfer, optional)"), loopInput),
+          el("label", { class: "field" }, el("span", { class: "lbl" }, "RECURRENT PASSES"), passesInput),
+          el("label", { class: "field" }, el("span", { class: "lbl" }, "LOOPCD OMEGA"), omegaInput),
+          el("label", { class: "field" }, el("span", { class: "lbl" }, "LOOPCD REFERENCE"), cdRefSel),
+          el("label", { class: "field" }, el("span", { class: "lbl" }, "LOOP KV MODE"), loopKvSel)),
         el("div", { class: "action-row", style: "margin-top:10px" }, buttons.save, buttons.start, buttons.stop),
         statusEl);
       await refreshNinferPanel();

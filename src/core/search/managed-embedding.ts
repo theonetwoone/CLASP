@@ -47,11 +47,16 @@ function providerBaseUrl(provider: "openai" | "gemini"): string {
   return String(configured || (provider === "openai" ? "https://api.openai.com/v1" : "https://generativelanguage.googleapis.com/v1beta")).replace(/\/+$/, "");
 }
 
-function recognizedFamily(file: string): "qwen" | "nomic" | "embeddinggemma" | null {
+function recognizedFamily(file: string): "qwen" | "nomic" | "embeddinggemma" | "bge" | "e5" | "gte" | "other-embed" | null {
   const value = file.toLowerCase();
   if (/qwen[^\\/]*embed|qwen3-embedding/.test(value)) return "qwen";
   if (/nomic[^\\/]*embed/.test(value)) return "nomic";
   if (/embeddinggemma|embed.*gemma/.test(value)) return "embeddinggemma";
+  // Common dedicated embedding families people already have in LM Studio.
+  if (/(^|[\\/_.-])bge[-_.]?(embed|m3|-)/.test(value) || /bge.*embedding/.test(value)) return "bge";
+  if (/(^|[\\/_.-])e5[-_.](base|large|small|multilingual)/.test(value) || /multilingual-e5/.test(value)) return "e5";
+  if (/(^|[\\/_.-])gte[-_.]/.test(value) || /gte.*embedding/.test(value)) return "gte";
+  if (/mxbai-embed|snowflake-arctic-embed|jina-embed|text-embedding|bce-embedding|stella-embed|ember-embed|jina-embeddings/.test(value)) return "other-embed";
   return null;
 }
 

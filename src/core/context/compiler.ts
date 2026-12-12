@@ -793,10 +793,10 @@ export function compileContext(opts: CompileContextOptions): CompiledContext {
      * B0–B3 and `compact` → B0+B1 are exactly what `intentForDose`/`maxLayerForIntent` produce,
      * so the only new bytes any run sees are the exemplars a weak/novice receiver asks for.
      */
-    const receiverSignals = {
-      tier: tierForDose(dose),
-      novice: !peelProfile,
-    };
+    // Receiver-relative depth remains an opt-in API until adaptive escalation and
+    // regression coverage exist. The previous production signal selected a cap
+    // from model dose alone; honoring it here would change compact runs to B0+B1
+    // and withhold E without task context. Keep the protected baseline.
     const field = serveField(store, retrievalTask, {
       tokenBudget: memoryTokenBudget(resolvedContextWindow),
       // The cap the MEMORY block is planned under follows the WINDOW, so a large window is not
@@ -806,7 +806,6 @@ export function compileContext(opts: CompileContextOptions): CompiledContext {
       preferOrder: opts.memoryPreferOrder,
       maxLayerCap: liveCap,
       excludeIds: mirrorExclude.size ? mirrorExclude : undefined,
-      receiver: receiverSignals,
       activation:
         activationMode === "sparse"
           ? {
