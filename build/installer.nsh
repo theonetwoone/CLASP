@@ -33,6 +33,22 @@ Var ClaspInstatic
 ; On update we force $INSTDIR to the registered install location, so a user
 ; double-clicking the new setup upgrades in place instead of creating a second
 ; install. An explicit /D always wins (used by portable/test installs).
+; Stop a running CLASP before the old uninstaller/update section runs. Without
+; this, a manual update while the app is open fails with "could not uninstall
+; old application files" because Windows still has CLASP.exe locked.
+!macro ClaspStopRunningApp
+  nsExec::ExecToLog '"$SYSDIR\taskkill.exe" /F /IM "${APP_EXECUTABLE_FILENAME}" /T'
+  nsExec::ExecToLog 'powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "$$p=''$INSTDIR''; Get-CimInstance Win32_Process | Where-Object { $$_.ExecutablePath -and $$_.ExecutablePath.StartsWith($$p,[StringComparison]::OrdinalIgnoreCase) } | ForEach-Object { Stop-Process -Id $$_.ProcessId -Force -ErrorAction SilentlyContinue }"'
+  Sleep 1200
+!macroend
+
+; Replace electron-builder's default process check: it only looks for
+; CLASP.exe, but a source/dev install runs electron.exe from the same folder.
+; This closes both forms before the uninstaller/update section touches files.
+!macro customCheckAppRunning
+  !insertmacro ClaspStopRunningApp
+!macroend
+
 !macro customInit
   StrCpy $ClaspInstallMode "fresh"
   ${GetParameters} $R0
@@ -51,6 +67,16 @@ Var ClaspInstatic
     ${EndIf}
   ${EndIf}
   WriteRegStr HKCU "Software\CLASP" "InstallMode" "$ClaspInstallMode"
+  ${If} $ClaspInstallMode == "update"
+    !insertmacro ClaspStopRunningApp
+    ; Do not run the previous version's uninstaller during an in-place update.
+    ; electron-builder treats a non-zero old-uninstaller exit as "could not
+    ; uninstall old application files" and aborts before it ever gets to copy the
+    ; new files. Removing the old add/remove entry here makes the update section
+    ; a clean overlay; the new installer writes its own uninstall entry and
+    ; uninstaller, and user files (models, projects, ~/.clasp) are preserved.
+    DeleteRegKey HKCU "${UNINSTALL_REGISTRY_KEY}"
+  ${EndIf}
 !macroend
 
 !macro customPageAfterChangeDir

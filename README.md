@@ -36,7 +36,7 @@ claim to evidence the host can inspect.
 <tr>
 <td width="50%">
 
-### 🔒 Local-first
+### <img src="docs/images/clasp-block.svg" width="14" height="14" alt="" /> Local-first
 
 Run Qwen4, Qwen3.8 or a smaller local model on your own machine. No cloud round
 trip required for the core loop.
@@ -44,7 +44,7 @@ trip required for the core loop.
 </td>
 <td width="50%">
 
-### 🧾 Evidence-bound
+### <img src="docs/images/clasp-block.svg" width="14" height="14" alt="" /> Evidence-bound
 
 A test that was not run, a page that was not rendered, or a file that was not
 inspected is not “done”.
@@ -54,7 +54,7 @@ inspected is not “done”.
 <tr>
 <td>
 
-### 🧠 Capsule memory
+### <img src="docs/images/clasp-block.svg" width="14" height="14" alt="" /> Capsule memory
 
 Durable, layered knowledge that survives compaction — not a transcript summary
 that loses the exact instruction.
@@ -62,7 +62,7 @@ that loses the exact instruction.
 </td>
 <td>
 
-### ⚡ One harness, two surfaces
+### <img src="docs/images/clasp-block.svg" width="14" height="14" alt="" /> One harness, two surfaces
 
 Classic RUN mode and a full IDE share the same engine, session and memory.
 
