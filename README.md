@@ -176,6 +176,39 @@ server decode telemetry — instead of relying on a guessed UI state.
 
 ---
 
+## Measured NInfer performance
+
+These are measured `decode` / **output tokens per second** from CLASP's NInfer
+server log on the current development machine — the same metric the NInfer
+community usually quotes. Prefill and TTFT are listed separately because they
+measure prompt processing, not generation speed.
+
+**Test profile:** RTX 4090 · i9-13900KF · Qwen4-35B-A3B Heretic V2 UD-IQ4_XS ·
+NInfer `--loop-adapter` with **2 passes** · 200K configured context.
+
+| Measurement | Result |
+|---|---|
+| Sustained decode, long generation | **159.8–163.3 tok/s** |
+| 7,714 output tokens | 48.3 s → **163.3 tok/s** |
+| 13,247 output tokens | 84.5 s → **159.8 tok/s** |
+| Observed 5-second decode windows | **118–182 tok/s** |
+| Best short-context decode window | **202.5 tok/s** |
+| Prefill (prompt processing) | **0.94k–5.12k tok/s** depending on prompt/cache |
+| TTFT | **1.1–3.4 s** |
+| DFlash2 draft acceptance | **19–39%** |
+
+For context: an ordinary local agent loop often lands closer to 80–120 tok/s on
+the same class of model. A **sustained ~160 tok/s with a 2-pass recurrent loop**
+is the number worth showing — it is real measured output speed, not a
+prefill-only best case.
+
+**Caveat:** these are this machine's numbers with this model, adapter, context
+and runtime build. They are not a universal benchmark; shorter prompts and
+warm cache produce higher peaks, while long context and sampling changes lower
+the sustained rate.
+
+---
+
 ## Install
 
 ### Windows 10 / 11
@@ -234,6 +267,29 @@ hold itself to the same rule.
 | [SECURITY-AND-LIMITATIONS.md](docs/SECURITY-AND-LIMITATIONS.md) | Guardrails and honest limits |
 | [IDE-MODE-CONTRACT.md](docs/IDE-MODE-CONTRACT.md) | IDE ownership and contracts |
 | [CHANGELOG.md](CHANGELOG.md) | Release history |
+
+---
+
+## Credits
+
+CLASP is the harness. It does not claim authorship of the models, runtimes,
+quantizations or adapters it runs. Credit belongs to their creators.
+
+| Component | Creator / source | Used for |
+|---|---|---|
+| **NInfer / NInfer-all** | [iamwavecut (WaveCut)](https://github.com/iamwavecut/ninfer-all) | Optional high-throughput local runtime on port 8090 |
+| **Looped Qwen4-35B-A3B adapter** | Jason Titus ([sliderforthewin](https://huggingface.co/sliderforthewin/Looped-Qwen4-35B-A3B)), converted and packaged by [WaveCut](https://huggingface.co/WaveCut/Looped-Qwen4-35B-A3B-Adapter-NInfer-v3) | Recurrent-depth adapter (`--loop-adapter`) |
+| **Qwen4 / Qwen3.x / Qwen3-Embedding** | [Qwen team, Alibaba Cloud](https://huggingface.co/Qwen) | Base models and embedding model families |
+| **NInfer Qwen4 packs / Engram** | [WaveCut on Hugging Face](https://huggingface.co/WaveCut) | `.ninfer` model and Engram artifacts, including UD-IQ4_XS and n-gram tables |
+| **Qwen4 Uncensored GGUF** | [AtomicChat](https://huggingface.co/AtomicChat) | Catalog top pick and local quantization |
+| **Qwen3.8 / Qwen3.6 / Qwen3.5 community GGUFs** | [DavidAU](https://huggingface.co/DavidAU), [Unsloth](https://huggingface.co/unsloth), [bartowski](https://huggingface.co/bartowski), and upstream model authors | Featured and fallback catalog models |
+| **llama.cpp** | [ggml-org/llama.cpp](https://github.com/ggml-org/llama.cpp) | Default local GGUF runtime |
+| **Hugging Face Hub** | [Hugging Face](https://huggingface.co) | Model distribution API and download infrastructure |
+| **Electron** | [Electron / OpenJS Foundation](https://www.electronjs.org) | Desktop runtime |
+
+If a model card or repository carries its own license or acceptable-use terms,
+those terms apply to that artifact. CLASP's license applies only to CLASP's own
+code and documentation.
 
 ---
 
