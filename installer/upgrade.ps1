@@ -29,7 +29,7 @@ function Assert-NormalPath([string]$Name) {
 }
 function Assert-PayloadName([string]$Name) {
     # Never use a path from an existing receipt as authority to delete user data.
-    if ($Name -notmatch '^(CLASP\.exe|Uninstall CLASP\.exe|uninstallerIcon\.ico|chrome_(100|200)_percent\.pak|icudtl\.dat|LICENSE\.electron\.txt|LICENSES\.chromium\.html|resources\.pak|snapshot_blob\.bin|v8_context_snapshot\.bin|vk_swiftshader_icd\.json|(d3dcompiler_47|ffmpeg|libEGL|libGLESv2|vk_swiftshader|vulkan-1)\.dll|locales\\[\w-]+\.pak|resources\\(app\.asar|clasp(-cli)?\.cmd|elevate\.exe|design-dna\\[\w-]+\.(json|cjs|js)))\z') {
+    if ($Name -notmatch '^(CLASP\.exe|Uninstall CLASP\.exe|uninstallerIcon\.ico|chrome_(100|200)_percent\.pak|icudtl\.dat|LICENSE\.electron\.txt|LICENSES\.chromium\.html|resources\.pak|snapshot_blob\.bin|v8_context_snapshot\.bin|vk_swiftshader_icd\.json|(d3dcompiler_47|ffmpeg|libEGL|libGLESv2|vk_swiftshader|vulkan-1)\.dll|locales\\[\w-]+\.pak|resources\\(app\.asar|app-update\.yml|clasp(-cli)?\.cmd|elevate\.exe|design-dna\\[\w-]+\.(json|cjs|js)))\z') {
         throw "Unexpected application file: $Name"
     }
 }

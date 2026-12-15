@@ -6,6 +6,18 @@ All notable changes to CLASP are recorded here.
 
 CLASP 0.4.0 for Windows adds an optional local Qwen4 runtime, makes Preview editable and changes how the agent handles interrupted work. The research and memory changes address a common failure in creative work. A model can find a convincing reference, borrow its surface details and miss the interaction that made it useful. CLASP now carries more of the observed behavior into design decisions and checks the result against the current work.
 
+### Clasped Vision on an RTX 4090
+
+The first build left four expert layers in system memory for every request. Moving them onto the GPU for short prompts brought the median time for the same 256-token reply down from **1.93 s to 0.485 s**.
+
+| Test | Result |
+| --- | --- |
+| Short JavaScript prompt, 43 input tokens, four warm repeats per build | **141 → 566 streamed tok/s** from the first Clasped Vision build to this release |
+| Find three codes in one 203,688-token prompt | **3 of 3 correct** in 96.6 s |
+| Read a 1,234 × 810 screenshot | Correctly identified both models and the recommended one in **12.8 s** |
+
+These are separate measurements on Qwen4 35B-A3B Abliterated v3 with DFlash2. The speed comparison covers two builds within 0.4.0 development. [Test prompt, conditions and raw timings](docs/CLASPED-BENCHMARKS.md).
+
 ### Installing or updating
 
 - **Windows x64 desktop** — Download `CLASP.Setup.0.4.0.exe` from this release. Save work and close CLASP before running it. Existing installations update in place. Keep your projects and user configuration. The installer is unsigned, so Windows may show a SmartScreen warning.
@@ -29,8 +41,6 @@ Clasped manages one active model through a common local interface. The selected 
 The [model installer](https://github.com/theonetwoone/CLASP/blob/v0.4.0/clasped/CLASP-Runtime/MODELS.md) lists sizes and licenses before download. It supports a chosen folder, resumable downloads, offline verification and registration of matching existing files. Each profile pins its revisions and SHA-256 digests. Check the exact edition before reusing a GGUF. AtomicChat’s newer split releases have different files.
 
 **Clasped Vision** uses the Abliterated checkpoint’s own vision tower on the CPU. The worker preserves image proportions and supports up to 1,024 merged image tokens per frame. Its 204,800-token window is shared by the prompt, image tokens, tools and output. A short request can keep all 40 expert layers on the GPU. A larger request maps four layers to host memory to make room for the longer cache. Placement changes between requests and clears the affected cache. The separate text profile keeps its 65,536-token window.
-
-**Measured limits** — On one RTX 4090, the elastic worker recovered three markers from the beginning, middle and end of a 203,688-token prompt in 96.6 seconds. It answered text and image requests again after the long turn. In a separate warm test, four repetitions of the same 43-token coding input with 256 output tokens reached a median of 566 streamed tokens/s after first output. Model loading, image encoding, tool use and review add time. These tests measure retrieval and repeated generation. A fresh project can take considerably longer.
 
 The supplied profiles target a single RTX 4090 on Windows. The launcher checks free VRAM, system RAM and Windows commit capacity where applicable. A busy machine may get a smaller cache, slower host or disk placement, or a load refusal. Close other GPU workloads before retrying. Remaining context in the picker is an estimate.
 

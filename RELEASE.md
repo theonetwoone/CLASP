@@ -1,6 +1,6 @@
 # CLASP 0.4.0 for Windows
 
-[Release downloads](https://github.com/theonetwoone/CLASP/releases/tag/v0.4.0) · [Full changelog](CHANGELOG.md) · [Build guide](docs/BUILD-AND-RELEASE.md)
+[Release downloads](https://github.com/theonetwoone/CLASP/releases/tag/v0.4.0) · [Full changelog](CHANGELOG.md) · [Clasped Vision measurements](docs/CLASPED-BENCHMARKS.md) · [Build guide](docs/BUILD-AND-RELEASE.md)
 
 ## Choose a download
 

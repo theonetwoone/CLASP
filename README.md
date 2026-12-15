@@ -4,50 +4,51 @@
 
 # CLASP
 
-**Build it. Verify it. Prove it.**
-
-A local-first coding harness for people who are tired of an agent saying
-“done” before anything was checked.
+A Windows app for working on code with a local or hosted model. Open a project, give the model a task and follow along in Chat or the IDE.
 
 [![Latest release](https://img.shields.io/badge/release-0.4.0-E7FF45?style=for-the-badge&labelColor=0c0d0e)](https://github.com/theonetwoone/CLASP/releases/latest)
 [![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11-E7FF45?style=for-the-badge&labelColor=0c0d0e)](#install)
-[![Local first](https://img.shields.io/badge/local--first-llama.cpp%20%2B%20NInfer-E7FF45?style=for-the-badge&labelColor=0c0d0e)](#local-models)
+[![Local first](https://img.shields.io/badge/local--first-llama.cpp%20%2B%20NInfer%20%2B%20Clasped-E7FF45?style=for-the-badge&labelColor=0c0d0e)](#local-models)
 [![License](https://img.shields.io/badge/license-proprietary%20%C2%B7%20source--available-E7FF45?style=for-the-badge&labelColor=0c0d0e)](LICENSE)
 
-[**Download for Windows**](https://github.com/theonetwoone/CLASP/releases/latest) · [Screenshots](#screenshots) · [Docs](#documentation) · [What's new](#whats-new-in-030)
+[**Download for Windows**](https://github.com/theonetwoone/CLASP/releases/latest) · [Install](#install) · [Screenshots](#screenshots) · [Benchmarks](#benchmarks) · [Clasped](clasped/README.md) · [Changelog](CHANGELOG.md)
 
 </div>
 
 ---
 
-## The workbench, not another chat box
+If a menu breaks on a narrow screen, select it in Live Preview and describe what went wrong. CLASP can trace it back to the source, edit the code and try the menu again at the same width. You can watch the clicks, inspect the diff and check the new screenshot yourself.
 
-CLASP gives a model a real workspace: files, commands, tests, browsers,
-screenshots, memory, research and a finish gate that can say **no**.
+The same session can run your test suite, search the project, work with images in Image Studio and call tools you’ve connected through MCP.
 
-It runs **local GGUF models through llama.cpp** (or a hosted model when that is
-the right tool), treats local inference as a first-class runtime, and binds every
-claim to evidence the host can inspect.
+## Benchmarks
 
-> **The rule:** the model proposes. The host executes. Evidence decides.
-> If the proof is missing, the run continues.
+**566 tok/s on one RTX 4090** with [Clasped Vision](clasped/README.md), the optional local runtime for Qwen4 35B-A3B. The first build kept four expert layers in system memory, even for a short prompt. Letting those layers stay on the GPU brought the same 256-token reply down from **1.93 seconds to 0.485 seconds**.
+
+| What we tried on Qwen4 Abliterated v3 with DFlash2 | What we measured |
+| --- | --- |
+| Generate JavaScript from a 43-token prompt | **141 → 566 tok/s (4.0×)** from the first Clasped Vision build to 0.4.0, median of four warm runs per build |
+| Find three codes in a 203,688-token prompt | **All three correct** in 96.6 seconds with a 204,800-token window |
+| Read a 1,234 × 810 screenshot of the model picker | **12.8 seconds** to name both models and identify the recommended one |
+
+The speed figure covers streamed output after the first token, with reasoning off. The screenshot and long prompt were separate tests. [See the prompt, hardware and all 12 timings](docs/CLASPED-BENCHMARKS.md) or [jump to longer NInfer generations](#ninfer-performance).
+
+## Working in CLASP
 
 <table>
 <tr>
 <td width="50%">
 
-### <img src="docs/images/clasp-block.svg" width="14" height="14" alt="" /> Local-first
+### <img src="docs/images/clasp-block.svg" width="14" height="14" alt="" /> Model choice
 
-Run Qwen4, Qwen3.8 or a smaller local model on your own machine. No cloud round
-trip required for the core loop.
+Run a GGUF file with llama.cpp, use NInfer or connect Clasped. You can also use a hosted provider such as OpenAI, Anthropic, DeepSeek or Gemini.
 
 </td>
 <td width="50%">
 
-### <img src="docs/images/clasp-block.svg" width="14" height="14" alt="" /> Evidence-bound
+### <img src="docs/images/clasp-block.svg" width="14" height="14" alt="" /> Checking a change
 
-A test that was not run, a page that was not rendered, or a file that was not
-inspected is not “done”.
+CLASP records which commands ran and what the browser showed. If a task requires a fresh render, CLASP can send the model back to inspect the latest change.
 
 </td>
 </tr>
@@ -56,15 +57,14 @@ inspected is not “done”.
 
 ### <img src="docs/images/clasp-block.svg" width="14" height="14" alt="" /> Capsule memory
 
-Durable, layered knowledge that survives compaction — not a transcript summary
-that loses the exact instruction.
+Capsules keep project decisions, corrections and links to their sources available when a long conversation gets shortened. You can review what gets saved.
 
 </td>
 <td>
 
-### <img src="docs/images/clasp-block.svg" width="14" height="14" alt="" /> One harness, two surfaces
+### <img src="docs/images/clasp-block.svg" width="14" height="14" alt="" /> Chat and IDE
 
-Classic RUN mode and a full IDE share the same engine, session and memory.
+Switch from a conversation to the editor without starting over. Both views share your session, tools and project memory.
 
 </td>
 </tr>
@@ -72,11 +72,11 @@ Classic RUN mode and a full IDE share the same engine, session and memory.
 
 ---
 
-## See it
+## Screenshots
 
 ![CLASP RUN screen](docs/images/01-run.png)
 
-<p align="center"><em>RUN mode — one task, one loop, visible proof.</em></p>
+<p align="center"><em>RUN mode shows the task, tool calls and results as they come in.</em></p>
 
 | Classic chat | IDE workbench |
 |---|---|
@@ -88,155 +88,79 @@ Classic RUN mode and a full IDE share the same engine, session and memory.
 
 ---
 
-## What makes it different
-
-| | CLASP |
-|---|---|
-| **Finish condition** | Host-verified evidence, not model confidence |
-| **Memory** | Capsules + working set + exact user corrections |
-| **Local models** | Hardware auto-tune, vision projectors, model catalog, portable profiles |
-| **Context** | Block compiler with pressure handling and continuation receipts |
-| **Tools** | Files, shell, browser, screenshots, research, memory, MCP, media |
-| **Corrections** | Stored verbatim, survive compaction and resume |
-| **Interface** | RUN cockpit + IDE with the same engine |
-
----
-
 ## What’s new in 0.4.0
 
-### Work from the reference
+**Edit a page while it’s running.** In Live Preview, choose **Live Edit** and click an element. Shift-click to select more. Try a change, undo it or send the selection and your notes to CLASP. Preview edits are temporary until the change reaches the source files.
 
-CLASP can follow a design hub to the actual project and compare rendered evidence with the work in progress. The review distinguishes visible observations from unsupported claims. A user correction can block promotion of a contradicted verification claim into global memory.
+**Work from a reference.** With research enabled, CLASP can follow a gallery entry to the live site and check how an element responds to hover or scroll. If you supply a screenshot, the model can zoom in on a region. A 3840 × 2160 image fits a 1 MP input at 1333 × 750, and the original stays intact.
 
-### Choose speed, context and image support
+**Pick a model that can see the page.** The model picker shows which profiles accept images, how much context they have and which ones have speed measurements. The optional [Clasped download](clasped/README.md) also works as a standalone local server.
 
-The optional [Clasped Windows runtime](clasped/README.md) runs independently or connects to Chat and IDE. It supports Qwen4 35B A3B through three engines. The Abliterated v3 vision worker uses the checkpoint’s own vision tower. Short requests keep all 40 expert layers on the GPU. Longer requests can use 204,800 tokens with four layers mapped to RAM. This build targets the RTX 4090.
+**Recover interrupted tool calls.** If the connection drops halfway through a file write request, CLASP checks the arguments before running it. It can ask the model to retry within the remaining budget.
 
-The picker separates text-only profiles from image-capable profiles and reports coding measurements only where available. A 3840 × 2160 screenshot fits a 1 MP input at 1333 × 750. Originals stay intact.
-
-### Recover from broken actions
-
-The agent checks incomplete streams and malformed tool batches before executing actions. It can retry within the remaining budget. A model that cannot see screenshots gets an explicit evidence limitation.
-
-### Update an existing installation
-
-Use **Settings → Project → Updates** to enable or disable discovery. Save open work before starting Setup. CLASP 0.4.0 validates the SHA-256 of future installers against the GitHub release asset. Existing 0.3.0 clients use their earlier size check. The installer preserves unrelated files and saves files it replaces in the upgrade recovery folder.
-
-[Read the full 0.4.0 changelog →](CHANGELOG.md)
+[All changes in 0.4.0](CHANGELOG.md) · [Install and upgrade notes](RELEASE.md)
 
 ---
 
 ## Local models
 
-CLASP is built around local inference, not bolted onto it.
+If you already have a GGUF, start with **Models** and llama.cpp. CLASP estimates the context size, GPU layers and thread count for your hardware. For an image-capable GGUF you’ll also need the matching vision projector.
 
-| Pick | Why it is here |
-|---|---|
-| **Qwen4 35B-A3B Uncensored AD Q4_K_M** | Top pick: 35B total / ~3B active MoE, vision, 98K-tested profile |
-| **Qwen3.8 27B Twin Turbo 709 NEO** | Dense 27B quality, vision + thinking |
-| **Qwen3.8 27B Turbo CODER 735-882** | Code-tuned imatrix IQ4_XS |
-| **Qwen3.6 35B-A3B Code imatrix** | Fast MoE coding driver |
-| **LFM2.5-VL 450M / Qwen3.5 0.8B–2B** | Tiny vision and smoke helpers |
-| **Nanbeige4.2 3B** | Fast general model for smaller machines |
+### Qwen4 with Clasped
 
-The catalog is curated and pinned to real Hugging Face repositories and filenames.
-Hardware auto-tune computes the final context, GPU layers, CPU expert layers and
-threads for the machine actually running the app.
+Clasped lets you switch between these Qwen4 35B-A3B profiles on a single RTX 4090. Only one worker runs at a time. Choose **Full profile** for the listed context. A switchable desktop session uses 98,304 tokens across compatible profiles.
 
-### Local embeddings
+| Weights | Engine | Input | Full context |
+| --- | --- | --- | ---: |
+| Abliterated v3 NVFP4 | Clasped Vision | Text and images | 204,800 |
+| Same NVFP4 files | QWEngine | Text | 65,536 |
+| Heretic V2 IQ4_XS | NInfer with the two-pass adapter | Text and images | 204,800 |
+| AtomicChat Q4_K_M | llama.cpp with projector | Text and images | 98,304 |
 
-The Model Manager detects installed embedding families such as **Qwen3-Embedding,
-Nomic, EmbeddingGemma, BGE, E5 and GTE**. Local embeddings improve semantic
-memory and know-how retrieval; they do not change model generation by themselves.
-If a cloud embedding provider is active, the app says so and keeps the local
-component optional.
+The [model guide](clasped/CLASP-Runtime/MODELS.md) lists the exact files and disk space for each profile. You can register matching files you already have.
 
-### NInfer boost
+### Other local models
 
-NInfer is an optional second local runtime on its own port, with the Qwen4
-Heretic `.ninfer` packs, DFlash2/MTP and a recurrent loop adapter. The loop
-state is reported from the server log — `LOOP ×N ACTIVE`, layer visits and
-server decode telemetry — instead of relying on a guessed UI state.
+The catalog also includes Qwen3.8 27B Twin Turbo and Turbo CODER, Qwen3.6 35B-A3B Code, Nanbeige4.2 3B and smaller models such as LFM2.5-VL 450M and Qwen3.5 0.8B–2B.
 
----
+For searching project memory by meaning, Model Manager can use local embeddings from Qwen3-Embedding, Nomic, EmbeddingGemma, BGE, E5 or GTE. You can run CLASP without a separate embedding model.
 
-## Measured NInfer performance
+### NInfer performance
 
-These are measured `decode` / **output tokens per second** from CLASP's NInfer
-server log on the current development machine — the same metric the NInfer
-community usually quotes. Prefill and TTFT are listed separately because they
-measure prompt processing, not generation speed.
+These earlier measurements come from NInfer’s server log on an RTX 4090 and i9-13900KF. We used Qwen4 Heretic V2 UD-IQ4_XS with DFlash2, a 200K context setting and two passes through the recurrent adapter. The log shows when the loop is active.
 
-**Test profile:** RTX 4090 · i9-13900KF · Qwen4-35B-A3B Heretic V2 UD-IQ4_XS ·
-NInfer `--loop-adapter` with **2 passes** · 200K configured context.
+| Server measurement | Observed range |
+| --- | ---: |
+| Sustained decode on long replies | **159.8–163.3 tok/s** |
+| Five-second decode windows | 118–182 tok/s |
+| Prompt processing | 940–5,120 tok/s |
+| Time to first token | 1.1–3.4 s |
+| DFlash2 draft acceptance | 19–39% |
 
-| Measurement | Result |
-|---|---|
-| Sustained decode, long generation | **159.8–163.3 tok/s** |
-| 7,714 output tokens | 48.3 s → **163.3 tok/s** |
-| 13,247 output tokens | 84.5 s → **159.8 tok/s** |
-| Observed 5-second decode windows | **118–182 tok/s** |
-| Best short-context decode window | **202.5 tok/s** |
-| Prefill (prompt processing) | **0.94k–5.12k tok/s** depending on prompt/cache |
-| TTFT | **1.1–3.4 s** |
-| DFlash2 draft acceptance | **19–39%** |
-
-For context: an ordinary local agent loop often lands closer to 80–120 tok/s on
-the same class of model. A **sustained ~160 tok/s with a 2-pass recurrent loop**
-is the number worth showing — it is real measured output speed, not a
-prefill-only best case.
-
-**Caveat:** these are this machine's numbers with this model, adapter, context
-and runtime build. They are not a universal benchmark; shorter prompts and
-warm cache produce higher peaks, while long context and sampling changes lower
-the sustained rate.
+The NInfer runs used a different checkpoint, longer replies and a second pass through part of the network. For a direct comparison of memory layouts on the same prompt, use the [Clasped Vision measurements](docs/CLASPED-BENCHMARKS.md).
 
 ---
 
 ## Install
 
-### Windows 10 / 11
+### Windows 10 or 11, x64
 
-1. Open the [latest release](https://github.com/theonetwoone/CLASP/releases/latest).
-2. Download **CLASP.Setup.0.4.0.exe**.
-3. Run it. Choose an install folder (fresh install) or let it update the existing
-   installation in place.
-4. Launch **CLASP**, open **MODELS**, and install or select a model.
+1. Download **CLASP.Setup.0.4.0.exe** from [Releases](https://github.com/theonetwoone/CLASP/releases/tag/v0.4.0). The installer is unsigned, so Windows may show a SmartScreen warning. Compare the download with `SHA256SUMS.txt` on the release page.
+2. Save your work, close CLASP if it’s open and run Setup. For an upgrade, use the same Windows account. Setup keeps your settings and saves copies of replaced application files in `.clasp-upgrades`.
+3. Open **Models** and select a local model or a hosted provider. You can change automatic update checks under **Settings → Project → Updates**.
 
-The installer is currently **unsigned**; Windows SmartScreen may warn. Verify the
-download against the release’s SHA-256 when available.
+**Optional Clasped setup.** Download **Clasped-0.4.0-windows-x64.zip** separately. Install Python 3.12 x64, extract the ZIP to `%LOCALAPPDATA%\Clasped` and run `Setup.cmd`. Choose where your models live. Restart CLASP and select **Models → Clasped → Load & Use**, or run `Clasped.cmd` on its own. [Full setup instructions](clasped/README.md)
 
-### From source
+### Build from source
+
+On Windows with Node.js 22.3 or later and the [Windows build prerequisites](docs/BUILD-AND-RELEASE.md) installed, run these commands from the repository root.
 
 ```powershell
 npm ci
-npm run build
 npm run dist
 ```
 
-Outputs:
-
-```text
-release/CLASP Setup 0.4.0.exe   Windows installer
-release/win-unpacked/CLASP.exe  Unpacked app
-```
-
----
-
-## Built to be checked
-
-CLASP’s own release gate covers:
-
-- **69** core check suites
-- **13/13** gap-closure checks
-- **53/53** UI smoke checks
-- **13/13** MCP dev self-test checks
-- offline contract checks
-- model-profile and model-manager UI checks
-- fresh install, in-place update, shortcuts, context menus, PATH and uninstall
-
-A claim about a build should come with a result you can inspect. CLASP tries to
-hold itself to the same rule.
+This produces `release/CLASP Setup 0.4.0.exe` and an unpacked app at `release/win-unpacked/CLASP.exe`. The [build guide](docs/BUILD-AND-RELEASE.md) covers the test commands and packaging checks.
 
 ---
 
@@ -244,11 +168,11 @@ hold itself to the same rule.
 
 | Document | What it covers |
 |---|---|
-| [METHOD-AND-FEATURES.md](docs/METHOD-AND-FEATURES.md) | How the harness thinks and what it implements |
+| [METHOD-AND-FEATURES.md](docs/METHOD-AND-FEATURES.md) | How CLASP runs a task |
 | [ARCHITECTURE.md](docs/ARCHITECTURE.md) | Components, data flow and invariants |
 | [MODEL-MANAGER.md](docs/MODEL-MANAGER.md) | Local models, embeddings and portable profiles |
 | [BUILD-AND-RELEASE.md](docs/BUILD-AND-RELEASE.md) | Build, verify, package and publish |
-| [SECURITY-AND-LIMITATIONS.md](docs/SECURITY-AND-LIMITATIONS.md) | Guardrails and honest limits |
+| [SECURITY-AND-LIMITATIONS.md](docs/SECURITY-AND-LIMITATIONS.md) | Permissions and known limitations |
 | [IDE-MODE-CONTRACT.md](docs/IDE-MODE-CONTRACT.md) | IDE ownership and contracts |
 | [CHANGELOG.md](CHANGELOG.md) | Release history |
 
@@ -256,8 +180,7 @@ hold itself to the same rule.
 
 ## Credits
 
-CLASP is the harness. It does not claim authorship of the models, runtimes,
-quantizations or adapters it runs. Credit belongs to their creators.
+CLASP relies on the work of the runtime developers, model authors and maintainers listed below.
 
 | Component | Creator / source | Used for |
 |---|---|---|
@@ -293,9 +216,3 @@ The license additionally protects the capsule/abstraction architecture and
 prohibits using CLASP or its outputs to train, fine-tune or distill models.
 
 See [LICENSE](LICENSE) for the full terms.
-
-<div align="center">
-
-**CLASP** · built for the next piece of evidence.
-
-</div>
