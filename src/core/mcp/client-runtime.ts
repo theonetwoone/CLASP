@@ -185,7 +185,12 @@ export class McpClientManager {
   listLive(): string[] { return [...this.live].filter(([, entry]) => !entry.dirty).map(([name]) => name); }
   tools(name: string): McpRemoteToolInfo[] { const entry = this.live.get(name); return entry && !entry.dirty ? structuredClone(entry.server.tools) : []; }
   instructions(name:string):string{return this.live.get(name)?.client.getInstructions()?.slice(0,8000)||"";}
-  hasTool(name: string, tool: string, hash?: string): boolean { return this.tools(name).some(t => t.name === tool && (!hash || t.schemaHash === hash)); }
+  hasTool(name: string, tool: string, hash?: string): boolean {
+    // Called for every advertised tool. Inspect the live snapshot without cloning
+    // the entire server catalogue once per schema.
+    const entry = this.live.get(name);
+    return !!entry && !entry.dirty && entry.server.tools.some(t => t.name === tool && (!hash || t.schemaHash === hash));
+  }
   private touch(entry: LiveEntry): void {
     clearTimeout(entry.idle);
     if (!entry.users) entry.idle = setTimeout(() => { if (this.live.get(entry.server.name) === entry) void this.disconnect(entry.server.name); }, 300_000);

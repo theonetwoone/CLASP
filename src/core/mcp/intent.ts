@@ -81,7 +81,7 @@ export function looksLikeReverseEngineeringAsk(text: string): boolean {
 /**
  * Servers that are reversing backends by identity, without inspecting their tool list.
  *
- * `unified` is the locally installed aggregator (`C:\Users\fotog\Documents\unified-mcp`) that fronts
+ * `unified` is the locally installed aggregator (`C:\Users\example-user\Documents\unified-mcp`) that fronts
  * REA, IDA, Ghidra, ILSpy and Cpp2IL. It is named here so a reversing ask still grants it when its
  * tool snapshot is stale or not yet probed — discovery from tool names (below) covers every other
  * server, including a renamed or additional aggregator.

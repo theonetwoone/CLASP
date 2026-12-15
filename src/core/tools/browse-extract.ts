@@ -77,6 +77,7 @@ export function formatBrowseReport(opts: {
   url: string;
   display: string;
   finalUrl: string;
+  statusCode?: number;
   title: string;
   mirrored: boolean;
   focusNote?: string | null;
@@ -103,6 +104,8 @@ export function formatBrowseReport(opts: {
   sessionNote?: string;
   /** Measured design values from the live document (CSS-declaration shaped). */
   designProbe?: string;
+  /** Element-level measurements from visual browsing only. */
+  designObservation?: string;
   /** Measured scroll/motion experience: stages, animations, scroll-linked changes. */
   experience?: string;
   /** Elements the user selected in assisted inspect. */
@@ -146,12 +149,21 @@ export function formatBrowseReport(opts: {
     `Requested: ${opts.url}`,
     `Target: ${opts.display}`,
     `Final: ${opts.finalUrl}`,
+    opts.statusCode ? "Main document HTTP " + opts.statusCode : null,
     `Title: ${opts.title || "(none)"}`,
     opts.mirrored
       ? "Live sandbox: mirrored — user can see this page in VIEW / CLASP Live."
       : "Live sandbox: not mirrored (no http preview or openPath unavailable).",
     opts.focusNote || null,
     "",
+    ...(opts.captureShots && opts.designObservation
+      ? [
+          "## ELEMENTS IN THE PRIMARY VIEWPORT (page data)",
+          opts.designObservation,
+          "Change records sampled differences. Declared transitions and keyframes alone do not prove a trigger or interaction.",
+          "",
+        ]
+      : []),
     ...runtimeLines,
     // Interaction evidence belongs next to the state it produced: a shot or a
     // text dump taken after actions shows the acted-on page, and one taken after
@@ -189,7 +201,7 @@ export function formatBrowseReport(opts: {
       ? [
           "## DESIGN PROBE (measured from this page's live styles)",
           opts.designProbe,
-          "Use these values, name the source you took them from, and state what you are NOT copying.",
+          "Explain how the measured choices work together. Adapt only what serves this task and attribute the observation to this page.",
           "",
         ]
       : []),

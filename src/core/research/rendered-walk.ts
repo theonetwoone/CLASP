@@ -427,19 +427,7 @@ export async function runRenderedResearchWalk(opts: {
   }
 
   const cfg = effortConfig(opts.effort);
-  /**
-   * AN EXPLICIT `maxSteps` IS THE CALLER'S DECISION; EFFORT ONLY SUPPLIES THE DEFAULT.
-   *
-   * This read `Math.min(cfg.steps, opts.maxSteps ?? cfg.steps)`, so effort was a CEILING and the
-   * caller could never ask for more than compact/standard/detailed allowed (2/4/6). MEASURED: the
-   * `research_walk` tool boundary had already been widened to accept 1–12 steps, and this line
-   * silently clamped a request for 12 back down to 4 — the tool promised depth it could not deliver,
-   * which is the same "the number contradicts the tool" shape as the old page cap. The owner's
-   * requirement was explicit: *"we dont limit ourselfs to only a few pages if they dont yield any good
-   * results"*.
-   *
-   * Effort still sets the default when the caller says nothing, so no existing call changes behaviour.
-   */
+  // Respect explicit maxSteps. Derive a default from effort only if the caller omits it.
   const maxSteps = Math.max(
     1,
     Math.floor(Number(opts.maxSteps) > 0 ? Number(opts.maxSteps) : cfg.steps),

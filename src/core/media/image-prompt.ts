@@ -3,8 +3,8 @@
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { ChatImageAttachment, Provider } from "../providers/types";
-import { downscaleImageFileForVision } from "./image-resize";
+import { Provider } from "../providers/types";
+import { fileForVision, imageDimensions } from "./image-resize";
 
 export interface LayeredImagePrompt {
   /** B0 cue — shortest trigger phrase for when this visual applies. */
@@ -51,37 +51,20 @@ export async function analyzeImageToLayeredPrompt(
   absPath: string,
   goal?: string,
 ): Promise<LayeredImagePrompt> {
-  if (!provider.capabilities().vision) {
+  if (!provider.capabilities().vision || provider.capabilities().facts?.vision?.value===false) {
     throw new Error(
       "image distillation needs a vision-capable provider — enable vision in SETUP",
     );
   }
   if (!fs.existsSync(absPath)) throw new Error(`image not found: ${absPath}`);
   const work = fs.mkdtempSync(path.join(os.tmpdir(), "clasp-vision-"));
-  let scaledPath = absPath;
-  let mime = "image/jpeg";
   try {
-    const scaled = await downscaleImageFileForVision(absPath, work);
-    scaledPath = scaled.path;
-    mime = scaled.mime;
-  } catch (err) {
-    fs.rmSync(work, { recursive: true, force: true });
-    throw new Error(
-      `vision downscale to 512px failed (${err instanceof Error ? err.message : String(err)}). ` +
-        "Install ffmpeg (same as video ingest) so images are resized before vision.",
-    );
-  }
-  try {
-    const data = fs.readFileSync(scaledPath).toString("base64");
-    const att: ChatImageAttachment = {
-      mime,
-      data,
-      name: path.basename(absPath),
-    };
+    const att = await fileForVision(absPath, work, provider);
+    const size = imageDimensions(Buffer.from(att.data,"base64"));
     const user =
       (goal ? `Goal: ${goal}\n` : "") +
       `Distill this image into layered B0/B1/B2 image-prompt JSON. Path: ${absPath} ` +
-      `(vision payload resized to max 512px).`;
+      (size ? "(vision payload " + size.width + "×" + size.height + " px)." : "");
     const result = await provider.chat(
       [
         { role: "system", content: LAYER_SYSTEM },

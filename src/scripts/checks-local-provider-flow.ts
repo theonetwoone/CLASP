@@ -46,7 +46,7 @@ export async function runLocalProviderFlowCheck(check: CheckFn): Promise<void> {
   const priorHome = process.env.CLASP_HOME;
   process.env.CLASP_HOME = path.join(root, ".host");
   try {
-    // Regression from run_mv19fx6a_2pftk0: three rendered references were
+    // Regression from run_example_2f9dc4: three rendered references were
     // resent after the model completed its visual observation, at ~3 tok/s.
     const image = (name: string) => ({ name, mime: "image/jpeg", data: Buffer.from(name).toString("base64") });
     const captures: ChatMessage[] = ["maria", "twks", "edolus"].map(name => ({ role: "user", content: `Rendered reference ${name}`, visionEvidencePaths: [`${name}.png`], attachments: [image(name)] }));
@@ -114,15 +114,20 @@ export async function runLocalProviderFlowCheck(check: CheckFn): Promise<void> {
         throw cancel.signal.reason;
       },
     };
+    const pending: ChatMessage[] = [{role:"user", content:"oldest host frame", visionEvidencePaths:["queued.png"], attachments:[image("queued")]}, ...captures];
+    const pendingBefore = JSON.stringify(pending);
     const cancelled = await runInterruptedAgent({ task: "Create a small text file.", projectRoot: cancelRoot, provider: interruptedProvider, registry: cancelRegistry,
       config: { ...DEFAULT_CONFIG, provider: { ...DEFAULT_CONFIG.provider, provider: "llamacpp", model: "offline-regression" }, adaptiveTaskLoop: false, intentClarify: "off", brainJudgment: "off" },
-      systemPrompt: "", approval: async () => "allow", emitter: cancelEmitter, signal: cancel.signal, maxIterations: 1, intentClarify: "off", brainJudgment: "off", priorMessages: captures });
+      systemPrompt: "", approval: async () => "allow", emitter: cancelEmitter, signal: cancel.signal, maxIterations: 1, intentClarify: "off", brainJudgment: "off", priorMessages: pending });
     const cancelLedger = fs.readFileSync(path.join(cancelRoot, ".clasp", "runs", cancelled.runId, "ledger.jsonl"), "utf8").trim().split("\n").map(line => JSON.parse(line));
     const partial = cancelLedger.find(row => row.kind === "assistant.chunk" && row.data.complete === false);
     check("real loop cancellation preserves the final native progress receipt", cancelled.stopReason === "cancelled" && partial?.data.partialToolCalls?.[0]?.argumentCharacters === 800);
     check("cancelled native arguments never become filesystem tool actions", !cancelLedger.some(row => row.kind === "tool.running") && !fs.existsSync(path.join(cancelRoot, "probe.txt")));
     check("real loop surfaces native argument progress to the UI", statuses.some(message => /generating write_file arguments.*500 characters/.test(message)));
-    check("real local dispatch queues host frames and cancellation never consumes them", sentCaptureNames.join(",") === "edolus" && !cancelLedger.some(row => row.kind === "context.images-observed") && JSON.stringify(captures) === original);
+    check("real local dispatch queues host frames and cancellation never consumes them",
+      sentCaptureNames.join(",") === "maria,twks,edolus" &&
+      cancelLedger.some(row => row.kind === "context.images-released" && row.data.released === 1 && row.data.retained === 3) &&
+      !cancelLedger.some(row => row.kind === "context.images-observed") && JSON.stringify(pending) === pendingBefore && JSON.stringify(captures) === original);
 
     const ctx: ToolContext = { root, runId: "local-flow", approval: async () => "allow", checkpoints: new CheckpointStore(root) };
     const shell = new Registry();
@@ -331,7 +336,7 @@ check("skipping family tuning retains the managed Qwen native-tool template", ma
     check("observed framework server renders the inferred route rather than source code", rendered.ok && visited === "http://localhost:3000/" && viewports.join() === "narrow", visited);
     /**
      * A DEV-SERVER PROJECT'S index.html IS NOT RENDER EVIDENCE BEFORE ITS SERVER EXISTS.
-     * MEASURED (`run_mwwkjqha_dx9kbb`): the model checked `index.html` while Vite was
+     * MEASURED (`run_example_9f6b8f`): the model checked `index.html` while Vite was
      * started too late; a file:// capture of a module app shows an unstyled page. The
      * tool must refuse and name the exact recovery (start the server, inspect the URL).
      */
@@ -356,7 +361,7 @@ check("skipping family tuning retains the managed Qwen native-tool template", ma
     fs.rmSync(viteRoot, { recursive: true, force: true });
     /**
      * A STATIC HTML ENTRY IS NOT A RENDERED APP WHEN A DEV SERVER IS RUNNING.
-     * MEASURED (`run_mwwkjqha_dx9kbb`, 2026-11-25): `inspect_artifact {path:"index.html"}`
+     * MEASURED (`run_example_9f6b8f`, 2026-11-25): `inspect_artifact {path:"index.html"}`
      * captured file://index.html of a Vite app after `npm run dev` was READY, showed an
      * unstyled page, and the model rewrote the stylesheet four times chasing that false
      * negative. With a remembered app URL the same call must inspect the served page.
@@ -374,7 +379,7 @@ check("skipping family tuning retains the managed Qwen native-tool template", ma
     );
     /**
      * DEV-SERVER FAILURES ARE RENDER EVIDENCE.
-     * MEASURED (`run_mwwkjqha_dx9kbb`): Vite printed `[postcss] … hero.css Unknown
+     * MEASURED (`run_example_9f6b8f`): Vite printed `[postcss] … hero.css Unknown
      * word opacity` on every request while `inspect_artifact` reported zero runtime
      * errors; the model polished CSS for ten minutes against a broken page. The
      * newest background log must be parsed into the tool result and into data.
@@ -399,12 +404,14 @@ check("skipping family tuning retains the managed Qwen native-tool template", ma
     fs.mkdirSync(path.join(diagnosticsRoot, ".clasp"), { recursive: true });
     fs.writeFileSync(
       path.join(diagnosticsRoot, ".clasp", "background-a.log"),
-      "\u001b[31m[vite] Internal server error: [postcss] Unknown word opacity\u001b[39m\nError: Failed to resolve import './missing.js'\n",
+      "\u001b[31m[vite] Internal server error: [postcss] Unknown word opacity\u001b[39m\n\u001b[31m[vite] Internal server error: [postcss] Unknown word opacity\u001b[39m\nError: Failed to resolve import './missing.js'\n",
     );
     const parsed = readDevServerDiagnostics(diagnosticsRoot);
     check(
       "dev-server diagnostics strip ANSI, capture compile errors and dedupe",
-      !!parsed && parsed.errorCount >= 1 && parsed.errors[0].includes("Internal server error") &&
+      !!parsed && parsed.errorCount === 2 &&
+        parsed.errors[0] === "Error: Failed to resolve import './missing.js'" &&
+        parsed.errors[1] === "[vite] Internal server error: [postcss] Unknown word opacity" &&
         formatDevServerDiagnostics(parsed).includes("DEV SERVER IS FAILING"),
       JSON.stringify(parsed?.errors?.[0]),
     );
@@ -497,7 +504,7 @@ check("skipping family tuning retains the managed Qwen native-tool template", ma
     check("a failed second patch leaves all original bytes intact", !atomic.ok && fs.readFileSync(cssPath, "utf8") === "first\r\nlast\r\n");
     /**
      * EDIT-RELIABILITY LAYER (local runs): whitespace-drift oldText, line-range edits
-     * without a hash, and the CSS structural guard. MEASURED (`run_mwwlczga_zkjmsn`,
+     * without a hash, and the CSS structural guard. MEASURED (`run_example_de0bbc`,
      * 2026-11-25): `at50% 40%` vs `at 50% 40%` failed exact matching, and a truncated
      * newText left main.js unparsable (auto-reverted). The local path must absorb the
      * whitespace class, never require a hash for an explicit range, and refuse a
@@ -590,6 +597,10 @@ check("skipping family tuning retains the managed Qwen native-tool template", ma
     const states = envelopes.slice(0, 2).map(messages => messages.at(-1)?.content || "");
     check("real local turns retain a stable system prefix across changing observations", prefixes.length === 2 && prefixes[0] === prefixes[1], JSON.stringify({ calls: prefixes.length, lengths: prefixes.map(text => text?.length) }));
     check("current local notebook reaches each request after history and updates", states.length === 2 && states.every(text => text.startsWith("[CLASP CURRENT RUN STATE")) && states[0] !== states[1], JSON.stringify(states.map(text => text.length)));
+    check("one-turn budget reminder survives only in the first changing tail", states[0]?.includes("About 1 model turn(s)") && !states[1]?.includes("model turn(s) remain") && prefixes.every(text => !text.includes("model turn(s) remain")));
+    check("a README comparison cannot bind the unrelated index.html snapshot or edit target",
+      fs.existsSync(path.join(root, "index.html")) && prefixes.length === 2 &&
+      [...prefixes,...states].every(text => !text.includes("IDENTIFIED WORKDIR ARTIFACT") && !text.includes("index.html")));
     const persisted = fs.readFileSync(path.join(root, ".clasp", "runs", loopRun.runId, "ledger.jsonl"), "utf8");
     check("real local read turns incur no redundant progress reflection", !persisted.includes('"purpose":"progress-reflection"'));
 
@@ -721,7 +732,10 @@ check("no-effect attempts remain visible in the durable ledger", stalledRows.fil
 
       const noEffectRegistry = new Registry(); registerFsTools(noEffectRegistry); registerFinishTool(noEffectRegistry, () => undefined);
       const noEffect = await runAgent({ task: "Update the contact requirements when needed.", projectRoot: runRoot, provider: fixtureProvider(name, [{ name: "write_file", arguments: { path: "README.md", content: "fixed contact form\nsecond line\n" } }]), registry: noEffectRegistry, config: loadConfig(runRoot), systemPrompt: "Apply only useful changes.", approval: async () => "allow", emitter: new Emitter(), maxIterations: 20, intentClarify: "off", adaptiveTaskLoop: true });
-      check(`${name}: unchanged writes cannot fake mutation or reset replay recovery`, noEffect.stopReason === "incomplete" && noEffect.summary.includes("unchanged actions six times") && !noEffect.workspaceMutated && noEffect.iterations < 10, noEffect.summary);
+      check(`${name}: unchanged writes cannot fake mutation or reset replay recovery`, noEffect.stopReason === "incomplete" &&
+        !noEffect.workspaceMutated && noEffect.iterations < 10 && (name === "llamacpp"
+          ? noEffect.iterations === 6 && noEffect.summary.includes("write_file on README.md produced no change 6 times in a row")
+          : noEffect.summary.includes("unchanged actions six times")), noEffect.summary);
 
       let installs = 0;
       const installRegistry = new Registry(); registerFinishTool(installRegistry, () => undefined);

@@ -18,7 +18,7 @@ import {
   isRemoteSkillSource,
   normalizeSkillImportSource,
 } from "../context/skill-source";
-import { findSkill, forgetSkill, loadSkill, saveSkill, skillRoots } from "../context/skills";
+import { findSkill, forgetSkill, loadSkill, readSkillReference, saveSkill, skillRoots } from "../context/skills";
 import {
   foldDeprecatedContext,
   newCapsuleId,
@@ -59,12 +59,12 @@ export function registerSkillTools(
     description:
       "Load the full content of a saved skill by name (the ## SKILLS block is " +
       "only an index). Returns SKILL.md and reference filenames. Pass reference " +
-      "to read one listed sibling file, including built-in files outside the project.",
+      "to read one listed file by its exact relative path, including references/ inside a skill.",
     parameters: {
       type: "object",
       properties: {
         name: { type: "string", description: "skill name from the ## SKILLS index" },
-        reference: { type: "string", minLength: 1, description: "optional: exact sibling filename listed by skill_load" },
+        reference: { type: "string", minLength: 1, description: "optional: exact reference path listed by skill_load" },
       },
       required: ["name"],
     },
@@ -77,22 +77,14 @@ export function registerSkillTools(
       if (!skill) return { ok: false, output: "", error: `skill "${summary.name}" has no SKILL.md` };
       if (args.reference !== undefined) {
         const reference = str(args.reference);
-        // Only a listed sibling of the winning skill is readable. Never turn
-        // this into a general filesystem escape from the project's boundary.
-        if (!reference || /[/\\:]/.test(reference) || !skill.references.includes(reference)) {
-          return { ok: false, output: "", error: `reference must be a listed sibling filename for skill "${summary.name}"`, data: { references: skill.references } };
+        if (!reference || !skill.references.includes(reference)) {
+          return { ok: false, output: "", error: `reference must match a listed path for skill "${summary.name}"`, data: { references: skill.references } };
         }
         if (isSecretPath(reference)) return { ok: false, output: "", error: SECRET_PATH_REFUSAL };
         try {
-          const folder = fs.realpathSync(summary.path);
-          const file = fs.realpathSync(path.join(summary.path, reference));
-          if (path.dirname(file) !== folder) {
-            return { ok: false, output: "", error: "skill reference resolves outside its skill folder" };
-          }
-          if (isSecretPath(path.basename(file))) return { ok: false, output: "", error: SECRET_PATH_REFUSAL };
           return {
             ok: true,
-            output: fs.readFileSync(file, "utf8"),
+            output: readSkillReference(skill,reference),
             data: { name: summary.name, location: summary.location, reference, references: skill.references },
           };
         } catch (error) {

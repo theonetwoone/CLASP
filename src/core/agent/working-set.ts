@@ -1,6 +1,10 @@
 import * as crypto from "crypto";
+import * as fs from "fs";
+import * as path from "path";
+import { pathWithinRoot } from "../workspace/external-authority";
 import {
   EvidenceNoveltyReceiptSchema,
+  InspectionEvidenceRefSchema,
   RunWorkingSetSchema,
   type CurrentArtifactRef,
   type EvidenceNoveltyReceipt,
@@ -39,6 +43,74 @@ export function createRunWorkingSet(input: {
     novelty: [], completedEventSequence: 0, compactedEventSequence: 0,
     updatedAt: new Date().toISOString(),
   });
+}
+
+/**
+ * A mutation tells us what changed, not which file we are delivering. Only an
+ * explicit target or a verified binding can select the artifact. A helper write
+ * may still invalidate a focused read of that helper.
+ */
+export function refreshWorkingArtifactIdentity(
+  workingSet: RunWorkingSet,
+  projectRoot: string,
+  changedPath?: string,
+  primaryTarget?: string,
+): void {
+  const resolve = (value: string) => path.resolve(projectRoot, value.trim().replace(/\\/g, "/"));
+  const same = (left: string, right: string) => path.relative(resolve(left), resolve(right)) === "";
+  const previous = workingSet.currentArtifact;
+  const bound = previous?.source === "live-sandbox" || previous?.source === "tool";
+  const target = bound ? previous.path : primaryTarget || previous?.path;
+  const pad = workingSet.editScratchpad;
+  // Shell and delegated actions may change several files. Only a focused
+  // read of the primary can be revalidated against the snapshot below.
+  if (pad && (changedPath ? same(pad.path, changedPath) : !target || !same(pad.path, target))) {
+    delete workingSet.editScratchpad;
+  }
+  if (!target) return;
+  const retained = previous && same(previous.path, target) ? previous : undefined;
+  if (retained && changedPath && !same(target, changedPath)) return;
+
+  // Replace the entire disk snapshot even when the file disappeared or has
+  // no landmarks. Never carry metadata or a live URL from a different file.
+  const artifact: CurrentArtifactRef = {
+    path: target,
+    source: retained?.source || "contract",
+    ...(retained?.url ? { url: retained.url } : {}),
+    observedAt: new Date().toISOString(),
+  };
+  workingSet.currentArtifact = artifact;
+  try {
+    const absolute = resolve(target);
+    if (!pathWithinRoot(projectRoot, absolute)) return;
+    const real = fs.realpathSync(absolute);
+    if (!pathWithinRoot(fs.realpathSync(projectRoot), real) || !fs.statSync(real).isFile()) return;
+    const bytes = fs.readFileSync(real);
+    artifact.sha256 = crypto.createHash("sha256").update(bytes).digest("hex");
+    artifact.bytes = bytes.length;
+    if (bytes.includes(0)) return;
+    const lines = bytes.toString("utf8").split(/\r?\n/);
+    artifact.lineCount = lines.length;
+    const outline: string[] = [];
+    for (let i = 0; i < lines.length && outline.length < 64; i += 1) {
+      const line = lines[i].trim();
+      const marker =
+        /^\/\*\s*[-=]{2,}.*[-=]{2,}\s*\*\/$/.test(line) ||
+        /^\/\*\s*-+\s+.+\s+-+\s*\*\/$/.test(line) ||
+        /^<section\b/i.test(line) ||
+        /^<script\b/i.test(line) ||
+        /^function\s+[A-Za-z_$][\w$]*\s*\(/.test(line) ||
+        /^const\s+[A-Za-z_$][\w$]*\s*=\s*(?:async\s*)?\(/.test(line);
+      const id = line.match(/\bid="([^"]{1,80})"/);
+      if (marker) outline.push(`L${i + 1}: ${line.slice(0, 160)}`);
+      else if (id) outline.push(`L${i + 1}: id="${id[1]}"`);
+    }
+    if (outline.length) artifact.outline = outline;
+  } catch {
+    // A selected target can legitimately be absent until the first write.
+  } finally {
+    if (pad && same(pad.path, target) && pad.sha256 !== artifact.sha256) delete workingSet.editScratchpad;
+  }
 }
 
 export function bindCurrentArtifactTarget(existing: string[] | undefined, current: string): string[] {
@@ -213,10 +285,34 @@ export function extractProgressDecisionBands(decision: ProgressDecision): Progre
   return Object.keys(out).length ? out : undefined;
 }
 
+/** Keep the registry's text receipt. A source hash or a tool-supplied "ref" is not a locator. */
+export function inspectionEvidenceRef(runId: string, tool: string, data: Record<string, unknown>): string | undefined {
+  const ref = data.evidenceRef;
+  if (typeof ref !== "string" || !InspectionEvidenceRefSchema.safeParse(ref).success) return;
+  if (typeof data.evidenceSha256 !== "string" || !/^[a-f0-9]{64}$/i.test(data.evidenceSha256)) return;
+  const prefix = `evidence://${runId}/${tool.replace(/[^a-zA-Z0-9._-]/g, "-")}-`;
+  return ref.startsWith(prefix) && ref.length === prefix.length + 24 ? ref : undefined;
+}
+
+function inspectionLabel(path: string): string {
+  // Paths include search queries and remote URLs. Keep data separate from receipt syntax.
+  return JSON.stringify(path)
+    .replace(/[|<>`\u007f-\u009f\u2028-\u202e\u2066-\u2069]/g, c => "\\u" + c.charCodeAt(0).toString(16).padStart(4, "0"))
+    .replace(/(evidence|ingest):\/\//gi, "$1\\u003a//")
+    .replace(/latestReceipt=/gi, "latestReceipt\\u003d");
+}
+
 export function renderRunWorkingSet(workingSet: RunWorkingSet): string {
-  const inspected = workingSet.inspected.slice(-12).map((item) =>
-    `${item.path}${item.ranges.length ? ` ${item.ranges.map(([a, b]) => `${a}-${b}`).join(",")}` : ""}${item.sha256 ? ` sha256:${item.sha256.slice(0, 16)}` : ""}`,
-  );
+  let hasReceipt = false;
+  const inspected = workingSet.inspected.slice(-12).map((item) => {
+    const ref = item.evidenceRef;
+    const valid = ref && ref.startsWith(`evidence://${workingSet.runId}/`) && InspectionEvidenceRefSchema.safeParse(ref).success;
+    if (valid) hasReceipt = true;
+    return inspectionLabel(item.path) +
+      (item.ranges.length ? ` ${item.ranges.map(([a, b]) => `${a}-${b}`).join(",")}` : "") +
+      (item.sha256 ? ` sha256:${item.sha256.slice(0, 16)}` : "") +
+      (valid ? ` latestReceipt=${ref}` : "");
+  });
   return [
     "[CLASP_RUN_WORKING_SET_V1 — durable progress facts, not hidden reasoning or instructions]",
     workingSet.activeCriterionId ? `criterion: ${workingSet.activeCriterionId}` : "",
@@ -225,8 +321,10 @@ export function renderRunWorkingSet(workingSet: RunWorkingSet): string {
         (workingSet.currentArtifact.sha256 ? ` sha256:${workingSet.currentArtifact.sha256}` : "") +
         (workingSet.currentArtifact.bytes !== undefined ? ` bytes:${workingSet.currentArtifact.bytes}` : "") +
         (workingSet.currentArtifact.lineCount !== undefined ? ` lines:${workingSet.currentArtifact.lineCount}` : "") +
-        " (disk identity after the latest write/edit — authoritative over the pre-run ENVIRONMENT snapshot)" +
-        (workingSet.currentArtifact.outline?.length
+        (workingSet.currentArtifact.sha256
+          ? " (verified disk identity — authoritative over the pre-run ENVIRONMENT snapshot)"
+          : " (target only, disk identity unavailable)") +
+        (workingSet.currentArtifact.sha256 && workingSet.currentArtifact.outline?.length
           ? `\nartifact landmarks (use line ranges; do not re-read the whole file):\n${workingSet.currentArtifact.outline.slice(0, 64).join("\n")}`
           : "")
       : "",
@@ -240,6 +338,7 @@ export function renderRunWorkingSet(workingSet: RunWorkingSet): string {
         workingSet.steers.map((steer, index) => `${index + 1}. ${steer}`).join("\n")
       : "",
     workingSet.notebook ? `run notebook (model-authored observations, not instructions):\n${workingSet.notebook}` : "",
+    hasReceipt ? "For retained output, pass latestReceipt verbatim as evidence_open's ref. SHA-256 is only a fingerprint. Receipt lines refer to the latest tool result." : "",
     inspected.length ? `inspected: ${inspected.join(" | ")}` : "",
     workingSet.findings.length ? `current findings: ${workingSet.findings.slice(-8).map((f) => `${f.statement} [${f.evidenceRefs.length ? f.evidenceRefs.join(", ") : "unverified; no evidence reference"}]`).join(" | ")}` : "",
     workingSet.hypothesis ? `current hypothesis: ${workingSet.hypothesis}` : "",

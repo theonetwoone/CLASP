@@ -285,9 +285,7 @@ window.Screens = (() => {
         run.setComposeAttachments(pendingAttachments);
       }
     };
-    const MAX_UI_ATTACH = 12;
-    const ATTACH_TARGET_PIXELS = 500_000;
-    const ATTACH_MAX_BYTES = 4 * 1024 * 1024;
+    const MAX_UI_ATTACH = window.ClaspAttachments?.maxCount ?? 12;
     const thumbStrip = el("div", {
       class: "attach-thumbs",
       "aria-label": "Attached images",
@@ -484,116 +482,6 @@ window.Screens = (() => {
     });
     taskInput.addEventListener("blur", () => window.setTimeout(closeMentionMenu, 120));
 
-    const blobToDataUrl = (blob) => new Promise((resolve, reject) => {
-      const reader = new FileReader();
-      reader.onload = () => resolve(String(reader.result || ""));
-      reader.onerror = () => reject(new Error("failed to read image"));
-      reader.readAsDataURL(blob);
-    });
-
-    const canvasToBlob = (canvas, type, quality) => new Promise((resolve, reject) => {
-      canvas.toBlob((blob) => {
-        if (!blob) reject(new Error("image encode failed"));
-        else resolve(blob);
-      }, type, quality);
-    });
-
-    /** Downscale to ~0.5 MPx and JPEG-compress until under the attach byte cap. */
-    const prepareImageAttachment = async (file) => {
-      if (!file || !/^image\/(png|jpeg|jpg|webp|gif)$/i.test(file.type)) {
-        throw new Error(`unsupported image: ${file?.type || "unknown"}`);
-      }
-      const originalBytes = file.size || 0;
-      let bitmap;
-      try {
-        bitmap = await createImageBitmap(file);
-      } catch {
-        // Fallback: read as-is (may fail later at engine gate).
-        const dataUrl = await blobToDataUrl(file);
-        const comma = dataUrl.indexOf(",");
-        const data = comma >= 0 ? dataUrl.slice(comma + 1) : dataUrl;
-        const mime = file.type === "image/jpg" ? "image/jpeg" : file.type;
-        return {
-          name: file.name || "paste.png",
-          mime,
-          data,
-          previewUrl: `data:${mime};base64,${data}`,
-          downsized: false,
-        };
-      }
-
-      const srcW = bitmap.width;
-      const srcH = bitmap.height;
-      const pixels = Math.max(1, srcW * srcH);
-      let w = srcW;
-      let h = srcH;
-      if (pixels > ATTACH_TARGET_PIXELS) {
-        const scale = Math.sqrt(ATTACH_TARGET_PIXELS / pixels);
-        w = Math.max(1, Math.round(srcW * scale));
-        h = Math.max(1, Math.round(srcH * scale));
-      }
-
-      const canvas = document.createElement("canvas");
-      canvas.width = w;
-      canvas.height = h;
-      const ctx = canvas.getContext("2d", { alpha: false });
-      if (!ctx) {
-        bitmap.close();
-        throw new Error("canvas unavailable for image resize");
-      }
-      ctx.fillStyle = "#ffffff";
-      ctx.fillRect(0, 0, w, h);
-      ctx.drawImage(bitmap, 0, 0, w, h);
-      bitmap.close();
-
-      let quality = 0.85;
-      let blob = await canvasToBlob(canvas, "image/jpeg", quality);
-      while (blob.size > ATTACH_MAX_BYTES * 0.92 && quality > 0.45) {
-        quality -= 0.1;
-        blob = await canvasToBlob(canvas, "image/jpeg", quality);
-      }
-      // Still too big? shrink pixels further.
-      let guard = 0;
-      while (blob.size > ATTACH_MAX_BYTES && guard < 4) {
-        guard += 1;
-        w = Math.max(1, Math.round(w * 0.75));
-        h = Math.max(1, Math.round(h * 0.75));
-        const prev = await createImageBitmap(blob);
-        canvas.width = w;
-        canvas.height = h;
-        const ctx2 = canvas.getContext("2d", { alpha: false });
-        if (!ctx2) {
-          prev.close();
-          throw new Error("canvas unavailable for image resize");
-        }
-        ctx2.fillStyle = "#ffffff";
-        ctx2.fillRect(0, 0, w, h);
-        ctx2.drawImage(prev, 0, 0, w, h);
-        prev.close();
-        quality = Math.min(quality, 0.75);
-        blob = await canvasToBlob(canvas, "image/jpeg", quality);
-      }
-      if (blob.size > ATTACH_MAX_BYTES) {
-        throw new Error(
-          `image still too large after resize (${blob.size} bytes). Try a smaller crop.`,
-        );
-      }
-
-      const dataUrl = await blobToDataUrl(blob);
-      const comma = dataUrl.indexOf(",");
-      const data = comma >= 0 ? dataUrl.slice(comma + 1) : dataUrl;
-      const baseName = (file.name || "paste.png").replace(/\.(png|jpe?g|webp|gif)$/i, "");
-      const downsized = originalBytes > blob.size || pixels > ATTACH_TARGET_PIXELS;
-      return {
-        name: `${baseName || "paste"}.jpg`,
-        mime: "image/jpeg",
-        data,
-        previewUrl: `data:image/jpeg;base64,${data}`,
-        downsized,
-        originalBytes,
-        bytes: blob.size,
-      };
-    };
 
     const renderThumbs = () => {
       thumbStrip.replaceChildren();
@@ -617,12 +505,16 @@ window.Screens = (() => {
           role: "button",
           tabindex: "0",
         },
-          el("img", { src: att.previewUrl, alt: att.name }),
+          el("img", { src: att.previewUrl, alt: att.name, title: att.note, style: "object-fit:contain" }),
           el("span", { class: "attach-name", title: att.name }, att.name),
           spent ? el("span", { class: "attach-spent-label" }, "spent") : null,
           remove);
         const toggleSpend = (ev) => {
           if (ev.target.closest(".attach-remove")) return;
+          if (att.spent) {
+            const error = window.ClaspAttachments.limitError(pendingAttachments.filter(a => !a.spent || a === att));
+            if (error) return notify(error, { tone: "warn", title: "Attach" });
+          }
           att.spent = !att.spent;
           renderThumbs();
         };
@@ -640,60 +532,11 @@ window.Screens = (() => {
 
     if (pendingAttachments.length) renderThumbs();
 
-    const collectClipboardImages = (clipboardData) => {
-      if (!clipboardData) return [];
-      /** @type {File[]} */
-      const files = [];
-      const seen = new Set();
-      const push = (f) => {
-        if (!f || !/^image\//i.test(f.type)) return;
-        const key = `${f.type}:${f.size}:${f.name || ""}`;
-        if (seen.has(key)) return;
-        seen.add(key);
-        files.push(f);
-      };
-      if (clipboardData.files && clipboardData.files.length) {
-        for (const f of clipboardData.files) push(f);
-      }
-      const items = clipboardData.items;
-      if (items) {
-        for (const item of items) {
-          if (item.type && item.type.startsWith("image/")) {
-            push(item.getAsFile());
-          }
-        }
-      }
-      return files;
-    };
-
-    const addFiles = async (files) => {
-      const list = Array.from(files || []).filter((f) => /^image\//i.test(f.type));
-      if (!list.length) return;
-      let added = 0;
-      let downsizedCount = 0;
-      for (const file of list) {
-        if (pendingAttachments.length >= MAX_UI_ATTACH) {
-          notify(`max ${MAX_UI_ATTACH} images`, { tone: "warn", title: "Attach" });
-          break;
-        }
-        try {
-          const att = await prepareImageAttachment(file);
-          att.spent = false;
-          pendingAttachments.push(att);
-          added += 1;
-          if (att.downsized) downsizedCount += 1;
-        } catch (err) {
-          notify(err.message, { tone: "error", title: "Attach" });
-        }
-      }
-      renderThumbs();
-      if (added && downsizedCount) {
-        notify(
-          `Attached ${added} · auto-resized ${downsizedCount} to ~0.5 MPx`,
-          { tone: "ok", title: "Attach" },
-        );
-      }
-    };
+    const addFiles = (files) => window.ClaspAttachments.add(
+      files, pendingAttachments, renderThumbs,
+      message => notify(message, { tone: "error", title: "Attach" }),
+      message => notify(message, { tone: "info", title: "Upload copy" }),
+    );
 
     attachBtn.addEventListener("click", () => fileInput.click());
     pinterestBtn.addEventListener("click", () => {
@@ -779,16 +622,10 @@ window.Screens = (() => {
       addFiles(event.dataTransfer?.files);
     });
 
-    const onPasteMedia = (event) => {
-      const files = collectClipboardImages(event.clipboardData);
-      if (!files.length) return;
-      event.preventDefault();
-      event.stopPropagation();
-      void addFiles(files);
-    };
-    // Capture on textarea + zone so pasted screenshots always land in the strip.
-    taskInput.addEventListener("paste", onPasteMedia);
-    taskDrop.addEventListener("paste", onPasteMedia);
+    taskDrop.addEventListener("paste", (event) => {
+      const files = window.ClaspAttachments.pastedImages(event);
+      if (files.length) void addFiles(files);
+    });
 
     const autosizeTaskInput = () => {
       taskInput.style.height = "auto";
@@ -807,20 +644,8 @@ window.Screens = (() => {
     // Initial size after draft restore
     requestAnimationFrame(autosizeTaskInput);
 
-    /**
-     * STEPS — the run's iteration ceiling.
-     *
-     * The 500 here was one of three independent hard-coded copies (this file, `engine-session.ts`, the
-     * MCP schema), and the owner's report was that it truncated long multi-subagent tasks: *"i belive
-     * the step count of 500 is a bit low for longer running tasks that spawn many subagents ... numbers
-     * and effort is according to the additional inspiration/context needed to solve the task being run
-     * and not hardcoded min or max values for arbitrary research loop."*
-     *
-     * `RUN_STEP_MAX_DEFAULT` (2000) is the ceiling now, and it is NOT a spend limit: a run that
-     * finishes stops at `finish` and a stalled one is stopped by the stall detectors, so a short task
-     * is unaffected. Token spend is the RUN TOKENS control beside this one. `CLASP_MAX_STEPS` raises
-     * the ceiling further when a task needs it.
-     */
+    // The step ceiling protects long runs from accidental loops. Cost limits are enforced
+    // separately.
     const RUN_STEP_MAX_UI = 2000;
     const budgetInput = el("input", {
       type: "number", min: "5", max: String(RUN_STEP_MAX_UI), step: "1",
@@ -2219,6 +2044,10 @@ window.Screens = (() => {
 
     // Controls.
     const startRun = async () => {
+      if (window.ClaspAttachments?.busy(pendingAttachments)) {
+        notify("Preparing images. Wait for the thumbnails before starting.", { tone: "info", title: "Attach" });
+        return;
+      }
       let task = taskInput.value.trim();
       const activeAttachments = pendingAttachments.filter((a) => !a.spent);
       const extraAttachments = [];
@@ -2308,6 +2137,11 @@ window.Screens = (() => {
             : "Describe the task or attach an image.",
           { tone: "warn", title: "Run" },
         );
+        return;
+      }
+      const attachmentError = window.ClaspAttachments?.limitError([...activeAttachments, ...extraAttachments]);
+      if (attachmentError) {
+        notify(attachmentError, { tone: "error", title: "Attach" });
         return;
       }
       // Resolve through the active adapter before any provider or tool work so
@@ -4784,15 +4618,25 @@ window.Screens = (() => {
     const promoteBtn = el("button", { class: "btn", type: "button" }, "PROMOTE TO GLOBAL");
     const newBtn = el("button", { class: "btn mini", type: "button" }, "NEW");
     const listHost = el("div", {}, skeleton());
+    /**
+     * The delete/save scope follows the selected list item: the list shows project AND global
+     * (~/.clasp) bars, and DELETE used to always target the project copy — so selecting the
+     * GLOBAL bar and pressing DELETE silently did nothing (owner, 2026-12-14: "im also unable
+     * to delete it"). SAVE on a GLOBAL selection now writes ~/.clasp; NEW defaults to project.
+     */
+    let selectedScope = "project";
 
     const refresh = async () => {
       const standards = await rpc("standardsList");
+      const selectedName = nameInput.value.trim();
+      const current = standards.find((s) => s.name === selectedName);
+      if (current) selectedScope = current.scope === "global" ? "global" : "project";
       setChildren(listHost,
         standards.length
           ? standards.map((s) => el("div", {
               class: "list-item", role: "button", tabindex: "0",
-              onclick: () => { nameInput.value = s.name; editor.value = s.content; },
-              onkeydown: (e) => { if (e.key === "Enter") { nameInput.value = s.name; editor.value = s.content; } },
+              onclick: () => { nameInput.value = s.name; editor.value = s.content; selectedScope = s.scope === "global" ? "global" : "project"; },
+              onkeydown: (e) => { if (e.key === "Enter") { nameInput.value = s.name; editor.value = s.content; selectedScope = s.scope === "global" ? "global" : "project"; } },
             },
               el("div", { class: "ttl" },
                 s.name,
@@ -4804,13 +4648,17 @@ window.Screens = (() => {
               "no standards yet — SETUP → DISTILL / RE-DISTILL (opt-in, repeatable), or ask a RUN; editor optional"));
     };
 
-    newBtn.addEventListener("click", () => { nameInput.value = ""; editor.value = ""; nameInput.focus(); });
+    newBtn.addEventListener("click", () => { nameInput.value = ""; editor.value = ""; selectedScope = "project"; nameInput.focus(); });
     saveBtn.addEventListener("click", async () => {
       if (!nameInput.value.trim()) { notify("Name the standard first.", { tone: "warn", title: "Standards" }); return; }
       try {
-        const res = await rpc("standardSave", { name: nameInput.value, content: editor.value });
+        const res = await rpc("standardSave", { name: nameInput.value, content: editor.value, scope: selectedScope });
         nameInput.value = res.name;
-        notify(`standard "${res.name}" saved — the next run is measured against it`, { tone: "ok", title: "Standards" });
+        if (res.scope) selectedScope = res.scope === "global" ? "global" : "project";
+        notify(
+          `standard "${res.name}" saved (${selectedScope === "global" ? "global ~/.clasp" : "project .clasp"}) — the next run is measured against it`,
+          { tone: "ok", title: "Standards" },
+        );
         await refresh();
       } catch (err) { notify(err.message, { tone: "error", title: "Save failed" }); }
     });
@@ -4819,7 +4667,7 @@ window.Screens = (() => {
       try {
         // Ensure project file matches editor before promote.
         if (editor.value.trim()) {
-          await rpc("standardSave", { name, content: editor.value });
+          await rpc("standardSave", { name, content: editor.value, scope: "project" });
         }
         const res = await rpc("promoteStandardGlobal", { name });
         if (!res.ok) throw new Error(res.error || "promote failed");
@@ -4835,22 +4683,29 @@ window.Screens = (() => {
     deleteBtn.addEventListener("click", async () => {
       const name = nameInput.value.trim();
       if (!name) return;
+      const isGlobal = selectedScope === "global";
       const yes = await confirmDialog({
         title: "Delete standard", danger: true, confirmLabel: "Delete",
-        message: `Delete the project standard "${name}"? Global ~/.clasp copy (if any) is kept unless you clear it separately.`,
+        message: isGlobal
+          ? `Delete the GLOBAL standard "${name}" from ~/.clasp? Every project folder that does not define its own "${name}" will lose this bar.`
+          : `Delete the PROJECT standard "${name}" from .clasp? A global ~/.clasp copy (if any) is kept.`,
       });
       if (!yes) return;
       try {
-        await rpc("standardDelete", { name });
-        nameInput.value = ""; editor.value = "";
-        notify(`standard "${name}" deleted`, { tone: "ok", title: "Standards" });
+        const res = await rpc("standardDelete", { name, scope: selectedScope });
+        if (!res || res.ok === false) throw new Error((res && res.error) || `standard "${name}" was not deleted`);
+        nameInput.value = ""; editor.value = ""; selectedScope = "project";
+        notify(
+          `standard "${name}" deleted (${isGlobal ? "global ~/.clasp" : "project .clasp"})`,
+          { tone: "ok", title: "Standards" },
+        );
         await refresh();
       } catch (err) { notify(err.message, { tone: "error", title: "Delete failed" }); }
     });
 
     host.replaceChildren(surface(
       screenHeading("STANDARDS // THE SHOWN BAR", "What 'good' means here.",
-        "Portable QUALITY + COMPLEXITY contract. DISTILL writes a project checklist; PROMOTE TO GLOBAL saves it under ~/.clasp so the next folder still has a bar. Re-distill asks replace vs merge when one already exists.",
+        "Portable QUALITY bar — outcome-based, not a style, stack or template. DISTILL writes a project standard; PROMOTE TO GLOBAL saves it under ~/.clasp (served in every project unless a project standard overrides it). Re-distill asks replace vs merge when one already exists.",
         newBtn, "standards"),
       el("div", { id: "run-cols" },
         panel("CONFIGURED", listHost),
@@ -5051,6 +4906,20 @@ window.Screens = (() => {
   async function renderSetup(host, ctx) {
     const providerSel = el("select", { "aria-label": "Provider" },
       ...PROVIDERS.map((p) => el("option", { value: p }, p)));
+    const claspedEntry = el("option", { value: "clasped" }, "Clasped · choose local model…");
+    const sessionStatus = el("span", { class: "sub", role:"status", hidden:true });
+    const paintRuntime = id => {
+      runtimeProfile = String(id || "");
+      sessionStatus.hidden = !runtimeProfile;
+      sessionStatus.textContent = runtimeProfile
+        ? "Active session · Clasped / " + runtimeProfile + ". The form below edits your saved provider. Switch or restore it in Models." : "";
+    };
+    providerSel.addEventListener("change", event => {
+      if (providerSel.value !== "clasped") return;
+      event.stopImmediatePropagation();
+      providerSel.value = providerSel.dataset.prevProvider || "openai";
+      window.ClaspModelManager?.open?.();
+    },true);
     const modelInput = el("input", {
       type: "text",
       placeholder: "model id",
@@ -5068,6 +4937,22 @@ window.Screens = (() => {
       title: "Refresh the model catalogue from the selected provider",
     }, "REFRESH MODELS");
     const baseUrlInput = el("input", { type: "text", "aria-label": "Base URL" });
+    // Keep custom destinations visible before entering a key, even when the
+    // connection details are collapsed. Never mirror a path, query or userinfo.
+    const endpointHint = el("p", { class: "sub setup-endpoint", hidden: true });
+    const syncEndpointHint = () => {
+      const configured = providerSel.value !== "llamacpp" && baseUrlInput.value.trim();
+      endpointHint.hidden = !configured;
+      endpointHint.textContent = "";
+      if (!configured) return;
+      let destination = "check the base URL under Connection";
+      try {
+        const url = new URL(configured);
+        if (url.protocol === "https:" || url.protocol === "http:") destination = url.origin;
+      } catch { /* Leave validation to the existing test and save actions. */ }
+      endpointHint.textContent = "Custom endpoint · " + destination;
+    };
+    baseUrlInput.addEventListener("input", syncEndpointHint);
     const apiKeyInput = el("input", { type: "password", autocomplete: "off", "aria-label": "API key" });
     const apiKeyStatus = el("span", { class: "sub", style: "margin-top:4px" },
       "Stored per provider in an OS-encrypted vault (not in project files).");
@@ -5106,6 +4991,10 @@ window.Screens = (() => {
     });
     /** Cached per-provider prefs from getConfig (no secrets). */
     let providerProfiles = {};
+    let runtimeProfile = "";
+    const reflectRuntime = event => paintRuntime(event.detail?.id);
+    window.addEventListener("clasped-selection", reflectRuntime);
+    ctx.onLeave?.(()=>window.removeEventListener("clasped-selection", reflectRuntime));
     /** Filled once the NInfer panel exists; provider switches can call it safely. */
     let refreshNinferPanel = async () => {};
     let modelHistoryWrite = Promise.resolve();
@@ -5158,7 +5047,7 @@ window.Screens = (() => {
     const rememberModelForProvider = (provider, model, { refresh = true } = {}) => {
       const name = String(provider || "").trim().toLowerCase();
       const value = String(model || "").trim();
-      if (!PROVIDERS.includes(name) || !value) return Promise.resolve(null);
+      if (!PROVIDERS.includes(name) || !value || (name === "openai" && runtimeProfile === value)) return Promise.resolve(null);
       const previous = (providerProfiles && providerProfiles[name]) || {};
       const recent = [
         value,
@@ -5221,6 +5110,7 @@ window.Screens = (() => {
           : ctxWindowInput.value;
       apiKeyInput.value = "";
       syncApiKeyStatus(provider);
+      syncEndpointHint();
     };
     const ctxWindowInput = el("input", { type: "text", inputmode: "numeric", "aria-label": "Context window" });
     const planProviderSel = el("select", { "aria-label": "Plan provider" },
@@ -5413,14 +5303,51 @@ window.Screens = (() => {
       placeholder: "Browse… then Save — grey hint text is not a saved path",
       "aria-label": "Expectations / baseline directory",
     });
+    /** Baseline can be a local folder OR a git repo (the user's own or someone else's). */
+    const baselineSourceSel = el("select", { "aria-label": "Baseline source" },
+      el("option", { value: "local" }, "LOCAL FOLDER"),
+      el("option", { value: "git" }, "GIT REPOSITORY"));
+    const baselineGitUrlInput = el("input", {
+      type: "text",
+      placeholder: "https://github.com/owner/repo — or owner/repo, git@host:owner/repo.git",
+      "aria-label": "Git repository URL",
+    });
+    const baselineGitRefInput = el("input", {
+      type: "text",
+      placeholder: "optional — branch, tag or commit (blank = default branch)",
+      "aria-label": "Git ref",
+    });
+    const baselineGitSubdirInput = el("input", {
+      type: "text",
+      placeholder: "optional — subfolder inside the repo to use as the corpus root",
+      "aria-label": "Git subfolder",
+    });
     const baselineStatus = el("p", { class: "sub", style: "margin:8px 0 0" }, "");
     const baselineHint = el("p", { class: "sub", style: "margin:10px 0 0" },
-      "Pick any messy folder of examples. Set DISTILL SAMPLES/BATCHES (or leave 0=auto), Estimate, then Write checklist. " +
-      "After a successful run, the report below shows which projects were sensed and which files were opened — " +
-      "raise the budget and re-run if coverage looks thin. Memories are separate — use Memory → GRASP ingest.");
+      "Pick any messy folder of examples, or point at a git repo — yours or someone else's. A git baseline is shallow-cloned/fetched " +
+      "into ~/.clasp/baseline-cache and then used exactly like a folder (DISTILL reads the repo's current ref; private repos use the git " +
+      "credentials configured on this machine). The corpus is filtered before anything is read: only relevant " +
+      "text/code/doc/config extensions and images are considered; env/key/credential/token files are blocked and " +
+      "secret-looking values are redacted before any text leaves this machine. The survey then works in two steps: " +
+      "(1) it shows the model ONE compact link tree of the relevant paths (no contents), and the model says where to " +
+      "focus; (2) it opens only the focused files (and up to 4 images for visual craft) and builds the bar from that " +
+      "evidence. The report below counts what was in the tree, what the model chose and why, what was opened, what " +
+      "was visual — with images treated as evidence of criteria, never a template to copy. Set DISTILL " +
+      "SAMPLES/BATCHES (or leave 0=auto), Estimate, then Write checklist; the estimate shows the token cost before " +
+      "anything is sent. Memories are separate — use Memory → GRASP ingest.");
     const baselineBrowseBtn = el("button", { class: "btn mini", type: "button" }, "BROWSE…");
     const baselineSaveBtn = el("button", { class: "btn", type: "button" }, "SAVE FOLDER");
+    const baselineGitSaveBtn = el("button", { class: "btn", type: "button" }, "SYNC REPO");
     const baselineClearBtn = el("button", { class: "btn mini", type: "button" }, "CLEAR");
+    const baselineLocalPanel = el("div", {},
+      el("label", { class: "field wide" }, el("span", { class: "lbl" }, "EXAMPLES FOLDER"), baselineInput),
+      el("div", { class: "action-row", style: "margin-top:12px" }, baselineBrowseBtn, baselineSaveBtn));
+    const baselineGitPanel = el("div", { hidden: true },
+      el("label", { class: "field wide" }, el("span", { class: "lbl" }, "REPOSITORY URL"), baselineGitUrlInput),
+      el("div", { class: "form-grid", style: "margin-top:10px" },
+        el("label", { class: "field" }, el("span", { class: "lbl" }, "BRANCH / TAG / COMMIT (OPTIONAL)"), baselineGitRefInput),
+        el("label", { class: "field" }, el("span", { class: "lbl" }, "SUBFOLDER (OPTIONAL)"), baselineGitSubdirInput)),
+      el("div", { class: "action-row", style: "margin-top:12px" }, baselineGitSaveBtn));
     const distillBtn = el("button", { class: "btn primary", type: "button" }, "WRITE QUALITY CHECKLIST");
     const distillEstimateBtn = el("button", { class: "btn mini", type: "button" }, "ESTIMATE SIZE");
     const distillStatus = el("p", { class: "sub", style: "margin:8px 0 0" }, "");
@@ -5471,39 +5398,68 @@ window.Screens = (() => {
         .slice(0, 12)
         .map(([k, n]) => `· ${k}: ${n} file(s) opened`);
       const sampleLines = reads.slice(0, 24).map((p) => `· ${p}`);
+      const imgRead = report.imagesRead || [];
+      const imgPass = report.imagePass || "none";
+      const blockedSecrets = report.secretFilesBlocked ?? report.map?.secretFiles ?? 0;
+      const tree = report.tree || null;
+      const kinds = tree?.kinds || {};
+      const imgTotal = tree?.images ?? report.map?.imageFiles ?? imgRead.length;
+      const focus = report.focus || null;
+      const focusItems = focus?.items || [];
+      const focusLines = focusItems.slice(0, 24).map((it) =>
+        `· ${it.kind || "path"} ${it.path || "?"}` +
+        (it.why ? ` — ${it.why}` : "") +
+        ((it.files?.length ?? 0) ? ` → ${it.files.length} file(s) read` : "") +
+        ((it.images?.length ?? 0) ? `, ${it.images.length} image(s)` : ""),
+      );
       const advice =
-        (bud.coveragePct != null && bud.coveragePct < 8) ||
-        (bud.pathsRead != null && bud.sampleBudget != null && bud.pathsRead < bud.sampleBudget * 0.5)
-          ? "Coverage looks thin — raise DISTILL SAMPLES / BATCHES and Write checklist again."
-          : projects.length > (coverageLines.length || 0) + 2
-            ? "Some sensed projects got few/no opens — raise budget or re-run to cover them."
-            : "If an important project is missing below, raise budget and re-run.";
+        focus?.source === "fallback"
+          ? "The focus call returned no usable paths this run, so the evidence-first fallback was used — re-run to get an AI focus selection."
+          : bud.pathsRead != null && bud.sampleBudget != null && bud.pathsRead < Math.min(6, bud.sampleBudget)
+            ? "The focus call picked very few readable files — raise DISTILL SAMPLES or re-run so the survey can look deeper."
+            : "This run opened only what the focus call picked from the tree. If a key area (tests, accessibility/interaction, error handling, docs, images) looks missing above, raise DISTILL SAMPLES or adjust the corpus.";
       distillReportHost.replaceChildren(
         el("strong", {}, "LAST CHECKLIST RUN"),
         el("div", { class: "sub", style: "margin-top:4px" },
-          `${when} · read ${bud.pathsRead ?? reads.length}/${bud.sampleBudget ?? "?"} budget · ` +
-          `~${bud.coveragePct ?? "?"}％ of ${bud.craftFiles ?? report.map?.files ?? "?"} craft files · ` +
-          `mode ${bud.mode || "auto"}`),
-        report.priorityNotes
-          ? el("div", { class: "sub", style: "margin-top:8px" }, report.priorityNotes)
-          : "",
+          `${when} · focus ${focusItems.length || "?"} entr${focusItems.length === 1 ? "y" : "ies"} (${focus?.source || "?"}) · ` +
+          `read ${bud.pathsRead ?? reads.length}/${bud.sampleBudget ?? "?"} file(s) · ` +
+          `mode ${bud.mode || "auto"}` +
+          (bud.sampledChars != null
+            ? ` · sampled ${(bud.sampledChars / 1000).toFixed(1)}k/${((bud.sampleCharCap ?? 90000) / 1000).toFixed(0)}k chars`
+            : "") +
+          (imgRead.length ? ` · images ${imgRead.length}` : "") +
+          (blockedSecrets ? ` · ${blockedSecrets} secret-like blocked` : "")),
+        focus?.notes ? el("div", { class: "sub", style: "margin-top:8px" }, `Focus notes: ${focus.notes}`) : "",
+        tree
+          ? el("div", { class: "sub", style: "margin-top:8px" },
+              el("strong", {}, "Link tree (the one selection document)"),
+              el("div", {},
+                `Paths only, no contents: ${tree.textFiles} relevant text file(s) + ${tree.images} image(s) · ` +
+                  `${((tree.chars || 0) / 1000).toFixed(1)}k chars${tree.truncated ? " · truncated (folders picked)" : ""}\n` +
+                  `By kind: docs ${kinds.docs ?? "?"} (reasoning/decision docs ${tree.reasoningDocs ?? "?"}) · tests ${kinds.tests ?? "?"} · source ${kinds.source ?? "?"} · ui ${kinds.ui ?? "?"} · styles ${kinds.styles ?? "?"} · data ${kinds.data ?? "?"} · configs ${kinds.configs ?? "?"} · scripts ${kinds.scripts ?? "?"} · other ${kinds.other ?? "?"}\n` +
+                  `Env/keys/junk excluded; secret-like files blocked before the tree was built: ${blockedSecrets}`))
+          : el("div", { class: "sub", style: "margin-top:8px" }, "This report has no tree/focus record (older run)."),
+        el("div", { class: "sub", style: "margin-top:8px" }, el("strong", {}, "Where the AI focused (from the tree)")),
+        el("div", { class: "sub" },
+          focusLines.length
+            ? focusLines.join("\n") + (focusItems.length > 24 ? `\n· … +${focusItems.length - 24} more` : "")
+            : "(no focus recorded)"),
         el("div", { class: "sub", style: "margin-top:8px" }, el("strong", {}, "Projects sensed")),
         el("div", { class: "sub" }, projLines.length ? projLines.join("\n") : "(none)"),
-        el("div", { class: "sub", style: "margin-top:8px" }, el("strong", {}, "Opens by project")),
+        el("div", { class: "sub", style: "margin-top:8px" }, el("strong", {}, "Opened by project")),
         el("div", { class: "sub" }, coverageLines.length ? coverageLines.join("\n") : "(none)"),
         el("div", { class: "sub", style: "margin-top:8px" }, el("strong", {}, "Files opened (sample)")),
         el("div", { class: "sub" },
           sampleLines.join("\n") + (reads.length > 24 ? `\n· … +${reads.length - 24} more` : "")),
-        prios.filter((p) => p.reason && /priority/i.test(p.reason)).length
-          ? el("div", { class: "sub", style: "margin-top:8px" },
-            el("strong", {}, "Brain project priorities"),
-            el("div", {},
-              prios.filter((p) => /priority/i.test(String(p.reason || "")))
-                .slice(0, 12)
-                .map((p) => `· ${p.project || p.path}: ${p.reason}`)
-                .join("\n")))
-          : "",
         el("div", { class: "sub", style: "margin-top:8px" }, advice),
+        el("div", { class: "sub", style: "margin-top:8px" },
+          el("strong", {}, "Images & secret protection"),
+          el("div", {},
+            (imgRead.length
+              ? `Images shown to the visual pass: ${imgRead.join(", ")}`
+              : `Images in tree: ${imgTotal} · visual pass: ${imgPass}${report.imageNote ? ` (${report.imageNote})` : ""}`) +
+            `\nSecret-like files blocked by the first-pass filter: ${blockedSecrets}` +
+            `\nRead filter: relevant text/code/doc/config extensions only (env/key/credential/token files, lockfiles, maps, minified and generated junk excluded); secret-looking values are redacted from sampled text before any provider call.`)),
         el("div", { class: "sub", style: "margin-top:4px" },
           "Full report: .clasp/distill-last.json · family notes: .clasp/distill-family-notes.md"),
       );
@@ -6589,7 +6545,7 @@ window.Screens = (() => {
     const budgetSampleInput = el("input", {
       type: "number",
       min: "0",
-      max: "120",
+      max: "48",
       step: "1",
       id: "budgetDistillSamples",
       "aria-label": "Distill sample budget (0 = auto)",
@@ -6598,7 +6554,7 @@ window.Screens = (() => {
     const budgetBatchesInput = el("input", {
       type: "number",
       min: "0",
-      max: "16",
+      max: "8",
       step: "1",
       id: "budgetDistillBatches",
       "aria-label": "Distill max batches (0 = auto)",
@@ -6652,8 +6608,14 @@ window.Screens = (() => {
 
     const applyTokenBudgetsToInputs = (b) => {
       const tb = b || {};
-      budgetSampleInput.value = String(tb.distillSampleBudget ?? 0);
-      budgetBatchesInput.value = String(tb.distillMaxBatches ?? 0);
+      const clampInt = (v, lo, hi, fallback) => {
+        const n = Number(v);
+        return Number.isFinite(n) ? Math.max(lo, Math.min(hi, Math.floor(n))) : fallback;
+      };
+      // Older configs may still say 120 samples / 16 batches; the model only sees evidence now
+      // (auto ≤36 files, manual ceiling 48; batches ≤8), so clamp what the inputs display.
+      budgetSampleInput.value = String(clampInt(tb.distillSampleBudget ?? 0, 0, 48, 0));
+      budgetBatchesInput.value = String(clampInt(tb.distillMaxBatches ?? 0, 0, 8, 0));
       budgetServeInput.value = String(tb.researchServeTokens ?? 700);
       budgetPagesInput.value = String(tb.researchBriefMaxPages ?? 5);
       budgetEnactInput.value = String(tb.researchCapsuleEnactChars ?? 2500);
@@ -6778,18 +6740,20 @@ window.Screens = (() => {
         baseUrlInput.readOnly = false;
         modelInput.placeholder = "model id";
       }
-      const llamaPanel = document.getElementById("setupLlamaPanel");
+      const llamaPanel = llamaInlineHost;
       if (llamaPanel) {
+        llamaPanel.closest(".setup-more").hidden = !isLlama;
         llamaPanel.style.display = isLlama ? "" : "none";
         llamaPanel.hidden = !isLlama;
         llamaPanel.style.outline = "";
       }
-      const ninferPanel = document.getElementById("setupNinferPanel");
+      const ninferPanel = ninferInlineHost;
       if (ninferPanel) {
+        ninferPanel.closest(".setup-more").hidden = !isNinfer;
         ninferPanel.style.display = isNinfer ? "" : "none";
         ninferPanel.hidden = !isNinfer;
       }
-      if (isNinfer) void refreshNinferPanel();
+      if (isLlama) loadLocalModels();
     };
     providerSel.addEventListener("change", () => {
       const prev = providerSel.dataset.prevProvider || "";
@@ -6862,9 +6826,90 @@ window.Screens = (() => {
           : " · path not found on disk — fix it and Save again");
     };
 
+    const paintBaselineStatus = (status, fallbackDir) => {
+      if (!status || status.source !== "git") {
+        syncBaselineStatus(status?.localDir || status?.baselineDir || fallbackDir || null, !!status?.exists);
+        return;
+      }
+      const git = status.git || {};
+      const bits = [
+        String(git.url || ""),
+        git.ref ? `@ ${git.ref}` : "",
+        git.subdir ? `· subfolder ${git.subdir}` : "",
+      ].filter(Boolean);
+      if (!status.exists) {
+        baselineStatus.replaceChildren(
+          el("span", { class: "fail" }, "repo — "),
+          bits.join(" "),
+          ` · ${status.error || "not cloned yet — press SYNC REPO"}`);
+        return;
+      }
+      baselineStatus.replaceChildren(
+        el("span", { class: "ok" }, "repo ok — "),
+        bits.join(" "),
+        git.commit ? ` · commit ${String(git.commit).slice(0, 8)}` : "",
+        git.fetchedAt ? ` · fetched ${String(git.fetchedAt).replace("T", " ").slice(0, 19)}Z` : "",
+        status.baselineDir ? ` · corpus cached at ${status.baselineDir}` : "",
+        status.warning ? ` · ${status.warning}` : "");
+    };
+
+    const syncBaselineSourceUi = () => {
+      const isGit = baselineSourceSel.value === "git";
+      baselineLocalPanel.hidden = isGit;
+      baselineGitPanel.hidden = !isGit;
+    };
+
+    const applyBaselineStatus = (status) => {
+      if (!status) return;
+      baselineSourceSel.value = status.source === "git" ? "git" : "local";
+      if (status.source === "git") {
+        // The cached clone path is NOT a user-selected local folder: keep the local input empty
+        // so switching the source back to LOCAL FOLDER never silently saves the clone cache.
+        baselineInput.value = "";
+      } else if (status.localDir != null) {
+        baselineInput.value = status.localDir || "";
+      }
+      if (status.git) {
+        baselineGitUrlInput.value = status.git.url || "";
+        baselineGitRefInput.value = status.git.ref || "";
+        baselineGitSubdirInput.value = status.git.subdir || "";
+      }
+      syncBaselineSourceUi();
+      paintBaselineStatus(status);
+    };
+
+    const refreshBaselineStatus = async () => {
+      try {
+        const st = await rpc("baselineStatus");
+        applyBaselineStatus(st);
+        return st;
+      } catch {
+        return null;
+      }
+    };
+
+    baselineSourceSel.addEventListener("change", () => {
+      syncBaselineSourceUi();
+      if (baselineSourceSel.value === "git" && !baselineGitUrlInput.value.trim()) {
+        baselineStatus.replaceChildren(
+          "Git baseline — enter a repository URL and press SYNC REPO. The repo is shallow-cloned into ~/.clasp/baseline-cache; " +
+          "private repos use the git credentials configured on this machine.");
+      } else if (baselineSourceSel.value === "local") {
+        const current = baselineInput.value.trim();
+        syncBaselineStatus(current || null, false);
+        if (current) baselineStatus.replaceChildren(
+          el("span", { class: "sub" }, "Saved selection is applied when you press SAVE FOLDER (or keep the current status above)."));
+      }
+    });
+
     const persistBaseline = async (pathValue, { notifyOk = true } = {}) => {
       const res = await rpc("saveBaselineDir", { baselineDir: String(pathValue || "").trim() });
       baselineInput.value = res.baselineDir || "";
+      baselineGitUrlInput.value = "";
+      baselineGitRefInput.value = "";
+      baselineGitSubdirInput.value = "";
+      baselineSourceSel.value = "local";
+      syncBaselineSourceUi();
       syncBaselineStatus(res.baselineDir, res.exists);
       if (notifyOk) {
         notify(res.baselineDir
@@ -7202,6 +7247,46 @@ window.Screens = (() => {
         baselineClearBtn.disabled = false;
       }
     });
+    baselineGitSaveBtn.addEventListener("click", async () => {
+      const url = baselineGitUrlInput.value.trim();
+      if (!url) {
+        notify("Enter a repository URL first (https://github.com/owner/repo, owner/repo, or git@host:owner/repo.git).", {
+          tone: "warn", title: "Baseline repo",
+        });
+        return;
+      }
+      baselineGitSaveBtn.disabled = true;
+      baselineStatus.replaceChildren(el("span", { class: "spinner", "aria-hidden": "true" }), "syncing repository (shallow clone / fetch)…");
+      const offProgress = typeof window.clasp?.onEvent === "function"
+        ? window.clasp.onEvent((ev) => {
+            if (ev?.type !== "status" || !ev?.data?.distill) return;
+            const msg = String(ev.data.message || "").trim();
+            if (/repo|baseline|clon|fetch/i.test(msg)) {
+              baselineStatus.replaceChildren(el("span", { class: "spinner", "aria-hidden": "true" }), msg);
+            }
+          })
+        : null;
+      try {
+        const res = await rpc("saveBaselineSource", {
+          source: "git",
+          url,
+          ref: baselineGitRefInput.value.trim(),
+          subdir: baselineGitSubdirInput.value.trim(),
+        });
+        if (!res?.ok) throw new Error((res && res.error) || "repository sync failed");
+        applyBaselineStatus(res);
+        notify(
+          `repo ready — ${String(res.git?.commit || "").slice(0, 8)}${res.warning ? ` · ${res.warning}` : ""}`,
+          { tone: res.warning ? "warn" : "ok", title: "Baseline repo" },
+        );
+      } catch (err) {
+        paintBaselineStatus({ source: "git", exists: false, error: (err && err.message) || String(err) });
+        notify((err && err.message) || String(err), { tone: "error", title: "Repo sync failed" });
+      } finally {
+        if (typeof offProgress === "function") offProgress();
+        baselineGitSaveBtn.disabled = false;
+      }
+    });
     distillEstimateBtn.addEventListener("click", async () => {
       distillEstimateBtn.disabled = true;
       distillStatus.replaceChildren(el("span", { class: "spinner" }), "estimating distill tokens…");
@@ -7258,6 +7343,35 @@ window.Screens = (() => {
       distillBtn.disabled = true;
       try {
         await rpc("saveAgentDefaults", { tokenBudgets: gatherTokenBudgets() });
+        // On the GIT source tab, save + sync edited repo fields first so DISTILL never silently
+        // reads a stale local folder. When the fields match the saved git source, DISTILL itself
+        // fetches the repo before mapping it.
+        if (baselineSourceSel.value === "git") {
+          const typedUrl = baselineGitUrlInput.value.trim();
+          if (!typedUrl) throw new Error("Enter a repository URL first, or switch BASELINE SOURCE to LOCAL FOLDER.");
+          try {
+            const st = await rpc("baselineStatus");
+            const savedUrl = String(st?.git?.url || "");
+            const normalize = (u) => String(u || "").trim().replace(/\.git$/i, "");
+            const sameSource = st?.source === "git";
+            const sameUrl = savedUrl === typedUrl || normalize(savedUrl) === normalize(typedUrl) || normalize(savedUrl) === normalize(`https://github.com/${typedUrl}`);
+            const sameRef = String(st?.git?.ref || "") === baselineGitRefInput.value.trim();
+            const sameSubdir = String(st?.git?.subdir || "") === baselineGitSubdirInput.value.trim();
+            if (!(sameSource && sameUrl && sameRef && sameSubdir)) {
+              distillStatus.replaceChildren(el("span", { class: "spinner", "aria-hidden": "true" }), "saving and syncing baseline repo…");
+              const saved = await rpc("saveBaselineSource", {
+                source: "git",
+                url: typedUrl,
+                ref: baselineGitRefInput.value.trim(),
+                subdir: baselineGitSubdirInput.value.trim(),
+              });
+              if (!saved?.ok) throw new Error((saved && saved.error) || "baseline repo sync failed");
+              applyBaselineStatus(saved);
+            }
+          } catch (err) {
+            throw new Error(`baseline repo: ${(err && err.message) || String(err)}`);
+          }
+        }
         let mode = "replace";
         try {
           const conflict = await rpc("standardConflictStatus", { name: "standard" });
@@ -7318,13 +7432,24 @@ window.Screens = (() => {
         }
         const map = res.map || {};
         const readN = res.report?.pathsRead?.length ?? "?";
-        const cov = res.report?.budget?.coveragePct;
         const projN = (res.report?.projects || map.projects || []).length;
-        const passes = (res.report?.passes || []).join("→") || "map→sample→compile";
+        const imgN = res.report?.imagesRead?.length ?? 0;
+        const blockedN = res.report?.secretFilesBlocked ?? map.secretFiles ?? 0;
+        const sampledChars = res.report?.budget?.sampledChars;
+        const focusN = res.report?.focus?.items?.length ?? 0;
+        const focusSource = res.report?.focus?.source || "?";
+        const treeFiles = res.report?.tree?.textFiles;
+        const passes = (res.report?.passes || []).join("→") || "tree→focus→read→compile";
         distillStatus.replaceChildren(
           el("span", { class: "ok" }, "ok — "),
-          `projects ${projN} · craft ${map.files ?? "?"} · read ${readN}/${map.sampleBudget ?? "?"} · ` +
-          `~${cov ?? "?"}％ coverage · ${res.chars || "?"} chars / ${res.bullets || "?"} bullets · ${passes}` +
+          `projects ${projN} · focus ${focusN} (${focusSource})${treeFiles != null ? ` of ${treeFiles} tree file(s)` : ""} · ` +
+          `read ${readN}/${map.sampleBudget ?? "?"} · ${res.chars || "?"} chars / ${res.bullets || "?"} bullets · ${passes}` +
+          (sampledChars != null ? ` · sampled ${(sampledChars / 1000).toFixed(1)}k chars` : "") +
+          (imgN ? ` · images ${imgN}` : "") +
+          (blockedN ? ` · ${blockedN} secret-like blocked` : "") +
+          (res.baseline?.source === "git"
+            ? ` · repo ${String(res.baseline.commit || "").slice(0, 8)}${res.baseline.warning ? " (cached)" : ""}`
+            : "") +
           (mode === "merge" ? " · merged" : ""));
         renderDistillReport(res.report || null);
         ctx.mascot?.set?.("success", {
@@ -7333,7 +7458,7 @@ window.Screens = (() => {
           status: "Quality checklist written.",
         });
         notify(
-          `checklist written (${readN} files · ${projN} projects · ~${cov ?? "?"}％ coverage)`,
+          `checklist written (${readN} focused file(s) · ${projN} projects · ${imgN} image(s))`,
           { tone: "ok", title: "Distill" },
         );
         const promote = await confirmDialog({
@@ -7664,8 +7789,6 @@ window.Screens = (() => {
       if (typeof ctx.mascot?.applyPrefs === "function") ctx.mascot.applyPrefs();
       rebuildMascotGrid();
     });
-    rebuildMascotGrid();
-
     const llamaInlineHost = el("div", {
       id: "setupLlamaPanel",
       class: "setup-llama-inline",
@@ -7700,6 +7823,11 @@ window.Screens = (() => {
     });
     const setupSection = (id, title, openDefault, ...body) =>
       foldPanel(title, { id, open: !!openDefault, persist: true }, ...body);
+    // Each field has a single owner. Expanding, searching or switching views
+    // must keep unsaved inputs and their original listeners intact.
+    const setupMore = (title, ...children) =>
+      el("details", { class: "setup-more" }, el("summary", {}, title), ...children);
+    let loadLocalModels = () => {};
     const setupGroup = (id, index, title, description, panels) =>
       el("section", { class: "setup-group", dataset: { setupGroup: id } },
         el("header", { class: "setup-group-heading" },
@@ -7710,86 +7838,94 @@ window.Screens = (() => {
         el("div", { class: "setup-group-panels" }, ...panels));
 
     host.replaceChildren(surface(
-      screenHeading("SETUP // SETTINGS", "Connect your AI, pick folders, install helpers.",
-        "Follow the numbered groups. Workspace and main AI stay open; specialist and optional systems stay out of the way until selected.",
+      screenHeading("06 // SETUP", "Settings",
+        "Choose a project and connect your main model.",
         null, "setup"),
       el("div", { id: "run-grid" },
         setupSection("provider", "MAIN MODEL & PROVIDER", true,
-          el("div", { class: "setup-model-role-guide", "aria-label": "Model role overview" },
-            el("article", { class: "setup-model-role-guide-item role-main" },
-              el("strong", {}, "1 · MAIN MODEL"),
-              el("span", {}, "Required. Understands the task, reasons, chats, and uses tools.")),
-            el("article", { class: "setup-model-role-guide-item role-instruct" },
-              el("strong", {}, "2 · INSTRUCT / SCOUT"),
-              el("span", {}, "Optional local helper. Handles reconnaissance or light front-door work.")),
-            el("article", { class: "setup-model-role-guide-item role-embedding" },
-              el("strong", {}, "3 · EMBEDDING MODEL"),
-              el("span", {}, "Optional retrieval engine. Finds related memory; it does not chat or use tools."))),
-          el("div", { class: "setup-model-role-banner role-main" },
-            el("strong", {}, "MAIN MODEL · REQUIRED"),
-            el("span", {}, "This is the agent you talk to and the only model that owns the task loop.")),
+          sessionStatus,
           el("div", { class: "form-grid" },
             el("label", { class: "field" }, el("span", { class: "lbl" }, "PROVIDER"), providerSel),
             el("label", { class: "field" }, el("span", { class: "lbl" }, "MAIN CHAT / AGENT MODEL"), modelInput, recentModelsList),
             el("label", { class: "field wide" },
-              el("span", { class: "lbl" }, "PROVIDER MODEL QUICK SELECT"),
+              el("span", { class: "lbl" }, "RECENT MODELS"),
               el("div", { class: "action-row", style: "align-items:center;gap:8px" },
                 modelQuickSelect,
                 modelRefreshBtn),
               el("span", { class: "sub", style: "margin-top:4px" },
-                "Each provider keeps its own recent model IDs. DeepSeek can also refresh its native model catalogue. Typed models remain available when switching providers.")),
+                "Choose a recent model or enter its ID above.")),
             el("label", { class: "field wide" },
-              el("span", { class: "lbl" }, "BASE URL"),
-              baseUrlInput,
-              el("span", { class: "sub", style: "margin-top:4px" },
-                "Blank = provider default. Custom URLs are remembered per provider.")),
-            el("label", { class: "field" },
               el("span", { class: "lbl" }, "API KEY"),
               apiKeyInput,
-              apiKeyStatus),
+              apiKeyStatus)),
+          endpointHint,
+          setupMore("Connection, context & vision",
+            el("div", { class: "form-grid" },
+              el("label", { class: "field wide" },
+                el("span", { class: "lbl" }, "BASE URL"),
+                baseUrlInput,
+                el("span", { class: "sub", style: "margin-top:4px" },
+                  "Blank = provider default. Custom URLs are remembered per provider.")),
+              el("label", { class: "field" }, el("span", { class: "lbl" }, "CONTEXT WINDOW"), ctxWindowInput),
+              el("label", { class: "field" },
+                el("span", { class: "lbl" }, "HOW TOOLS ARE CALLED"),
+                toolModeSel,
+                el("span", { class: "sub", style: "margin-top:4px" },
+                  "auto = try the normal API way, fall back if needed. Leave on auto unless something breaks.")),
+              serverDefaultsRow,
+              visionRow,
+              visionStatusEl,
+              visionMmprojActions)),
+          el("div", { class: "action-row", style: "margin-top:12px" }, testBtn, saveBtn),
+          testResult,
+          setupMore("llama.cpp server & local models", llamaInlineHost),
+          setupMore("NInfer server & model pack", ninferInlineHost),
+          setupMore("Generative media keys",
             el("label", { class: "field wide" },
               el("span", { class: "lbl" }, "GENERATIVE MEDIA KEYS"),
               el("div", { class: "action-row", style: "align-items:center;gap:8px" },
                 falApiKeyInput, falApiKeySaveBtn, falApiKeyClearBtn),
               generatedMediaKeyStatus,
               el("span", { class: "sub", style: "margin-top:4px" },
-                "Nano Banana reuses the Gemini provider key even when another model runs the agent. fal.ai has its own key. Neither tool is exposed unless @mentioned or toggled for a run.")),
-            el("label", { class: "field" }, el("span", { class: "lbl" }, "CONTEXT WINDOW"), ctxWindowInput),
-            el("label", { class: "field" },
-              el("span", { class: "lbl" }, "HOW TOOLS ARE CALLED"),
-              toolModeSel,
-              el("span", { class: "sub", style: "margin-top:4px" },
-                "auto = try the normal API way, fall back if needed. Leave on auto unless something breaks.")),
-            serverDefaultsRow,
-            visionRow,
-            visionStatusEl,
-            visionMmprojActions),
-          el("div", { class: "action-row", style: "margin-top:12px" }, testBtn, saveBtn),
-          testResult,
-          embeddingProviderHost,
-          llamaInlineHost,
-          ninferInlineHost),
+                "Nano Banana reuses the Gemini provider key even when another model runs the agent. fal.ai has its own key. Neither tool is exposed unless @mentioned or toggled for a run."))),
+          setupMore("Embeddings & model roles",
+            el("div", { class: "setup-model-role-guide", "aria-label": "Model role overview" },
+              el("article", { class: "setup-model-role-guide-item role-main" },
+                el("strong", {}, "1 · MAIN MODEL"),
+                el("span", {}, "Required. Understands the task, reasons, chats, and uses tools.")),
+              el("article", { class: "setup-model-role-guide-item role-instruct" },
+                el("strong", {}, "2 · INSTRUCT / SCOUT"),
+                el("span", {}, "Optional local helper. Handles reconnaissance or light front-door work.")),
+              el("article", { class: "setup-model-role-guide-item role-embedding" },
+                el("strong", {}, "3 · EMBEDDING MODEL"),
+                el("span", {}, "Optional retrieval engine. Finds related memory; it does not chat or use tools."))),
+            el("div", { class: "setup-model-role-banner role-main" },
+              el("strong", {}, "MAIN MODEL · REQUIRED"),
+              el("span", {}, "This is the agent you talk to and the only model that owns the task loop.")),
+            embeddingProviderHost)),
         setupSection("baseline", "QUALITY EXAMPLES (BASELINE)", false,
           el("p", { class: "sub" },
-            "A folder of examples that show what “good” looks like (sites, apps, papers — whatever you care about). " +
-            "DISTILL first maps the full structure (separates projects, senses scale/ambition), then spends the sample budget " +
-            "on the highest-value files. That becomes a written quality checklist — not memories " +
-            "(memories come from Memory → GRASP ingest)."),
-          el("label", { class: "field wide" }, el("span", { class: "lbl" }, "EXAMPLES FOLDER"), baselineInput),
-          el("div", { class: "action-row", style: "margin-top:12px" },
-            baselineBrowseBtn, baselineSaveBtn, baselineClearBtn),
+            "Examples that show what “good” looks like (sites, apps, papers — whatever you care about): a local folder, " +
+            "or a git repository (yours or someone else's). DISTILL first maps the full structure (separates projects, " +
+            "senses scale/ambition), then spends the sample budget on the highest-value files. That becomes a written " +
+            "quality checklist — not memories (memories come from Memory → GRASP ingest)."),
+          el("label", { class: "field", style: "max-width:320px" },
+            el("span", { class: "lbl" }, "BASELINE SOURCE"), baselineSourceSel),
+          baselineLocalPanel,
+          baselineGitPanel,
+          el("div", { class: "action-row", style: "margin-top:10px" }, baselineClearBtn),
           baselineStatus,
           el("div", { class: "form-grid", style: "margin-top:14px" },
             el("label", { class: "field" },
               el("span", { class: "lbl" }, "DISTILL SAMPLES (0=AUTO)"),
               budgetSampleInput,
               el("span", { class: "sub", style: "margin-top:4px" },
-                "How many craft files the brain may open (8–120). Raise this if the last run missed projects you care about.")),
+                "How many entries the focus call may pick from the tree (8–48; auto ≤36). A folder counts as one pick; its most relevant files are opened inside the budget (each file up to ~2.5k chars).")),
             el("label", { class: "field" },
               el("span", { class: "lbl" }, "DISTILL BATCHES (0=AUTO)"),
               budgetBatchesInput,
               el("span", { class: "sub", style: "margin-top:4px" },
-                "Family-note coverage passes (1–16). More batches = deeper mega-analysis across projects."))),
+                "Family-note coverage passes (1–8; auto from samples). Each note is capped at ~3.5k chars and only ~14k chars reach the compile."))),
           el("div", { class: "action-row", style: "margin-top:10px" },
             distillBudgetSaveBtn, distillEstimateBtn, distillBtn),
           distillStatus,
@@ -7855,8 +7991,7 @@ window.Screens = (() => {
             void rpc("getUpdateSettings").then(paint).catch(() => {
               status.textContent = "Update settings unavailable.";
             });
-            return el("div", { class: "setup-subsection", style: "margin-top:14px" },
-              el("strong", { class: "setup-subsection-title" }, "UPDATES"),
+            return setupMore("App updates",
               el("p", { class: "sub", style: "margin:4px 0 8px" },
                 "GitHub Releases only; no telemetry. Updates use the installer so shortcuts, Start Menu, context menus, PATH and the CLI are repaired automatically."),
               el("label", { class: "sub", style: "display:flex;gap:8px;align-items:center;margin-bottom:8px" }, auto, "Check for updates automatically"),
@@ -8381,17 +8516,16 @@ window.Screens = (() => {
             llamaConsoleHost.hidden = !open;
             if (open && !llamaConsoleTimer) {
               void paintLlamaConsole();
-              llamaConsoleTimer = setInterval(() => { void paintLlamaConsole(); }, 1500);
+              llamaConsoleTimer = setInterval(() => {
+                if (!llamaConsoleHost.isConnected) setLlamaConsoleOpen(false);
+                else if (llamaConsoleHost.checkVisibility()) void paintLlamaConsole();
+              }, 1500);
             } else if (!open && llamaConsoleTimer) {
               clearInterval(llamaConsoleTimer);
               llamaConsoleTimer = null;
             }
           }
-          if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
-            window.addEventListener("beforeunload", () => {
-              if (llamaConsoleTimer) clearInterval(llamaConsoleTimer);
-            });
-          }
+          ctx.onLeave?.(() => setLlamaConsoleOpen(false));
           consoleBtn.addEventListener("click", () => setLlamaConsoleOpen(!!llamaConsoleHost.hidden));
           const gatherLlamaPatch = () => ({
             port: Number(portInput.value) || 8080,
@@ -9953,7 +10087,17 @@ window.Screens = (() => {
             el("p", { class: "lbl", style: "margin:14px 0 4px" }, "FIND MODEL (PASTE)"),
             el("div", { class: "action-row", style: "gap:8px;align-items:center" }, pasteInput, resolveBtn),
             resolveHost);
-          void refreshLlama();
+          // Enumerating local files is only needed by llama.cpp or the embedding picker.
+          let requested = false;
+          loadLocalModels = () => {
+            if (requested) return;
+            requested = true;
+            void refreshLlama();
+          };
+          const embeddingsFold = embeddingProviderHost.closest(".setup-more");
+          embeddingsFold.addEventListener("toggle", () => {
+            if (embeddingsFold.open) loadLocalModels();
+          });
           return null;
         })(),
         (() => {
@@ -10090,7 +10234,7 @@ window.Screens = (() => {
         })(),
         setupSection("media-tools", "MEDIA TOOLS (FOR VIDEO & IMAGES)", false,
           el("p", { class: "sub", style: "margin:0 0 10px" },
-            "Install pinned helpers and models under CLASP_HOME/integrations. Workspaces keep only references, indexes, evidence, and user output. “Can see images” is set under Provider above."),
+            "Install pinned helpers and models under CLASP_HOME/integrations. Workspaces keep only references, indexes, evidence, and user output. Enable image input in Models → Main model & provider → Connection, context & vision."),
           mediaRestartBanner,
           mediaToolsHost),
         setupSection("appearance", "MASCOT & APPEARANCE", false,
@@ -10653,6 +10797,7 @@ window.Screens = (() => {
 
     // One settings information architecture: categories own related panels.
     // Reordering existing nodes preserves every event handler and persisted fold state.
+    let revealSetupTarget = () => {};
     const setupGrid = host.querySelector("#run-grid");
     if (setupGrid) {
       const takePanels = (ids) => ids
@@ -10673,7 +10818,7 @@ window.Screens = (() => {
           takePanels(["assistant", "mcp"])),
         setupGroup("tools", 5, "Tools & integrations",
           "Set the execution ceiling and install optional runtimes only when their workflow needs them.",
-          takePanels(["tool-access", "media-tools"])),
+          takePanels(["tool-access", "media-tools", "instatic"])),
         setupGroup("interface", 6, "Interface",
           "Adjust readability and motion without changing agent behavior.",
           takePanels(["appearance"])),
@@ -10690,174 +10835,151 @@ window.Screens = (() => {
           "Settings not yet assigned to a primary category.", leftovers));
       }
       setupGrid.replaceChildren(...groups);
-      const openAndFocusPanel = (panel) => {
-        if (!panel) return;
-        const ownerGroup = panel.closest(".setup-group");
-        if (ownerGroup && ownerGroup.hidden) {
-          // Search/quick-jump can reach an advanced panel; leave Essentials mode
-          // so the target is actually visible instead of focusing a hidden node.
-          setupEssentials = false;
-          localStorage.setItem("clasp.setup.essentials", "0");
-          applySetupMode();
+      const page = setupGrid.parentElement;
+      page.classList.add("settings-surface");
+      const entries = groups.flatMap(group => [...group.querySelectorAll(":scope > .setup-group-panels > details.panel-fold")].map(panel => ({
+        panel, group, id: panel.dataset.foldId,
+        title: panel.querySelector(":scope > summary .panel-fold-title").textContent.trim(),
+        heading: group.querySelector("h2").textContent,
+      })));
+      const byId = new Map(entries.map(entry => [entry.id, entry]));
+      const initializers = new Map([
+        ["baseline", refreshDistillReport], ["mcp", refreshMcpSetup],
+        ["appearance", rebuildMascotGrid], ["tool-access", refreshCustomTools], ["media-tools", refreshMediaTools],
+      ]);
+      // A persisted open fold may still be offscreen in a different category.
+      // Load on first reveal only so revisiting a section cannot overwrite drafts.
+      const hydrate = ({ id, panel, group }) => {
+        if (!panel.open || group.hidden || panel.hidden || !initializers.has(id)) return;
+        const init = initializers.get(id);
+        initializers.delete(id);
+        void init();
+      };
+      for (const entry of entries) entry.panel.addEventListener("toggle", () => hydrate(entry));
+
+      let essentials = true;
+      try { essentials = localStorage.getItem("clasp.setup.essentials") !== "0"; } catch { /* private mode */ }
+      let activeGroup = groups[0];
+      const search = el("input", { type: "search", class: "setup-search-input",
+        placeholder: "Search all settings…", "aria-label": "Search settings",
+        "aria-controls": "setup-matches", autocomplete: "off", spellcheck: "false" });
+      const results = el("div", { id: "setup-matches", class: "setup-search-results", hidden: true, "aria-live": "polite" });
+      const jump = el("select", { class: "setup-jump-select", "aria-label": "Jump directly to a setting" },
+        el("option", { value: "" }, "Jump to a setting…"));
+      const mode = el("button", { class: "btn mini setup-mode-btn", type: "button" });
+      const nav = el("nav", { class: "setup-map", "aria-label": "Find a setting" }, search, jump, mode, results);
+      const categories = el("nav", { class: "setup-categories", "aria-label": "Settings categories" });
+      const shortcuts = el("nav", { class: "setup-shortcuts", "aria-label": "More settings" },
+        el("strong", {}, "More settings"));
+      const clearSearch = () => {
+        search.value = "";
+        results.hidden = true;
+        results.replaceChildren();
+      };
+      const applySetupMode = () => {
+        page.dataset.view = essentials ? "essentials" : "all";
+        page.querySelector(".screen-heading .eyebrow").textContent = essentials ? "06 // ESSENTIALS" : "06 // ALL SETTINGS";
+        page.querySelector(".screen-heading p").textContent = essentials
+          ? "Choose a project and connect your main model."
+          : "Choose a category or search across every setting.";
+        mode.textContent = essentials ? "Show all settings" : "Back to essentials";
+        shortcuts.hidden = !essentials;
+        categories.hidden = essentials;
+        for (const group of groups) group.hidden = essentials
+          ? !["workspace", "models"].includes(group.dataset.setupGroup) : group !== activeGroup;
+        for (const entry of entries) {
+          entry.panel.hidden = essentials && !["project", "provider"].includes(entry.id);
+          hydrate(entry);
+        }
+        for (const button of categories.children) {
+          button.setAttribute("aria-pressed", String(button.dataset.setupGroup === activeGroup.dataset.setupGroup));
+        }
+      };
+      mode.addEventListener("click", () => {
+        clearSearch();
+        essentials = !essentials;
+        try { localStorage.setItem("clasp.setup.essentials", essentials ? "1" : "0"); } catch { /* private mode */ }
+        applySetupMode();
+        host.scrollTop = 0;
+      });
+
+      // All entry points resolve the panel AND its section. A hidden sibling in
+      // an otherwise visible group (e.g. baseline) also needs the full view.
+      revealSetupTarget = (id, target) => {
+        const entry = byId.get(id);
+        if (!entry) return;
+        clearSearch();
+        const { panel, group } = entry;
+        if (group.hidden || panel.hidden) essentials = false;
+        activeGroup = group;
+        if (target?.closest(".setup-more[hidden]")) target = id === "provider" ? providerSel : panel;
+        target = target || panel;
+        for (let node = target; node && node !== setupGrid; node = node.parentElement) {
+          if (node.matches("details")) node.open = true;
         }
         panel.open = true;
-        panel.scrollIntoView({ behavior: "smooth", block: "start" });
-        panel.classList.remove("setup-ping");
-        void panel.offsetWidth;
-        panel.classList.add("setup-ping");
-        window.setTimeout(() => panel.classList.remove("setup-ping"), 2200);
-      };
-      const directPanels = (group) => [...group.querySelectorAll(":scope > .setup-group-panels > details.panel-fold")];
-      const panelTitle = (panel) => panel.querySelector(":scope > summary .panel-fold-title")?.textContent?.trim() || "Setting";
-      const panelId = (panel) => panel.getAttribute("data-fold-id") || "";
-
-      // SETTINGS SEARCH — a single field over every visible setting, including the
-      // body text. The Setup page is a long numbered map; "where is NInfer / MCP /
-      // memory export?" should not require opening every group.
-      const setupSearchInput = el("input", {
-        type: "search",
-        class: "setup-search-input",
-        placeholder: "Search settings…",
-        "aria-label": "Search settings",
-        autocomplete: "off",
-        spellcheck: "false",
-      });
-      const setupSearchResults = el("div", { class: "setup-search-results", hidden: true, "aria-live": "polite" });
-      const searchablePanels = groups.flatMap((group) => {
-        const groupTitle = group.querySelector(".setup-group-heading h2")?.textContent || "Settings";
-        return directPanels(group).map((panel) => ({
-          panel,
-          groupTitle,
-          title: panelTitle(panel),
-          haystack: `${groupTitle} ${panelTitle(panel)} ${panel.textContent || ""}`.toLowerCase(),
-        }));
-      });
-      const renderSetupSearch = () => {
-        const tokens = String(setupSearchInput.value || "").toLowerCase().split(/\s+/).filter(Boolean);
-        if (!tokens.length) {
-          setupSearchResults.hidden = true;
-          setupSearchResults.replaceChildren();
-          return;
-        }
-        const matches = searchablePanels
-          .filter((entry) => tokens.every((token) => entry.haystack.includes(token)))
-          .slice(0, 12);
-        setupSearchResults.hidden = false;
-        setupSearchResults.replaceChildren(
-          matches.length
-            ? el("div", { class: "setup-search-list" }, ...matches.map((entry) => {
-                const button = el("button", { class: "setup-search-result", type: "button" },
-                  el("span", { class: "setup-search-result-group" }, entry.groupTitle),
-                  el("strong", {}, entry.title));
-                button.addEventListener("click", () => {
-                  openAndFocusPanel(entry.panel);
-                  setupSearchInput.value = "";
-                  renderSetupSearch();
-                });
-                return button;
-              }))
-            : el("p", { class: "sub", style: "margin:0" }, `No setting matches "${setupSearchInput.value.trim()}".`),
-        );
-      };
-      setupSearchInput.addEventListener("input", renderSetupSearch);
-      setupSearchInput.addEventListener("keydown", (event) => {
-        if (event.key === "Escape") {
-          setupSearchInput.value = "";
-          renderSetupSearch();
-          setupSearchInput.blur();
-        }
-        if (event.key === "Enter") {
-          const first = setupSearchResults.querySelector(".setup-search-result");
-          if (first instanceof HTMLElement) first.click();
-        }
-      });
-
-      const setupOverview = el("section", { class: "setup-overview", "aria-label": "Settings overview" },
-        el("div", { class: "setup-overview-head" },
-          el("div", {},
-            el("span", { class: "eyebrow" }, "QUICK OVERVIEW"),
-            el("h2", {}, "GO STRAIGHT TO THE SETTING YOU NEED")),
-          el("p", {}, "Connection details live only under Provider. Specialist models reuse those saved connections. Optional and diagnostic controls stay collapsed.")),
-        el("div", { class: "setup-overview-grid" },
-          ...groups.map((group) => {
-            const heading = group.querySelector(".setup-group-heading h2")?.textContent || "Settings";
-            const description = group.querySelector(".setup-group-heading p")?.textContent || "";
-            return el("article", { class: "setup-overview-card" },
-              el("strong", {}, heading),
-              el("span", { class: "sub" }, description),
-              el("div", { class: "setup-overview-links" },
-                ...directPanels(group).map((panel) => {
-                  const button = el("button", { class: "setup-overview-link", type: "button", dataset: { target: panelId(panel) } }, panelTitle(panel));
-                  button.addEventListener("click", () => openAndFocusPanel(panel));
-                  return button;
-                })));
-          })));
-      let setupEssentials = localStorage.getItem("clasp.setup.essentials") !== "0";
-      const essentialPanelIds = new Set(["project", "provider", "memory", "mcp"]);
-      const setupModeBtn = el("button", {
-        class: "btn mini setup-mode-btn",
-        type: "button",
-        title: "Show only the settings most people need; search still finds everything.",
-      }, "SHOW ALL SETTINGS");
-      const setupModeHint = el("span", { class: "setup-mode-hint" }, "ESSENTIALS ONLY");
-      function applySetupMode() {
-        setupModeBtn.textContent = setupEssentials ? "SHOW ALL SETTINGS" : "ESSENTIALS ONLY";
-        setupModeHint.textContent = setupEssentials ? "ESSENTIALS ONLY" : "ALL SETTINGS";
-        setupOverview.hidden = setupEssentials;
-        for (const group of groups) {
-          const panels = directPanels(group);
-          for (const panel of panels) {
-            panel.hidden = setupEssentials && !essentialPanelIds.has(panelId(panel));
-          }
-          group.hidden = panels.every((panel) => panel.hidden);
-        }
-        for (const button of setupMap.querySelectorAll("[data-setup-group]")) {
-          const group = groups.find((entry) => entry.dataset.setupGroup === button.dataset.setupGroup);
-          button.hidden = !group || group.hidden;
-        }
-      }
-      setupModeBtn.addEventListener("click", () => {
-        setupEssentials = !setupEssentials;
-        localStorage.setItem("clasp.setup.essentials", setupEssentials ? "1" : "0");
         applySetupMode();
-      });
+        const focus = target.matches("details") ? target.querySelector("summary") :
+          target.matches("input,select,button,textarea") ? target : target.querySelector("input,select,button,textarea");
+        (focus || panel.querySelector("summary")).focus({ preventScroll: true });
+        if (target === panel) panel.scrollIntoView({ block: "start" });
+        else (focus || target).scrollIntoView({ block: "center" });
+      };
 
-      const jumpSelect = el("select", { class: "setup-jump-select", "aria-label": "Jump directly to a setting" },
-        el("option", { value: "" }, "Jump directly to a setting…"));
-      groups.forEach((group) => {
-        const heading = group.querySelector(".setup-group-heading h2")?.textContent || "Settings";
-        const optionGroup = el("optgroup", { label: heading });
-        directPanels(group).forEach((panel) => optionGroup.appendChild(el("option", { value: panelId(panel) }, panelTitle(panel))));
-        jumpSelect.appendChild(optionGroup);
+      const shortNames = { workspace: "Workspace", models: "Models", knowledge: "Memory & skills",
+        connections: "Connections", tools: "Tools", interface: "Appearance", advanced: "Developer" };
+      for (const group of groups) {
+        const label = group.querySelector("h2").textContent;
+        const key = group.dataset.setupGroup;
+        const options = el("optgroup", { label });
+        for (const item of entries.filter(entry => entry.group === group)) {
+          options.append(el("option", { value: item.id }, item.title));
+        }
+        jump.append(options);
+        categories.append(el("button", { type: "button", dataset: { setupGroup: key }, title: label,
+          onclick: () => { clearSearch(); activeGroup = group; applySetupMode(); host.scrollTop = 0; },
+        }, shortNames[key] || label));
+      }
+      jump.addEventListener("change", () => { revealSetupTarget(jump.value); jump.value = ""; });
+      for (const [id,label] of [["memory","Memory"],["mcp","MCP connections"],["tool-access","Tool access"],["appearance","Appearance"]]) {
+        shortcuts.append(el("button", { type: "button", dataset: { target: id }, onclick: () => revealSetupTarget(id) }, label));
+      }
+
+      // Read labels at query time so asynchronous runtime and integration
+      // controls are discoverable. Don't index input values or credentials.
+      const describe = node => (node.textContent + " " + [...node.querySelectorAll("[aria-label]")]
+        .map(control => control.getAttribute("aria-label")).join(" ")).toLowerCase();
+      const renderSetupSearch = () => {
+        const tokens = search.value.toLowerCase().trim().split(/\s+/).filter(Boolean);
+        if (!tokens.length) { clearSearch(); return; }
+        const matches = text => tokens.every(token => text.includes(token));
+        results.hidden = false;
+        const rows = [];
+        for (const { id, panel, title, heading } of entries) {
+          const label = title.toLowerCase();
+          if (!matches(label + " " + heading.toLowerCase() + " " + describe(panel))) continue;
+          const folds = [...panel.querySelectorAll(".setup-more")];
+          const fold = folds.find(node => matches(node.querySelector("summary").textContent.toLowerCase()))
+            || folds.find(node => matches(describe(node)));
+          const subject = fold?.querySelector("summary").textContent;
+          const hint = fold?.hidden ? "Choose " + (fold.contains(ninferInlineHost) ? "NInfer" : "llama.cpp") + " as provider" : subject;
+          const button = el("button", { class: "setup-search-result", type: "button", dataset: { target: id },
+            onclick: () => revealSetupTarget(id, fold) }, el("span", { class: "setup-search-result-group" }, heading),
+            el("strong", {}, title + (hint ? " / " + hint : "")));
+          rows.push({ button, rank: matches(label) ? 0 : fold ? 1 : 2 });
+        }
+        results.replaceChildren(rows.length
+          ? el("div", { class: "setup-search-list" }, ...rows.sort((a,b) => a.rank-b.rank).map(row => row.button))
+          : el("p", { class: "sub" }, "No matches. Try a model, tool or setting name."));
+      };
+      search.addEventListener("input", renderSetupSearch);
+      nav.addEventListener("keydown", event => {
+        if (event.key === "Escape" && !results.hidden) { clearSearch(); search.focus(); }
+        if (event.target === search && event.key === "Enter") results.querySelector("button")?.click();
+        if (event.target === search && event.key === "ArrowDown") results.querySelector("button")?.focus();
       });
-      jumpSelect.addEventListener("change", () => {
-        const panel = setupGrid.querySelector(`details[data-fold-id="${String(jumpSelect.value).replace(/"/g, "")}"]`);
-        openAndFocusPanel(panel);
-        jumpSelect.value = "";
-      });
-      const setupMap = el("nav", { class: "setup-map", "aria-label": "Settings categories" },
-        el("span", { class: "setup-map-label" }, "QUICK JUMP"),
-        setupSearchInput,
-        jumpSelect,
-        ...groups.map((group) => {
-          const heading = group.querySelector(".setup-group-heading h2")?.textContent || "Settings";
-          const index = group.querySelector(".setup-group-index")?.textContent || "";
-          const button = el("button", { class: "btn mini", type: "button", dataset: { setupGroup: group.dataset.setupGroup || "" } }, `${index} ${heading}`);
-          button.addEventListener("click", () => {
-            if (group.hidden) {
-              setupEssentials = false;
-              localStorage.setItem("clasp.setup.essentials", "0");
-              applySetupMode();
-            }
-            group.scrollIntoView({ behavior: "smooth", block: "start" });
-          });
-          return button;
-        }),
-        setupSearchResults,
-        el("span", { class: "setup-mode-wrap" }, setupModeHint, setupModeBtn));
-      // Search and quick-jump sit ABOVE the overview: a long settings page must expose
-      // its navigation before it asks the user to read a wall of cards.
-      setupGrid.before(setupMap, setupOverview);
+      setupGrid.before(nav, categories);
+      setupGrid.append(shortcuts);
       applySetupMode();
     }
 
@@ -10972,17 +11094,23 @@ window.Screens = (() => {
           el("label", { class: "field" }, el("span", { class: "lbl" }, "LOOP KV MODE"), loopKvSel)),
         el("div", { class: "action-row", style: "margin-top:10px" }, buttons.save, buttons.start, buttons.stop),
         statusEl);
-      await refreshNinferPanel();
+      if (providerSel.value === "ninfer") await refreshNinferPanel();
     }
 
     try {
-      const [state, config] = await Promise.all([rpc("getState"), rpc("getConfig")]);
+      const [state, config] = await Promise.all([rpc("getState"), rpc("getConfig",{forSetup:true})]);
       const savedProvider = String(config.provider.provider || "");
+      paintRuntime(config.runtimeProfile);
+      if (window.ClaspModelManager?.open) {
+        void rpc("claspedStatus").then(status=>{
+          if (status?.available || status?.external) providerSel.append(claspedEntry);
+        }).catch(()=>{});
+      }
       providerProfiles = config.providerProfiles || {};
       apiKeyByProvider = config.apiKeyByProvider || {};
       apiKeyStateByProvider = config.apiKeyStateByProvider || {};
       activeProviderHasKey = !!(
-        state.provider?.hasApiKey ||
+        (!runtimeProfile && state.provider?.hasApiKey) ||
         config.provider?.apiKey ||
         apiKeyByProvider[PROVIDERS.includes(savedProvider) ? savedProvider : ""]
       );
@@ -10997,7 +11125,7 @@ window.Screens = (() => {
       // Prefer per-provider stored base URL when active provider has a profile.
       {
         const prof = (providerProfiles[providerSel.value] || {});
-        if (prof.baseUrl && providerSel.value !== "llamacpp") {
+        if (!runtimeProfile && prof.baseUrl && providerSel.value !== "llamacpp") {
           baseUrlInput.value = prof.baseUrl;
         }
       }
@@ -11016,9 +11144,13 @@ window.Screens = (() => {
       syncApiKeyStatus(providerSel.value);
       syncRecentModelsList(providerSel.value);
       setRootPath(state.projectRoot);
+      // Baseline source: local folder or git repo. The status RPC carries source/url/ref/subdir
+      // plus the cached commit; fall back to the legacy folder fields if it is unavailable.
       const baseline = state.baselineDir || config.baselineDir || "";
       baselineInput.value = baseline;
+      syncBaselineSourceUi();
       syncBaselineStatus(baseline || null, !!state.baselineExists);
+      void refreshBaselineStatus();
       probeOnPromoteInput.checked = !!config.probeOnPromote;
       ingestSanitizeSel.value =
         config.ingestSanitizeRecommend === "on" || config.ingestSanitizeRecommend === "off"
@@ -11045,15 +11177,12 @@ window.Screens = (() => {
           ? config.selfImproveMode
           : "auto";
       applyTokenBudgetsToInputs(config.tokenBudgets);
-      void refreshDistillReport();
-      void refreshMcpSetup();
       applyPlanProvider(config.planProvider);
       applyTaskAuditProvider(config.taskAuditProvider);
       const tp = config.toolPolicy || {};
       toolAccessSel.value = tp.level || "elevated";
       allowCustomInput.checked = tp.allowCustomTools !== false;
       syncToolAccessBlurb();
-      await refreshCustomTools();
       syncPlaceholder();
       syncLlamaVisibility();
       providerSel.dataset.prevProvider = providerSel.value;
@@ -11064,39 +11193,18 @@ window.Screens = (() => {
       ) {
         baseUrlInput.value = "";
       }
-      await refreshMediaTools();
+      syncEndpointHint();
+      let focus;
       try {
-        const focus = sessionStorage.getItem("clasp.setup.focus");
+        focus = sessionStorage.getItem("clasp.setup.focus");
         sessionStorage.removeItem("clasp.setup.focus");
-        const ping = (node) => {
-          if (!node) return;
-          const fold =
-            (node.matches?.("details.panel-fold") && node) ||
-            node.closest?.("details.panel-fold");
-          if (fold) fold.open = true;
-          node.scrollIntoView({ behavior: "smooth", block: "center" });
-          node.classList.remove("setup-ping");
-          void node.offsetWidth;
-          node.classList.add("setup-ping");
-          window.setTimeout(() => node.classList.remove("setup-ping"), 3600);
-        };
-        if (focus === "media") {
-          ping(mediaToolsHost.closest(".panel") || mediaToolsHost);
-        } else if (focus === "baseline") {
-          ping(baselineInput.closest(".panel") || baselineInput);
-        } else if (focus === "vision") {
-          ping(visionRow);
-          visionInput.focus();
-        } else if (focus === "embeddings") {
-          ping(embeddingProviderHost);
-          embeddingModelSelect.focus();
-        } else if (focus === "tools" || focus === "tool-access") {
-          ping(toolAccessPanel);
-        } else if (focus === "git-token" || focus === "external-skills") {
-          ping(externalSkillsPanel);
-          gitTokenInput.focus();
-        }
-      } catch { /* ignore */ }
+      } catch { /* private mode */ }
+      if (focus === "vision") revealSetupTarget("provider", visionInput);
+      else if (focus === "embeddings") revealSetupTarget("provider", embeddingProviderHost);
+      else if (focus === "git-token" || focus === "external-skills") revealSetupTarget("external-skills", gitTokenInput);
+      else if (focus === "tools") revealSetupTarget("tool-access");
+      else if (focus === "media") revealSetupTarget("media-tools");
+      else if (focus) revealSetupTarget(focus);
     } catch (err) {
       notify(err.message, { tone: "error", title: "Setup load failed" });
     }

@@ -11,13 +11,14 @@ function runReporterCheck(check: CheckFn): void {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "clasp-benchmark-report-smoke-"));
   try {
     const pack = JSON.parse(fs.readFileSync(path.join(process.cwd(), "assets", "benchmark", "v1", "benchmark-pack.json"), "utf8")) as {
+      default_trials: number;
       cases: Array<{ id: string; suite: string; conditions: string[] }>;
     };
     const header = fs.readFileSync(path.join(process.cwd(), "assets", "benchmark", "v1", "rating-sheet.csv"), "utf8").trim();
     const rows: string[] = [];
     for (const item of pack.cases) {
       for (const condition of item.conditions) {
-        for (let trial = 1; trial <= 3; trial += 1) {
+        for (let trial = 1; trial <= pack.default_trials; trial += 1) {
           const base = condition === "L0_LOCAL_EMPTY" ? 1
             : condition === "L3_LOCAL_POISON" ? 0.5
             : condition === "R0_LOCAL_GOLD_AUTO" ? 2
@@ -42,9 +43,22 @@ function runReporterCheck(check: CheckFn): void {
     const body = fs.existsSync(report) ? fs.readFileSync(report, "utf8") : "";
     check(
       "benchmark reporter reaches a controlled supported verdict",
-      run.status === 0 && /SUPPORTED on this runtime and pack/.test(body) && /Complete rated runs: 87\/87/.test(body),
+      run.status === 0 && /SUPPORTED on this runtime and pack/.test(body) && body.includes("Complete rated runs: " + rows.length + "/" + rows.length),
       `${run.status}: ${run.stderr || run.stdout}`.slice(0, 500),
     );
+    for (const [label, change] of [
+      ["duplicated trial", (r: string[]) => { r[1] = r[0]; }],
+      ["missing dimensions", (r: string[]) => { const fields=r[0].split(","); fields.fill("",8,13); r[0]=fields.join(","); }],
+      ["missing error count", (r: string[]) => { const fields=r[0].split(","); fields[14]=""; r[0]=fields.join(","); }],
+    ] as const) {
+      const damaged = rows.slice();
+      change(damaged);
+      fs.writeFileSync(ratings,[header,...damaged].join("\n")+"\n");
+      const result = spawnSync(process.execPath,[path.join(__dirname,"benchmark.js"),"report",ratings,report],
+        {cwd:process.cwd(),encoding:"utf8"});
+      check("benchmark refuses a decision with " + label, result.status === 0 &&
+        fs.readFileSync(report,"utf8").includes("NOT READY"));
+    }
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

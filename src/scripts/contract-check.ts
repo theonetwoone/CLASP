@@ -290,7 +290,9 @@ export async function runContractChecks(): Promise<void> {
   const lookResearch = renderResearchBlock("eager", {
     task: "redesign this portfolio site with awwwards-level interaction and a strong guided flow",
   });
-  assert.match(lookResearch, /open the best 2–4/i);
+  assert.match(lookResearch, /open the strongest relevant examples with browse_page/i);
+  assert.match(lookResearch, /curated leads for this brief/i);
+  assert.doesNotMatch(lookResearch, /open (?:the best )?\d[–-]\d|verbatim quote/i);
   assert.match(lookResearch, /DISCOVERY SURFACE/);
   assert.match(lookResearch, /not evidence about any of them/i);
   const heuristicOnlyStandard = await judgeStandardQuality({
@@ -1419,7 +1421,7 @@ export async function runContractChecks(): Promise<void> {
      *    (`baseline`, `standards`), plus `research`.
      *
      *    `research` USED to be on demand too, and that is what broke a real run:
-     *    MEASURED (`run_muy9sjn4_uhbb7z`, 2026-10-07) an ask opening with "research
+     *    MEASURED (`run_example_0fc308`, 2026-10-07) an ask opening with "research
      *    impressive portfolio designs" ran with no web_search / browse_page /
      *    deep_research at all, "researched" by running
      *    `echo "Researching impressive portfolio designs..."` three times, and was
@@ -2053,7 +2055,7 @@ export async function runContractChecks(): Promise<void> {
   }
 
   // ---- discovery surfaces must be recognisable as discovery surfaces ------
-  // MEASURED (`run_muy78nkb_9i2fw6`, 2026-10-07): a contracted redesign run spent its entire
+  // MEASURED (`run_example_5b3e66`, 2026-10-07): a contracted redesign run spent its entire
   // research step inside five galleries — awwwards 21, bestwebsite.gallery 17, benhowdle.im 16,
   // siteinspire 13, godly.website 3 URL mentions — and never opened one candidate design.
   //
@@ -2113,7 +2115,7 @@ export async function runContractChecks(): Promise<void> {
     /refusedFinish\s*\?\s*"tool\.denied"/,
     "a model-issued finish refusal (ok:true, reason in output) must also record as a denial",
   );
-  // MEASURED (`run_muy8ozaq_rim23q`): a run that COMPLETED still carried a `run.error` row for a
+  // MEASURED (`run_example_132067`): a run that COMPLETED still carried a `run.error` row for a
   // degraded optional progress-reflection, so reading the ledger back showed a failure that never
   // happened. A degraded sub-call belongs in `progress.reviewed`, not in the failure kind.
   assert.equal(
@@ -2162,7 +2164,7 @@ export async function runContractChecks(): Promise<void> {
   );
 
   // ---- a page's off-site links must actually reach the model --------------
-  // MEASURED (`run_muy8ozaq_rim23q`, 2026-10-07): nine browse_page calls asking for the candidate
+  // MEASURED (`run_example_132067`, 2026-10-07): nine browse_page calls asking for the candidate
   // URLs of awwwards.com/websites/portfolio/ returned ZERO off-site links — only DOM tags, a design
   // probe, an outline and two reCAPTCHA URLs. Two independent causes, both in the action-map builder:
   // an anchor whose body is an inline SVG has no label and was dropped, and off-site links ranked
@@ -2184,7 +2186,7 @@ export async function runContractChecks(): Promise<void> {
   );
 
   // ---- two-hop and image-led venues must be told apart --------------------
-  // MEASURED (`run_muy8ozaq_rim23q`): the run went to godly.website/portfolio, which redirects to
+  // MEASURED (`run_example_132067`): the run went to godly.website/portfolio, which redirects to
   // recent.design — 44 anchors and ZERO external hosts, because the candidate sits one level deeper
   // on the entry page. The notice used to answer "search for specific sites", sending the model away
   // from the answer already on the page it was holding. Image-led venues (mobbin 295 <img>,
@@ -2231,7 +2233,7 @@ export async function runContractChecks(): Promise<void> {
   );
 
   // ---- a printed sentence is not an observation --------------------------
-  // MEASURED (`run_muy9sjn4_uhbb7z`, 2026-10-07): a "full redesign" run did its research by running
+  // MEASURED (`run_example_0fc308`, 2026-10-07): a "full redesign" run did its research by running
   // `echo "Researching impressive portfolio designs..."` three times. Exit 0 each time, so the ledger
   // recorded three successful tool calls, and each counted as a NOVEL ACQUISITION — the anti-thrash
   // metronome read theatre as progress and the run then designed from a generic checklist.
@@ -2267,7 +2269,7 @@ export async function runContractChecks(): Promise<void> {
   );
 
   // ---- research must be REACHABLE, in every mode --------------------------
-  // MEASURED (`run_muy9sjn4_uhbb7z`, 2026-10-07): an ask opening with "research impressive portfolio
+  // MEASURED (`run_example_0fc308`, 2026-10-07): an ask opening with "research impressive portfolio
   // designs" ran with `research` unleased — no web_search / browse_page / deep_research — and
   // "researched" by running `echo "Researching impressive portfolio designs..."` three times. The
   // loop's own gates refuse a finish for exactly that, so they dead-ended on tools it never held.
@@ -2299,7 +2301,7 @@ export async function runContractChecks(): Promise<void> {
   );
 
   // ---- empty tool arguments are a transport symptom, not a missing field --
-  // MEASURED (`run_muyacbto_71ir2f`, 2026-10-07): `write_file` arrived as `{}` — no arguments at all
+  // MEASURED (`run_example_bf6feb`, 2026-10-07): `write_file` arrived as `{}` — no arguments at all
   // — five times in a row. The result said "content required", which reads as "you forgot a field",
   // so the model replayed the same unterminated payload. Everything else that could have corrected
   // it had ALREADY fired and been ignored: the context rule ("do not replay the same unterminated
@@ -2323,7 +2325,7 @@ export async function runContractChecks(): Promise<void> {
     "the recovery route must name the schema's own escape for oversized payloads",
   );
   // CORRECTED. This guard used to assert "work is not being generated", on the strength of
-  // `run_muyacbto_71ir2f` (completion=37-45, so nothing was truncated). `run_muyfwgk2_ikzmx1`
+  // `run_example_bf6feb` (completion=37-45, so nothing was truncated). `run_example_1683f8`
   // disproves the generalisation: the model's reasoning said "I'll write it as a complete file",
   // the outer call JSON was balanced, and the payload was present but unparseable. Losing a
   // payload and never generating one look identical at this point, so the message must name both
@@ -2360,7 +2362,7 @@ export async function runContractChecks(): Promise<void> {
   );
 
   // ---- a failed call, replayed unchanged, must also be refused -------------
-  // MEASURED (`run_muyey6p7_rx0p7d`, 2026-10-07): one `edit_file` was sent six times with
+  // MEASURED (`run_example_818155`, 2026-10-07): one `edit_file` was sent six times with
   // byte-identical arguments (same idempotency key, `completion=315` every time) and the whole
   // assistant turn — reasoning text and call — was verbatim identical ten turns running. The
   // identical-args counter fired ("edit_file repeated with identical arguments 3 times") and the
@@ -2545,7 +2547,8 @@ async function runNativeReverseEngineeringContractChecks(): Promise<void> {
 
   // The session must use the native selector, not mention-only extraction.
   const sessionSource = fs.readFileSync(path.join(__dirname, "../../src/main/engine-session.ts"), "utf8");
-  assert.match(sessionSource, /selectActiveMcpServers\(text, this\.listMcpMentionServers\(\)\)/);
+  assert.match(sessionSource, /const capabilityText = previewCapabilityText\(text\)/);
+  assert.match(sessionSource, /selectActiveMcpServers\(capabilityText, this\.listMcpMentionServers\(\)\)/);
 
   // The method ships with the harness, so a run has a procedure before it calls any remote tool.
   const skillPath = path.join(__dirname, "../../assets/skills/reverse-engineering/SKILL.md");
@@ -2616,7 +2619,8 @@ async function runMcpMentionContractChecks(): Promise<void> {
   const sessionSrc = fs.readFileSync(path.join(__dirname, "../../src/main/engine-session.ts"), "utf8");
   // The grant is now computed by the native selector, which folds in @tags AND the reversing
   // auto-grant; the native check below pins that behaviour.
-  assert.match(sessionSrc, /selectActiveMcpServers\(text, this\.listMcpMentionServers\(\)\)/);
+  assert.match(sessionSrc, /const capabilityText = previewCapabilityText\(text\)/);
+  assert.match(sessionSrc, /selectActiveMcpServers\(capabilityText, this\.listMcpMentionServers\(\)\)/);
   assert.match(sessionSrc, /getActiveServers: \(\) => this\.mcpActiveServers/);
   const registerSrc = fs.readFileSync(path.join(__dirname, "../../src/core/mcp/register-tools.ts"), "utf8");
   assert.match(
@@ -2722,14 +2726,14 @@ async function runMcpMentionContractChecks(): Promise<void> {
 }
 
 /**
- * MEASURED (`run_muyey6p7_rx0p7d`): the model read a 132-line file (CRLF, 0 bare LF), then sent an
+ * MEASURED (`run_example_818155`): the model read a 132-line file (CRLF, 0 bare LF), then sent an
  * `edit_file` whose `oldText` was text it had invented. Every attempt was refused, correctly — but
  * the refusal named only the miss, so it was replayed six times. Two separate repairs are proven
  * here: a faithful copy of a read result must edit a CRLF file, and a genuine miss must hand back
  * the identity and line range of a call that can actually work.
  */
 /**
- * MEASURED (`run_muyghwiq_s4hsx9`, 2026-10-07): after one `edit_file` miss the model read whole
+ * MEASURED (`run_example_02260c`, 2026-10-07): after one `edit_file` miss the model read whole
  * files and replaced them, one after another. The HeroSection rewrite dropped `siteCopy`/`Locale`
  * (the site's DA/EN support) and `HeroCanvas` (its background effect) and changed the palette from
  * ink/acid to black/orange — none of which anything reported. Two separate repairs are proven here:
@@ -2763,7 +2767,7 @@ async function runWholeFileRewriteContractChecks(): Promise<void> {
     ].join("\n");
     fs.writeFileSync(path.join(root, rel), original, "utf8");
 
-    // 0. THE MEASURED PAYLOAD. `run_muyghwiq_s4hsx9` sent this exact oldText, byte for byte, for a
+    // 0. THE MEASURED PAYLOAD. `run_example_02260c` sent this exact oldText, byte for byte, for a
     // line that is genuinely present in the target file. It is the local model's newline padding —
     // not a fabricated anchor — that made it unmatchable, and the edit was refused.
     const padded = path.join(root, "Padded.tsx");
@@ -2858,7 +2862,7 @@ async function runWholeFileRewriteContractChecks(): Promise<void> {
   }
 
   // ---- an unstated browse mode must not silently mean "no vision" ----------
-  // MEASURED (`run_muyghwiq_s4hsx9`): a design ask browsed award-winning portfolio sites with no
+  // MEASURED (`run_example_02260c`): a design ask browsed award-winning portfolio sites with no
   // `mode` at all and got `screenshots=no — text/outline only`, then redesigned the hero from
   // rendered text. Appearance is the one thing a text read cannot carry, so an omitted mode now
   // captures, and a text-mode result states that it holds no appearance evidence.
@@ -2880,7 +2884,7 @@ async function runWholeFileRewriteContractChecks(): Promise<void> {
 async function runDroppedArgumentsContractChecks(): Promise<void> {
   const { parseToolCalls, parseNativeToolArguments } = await import("../core/providers/toolparse");
 
-  // MEASURED (`run_muyfwgk2_ikzmx1`, 2026-10-07): two consecutive `write_file` turns reached the
+  // MEASURED (`run_example_1683f8`, 2026-10-07): two consecutive `write_file` turns reached the
   // registry as `{}` while the model's own reasoning said "I'll write it as a complete file". The
   // outer tool-call JSON was balanced, so the parser named the tool — but its `arguments` payload
   // was an unterminated JSON string, `loadsLenient` rejected it, the leftovers were empty, and the

@@ -336,7 +336,7 @@ export async function runCraftVerdictCheck(
   /**
    * (f) THE LOCAL PRE-FINISH WIRING.
    *
-   * The terminal-only craft verdict could not be acted on (run_mxehu8z3_rru8g1:
+   * The terminal-only craft verdict could not be acted on (run_example_77dfc7:
    * craft pass:false after the run had already finished). This pins the hook
    * that runs the same review while finish is still refusable and reuses the
    * accepted verdict on the receipt. A source-level wiring check is enough:

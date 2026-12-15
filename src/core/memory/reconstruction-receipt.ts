@@ -49,3 +49,20 @@ export function makeReconstructionReceipt(assessment: {
     limitations: [...new Set(assessment.demonstrations.flatMap(item => item.demonstratedLimitations))],
   });
 }
+
+/** A failed reconstruction must be repaired or re-probed. Unverified material
+ * may still be useful as an explicitly limited concept, never as gold. */
+export function receiptSupport(receipt?: CapsuleReconstructionReceipt): "deficient" | "limited" | "supported" {
+  const tests = receipt?.demonstrations || [];
+  if (tests.some(d => d.status === "deficient")) return "deficient";
+  if (receipt?.assessmentVersion !== 2 || !receipt.sourceBasis || !tests.length) return "limited";
+  return tests.every(d => d.status === "supported" &&
+    (!d.probe.executionRequired || (d.execution === "executed" && d.executionLaneAuthorized &&
+      d.artifacts?.some(a => !!a.trim()))) &&
+    (receipt.sourceBasis !== "retained-source" || d.probe.sourceSliceIds.every(id =>
+      d.sourceSlices.some(slice => slice.id === id && !!slice.hash.trim())))) ? "supported" : "limited";
+}
+
+export function eligibleGold(receipt?: CapsuleReconstructionReceipt): boolean {
+  return receipt?.sourceBasis === "retained-source" && receiptSupport(receipt) === "supported";
+}

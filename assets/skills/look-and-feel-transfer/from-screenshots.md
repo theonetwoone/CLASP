@@ -40,9 +40,7 @@ and device pixel ratio**: at a different width the columns, ladder and density a
    line, or a magenta line is not at a section edge, the measurement is wrong on this image — say so
    and fall back to the vision read for that dimension. A measurement you did not verify is a guess
    with decimal places.
-4. **Convert pixels to ratios, not to CSS.** `margin 120px at 1600` → `7.5vw`. Cap height → type size
-   is an estimate (roughly ÷0.7 for most sans, ÷0.66 for many serifs): write it as `≈24px (cap 17px)`
-   and keep the measured number visible. Never present a derived value as if it were declared.
+4. **Test a sizing hypothesis.** Record the original size, visible crop and likely device scale first. A margin observed at one width might be fixed, proportional, capped, or the remainder of a centered container. Compare a second width if available. Test representative text and content changes in the build. Check line wraps with the real face and weight, including fallback. A single screenshot cannot reveal responsive units.
 5. **Identify type separately, and say how.** Measure the x-height/cap ratio, the width of a known
    string, and the terminals from the image; match candidates against a specimen source (Fonts In Use,
    the foundry's own specimen); then state confidence — *"consistent with X, not confirmed"*. A font is

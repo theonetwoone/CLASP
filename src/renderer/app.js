@@ -343,6 +343,15 @@
       const state = await rpc("getState");
       $("#provider").textContent = `${state.provider.provider} / ${state.provider.model}`;
       $("#provider").title = state.provider.baseUrl || state.provider.provider;
+      if (state.provider.provider === "clasped") {
+        const {vision,contextWindow,model} = state.provider;
+        const ctx = Number(contextWindow) || 0;
+        const compact = ctx % 1024 === 0 ? (ctx/1024)+"K" : ctx.toLocaleString("en-US");
+        const inputs = vision ? "Text + images" : "Text only";
+        const header = $("#provider");
+        header.textContent = (vision ? "IMG+" : "TEXT") + " " + compact + " · Clasped / " + model.replace(/^qwen4-/, "");
+        header.title = "Clasped / " + model + " · " + inputs + " · " + ctx.toLocaleString("en-US") + " tokens. Open Models to switch.";
+      }
       const root = state.projectRoot || "—";
       const parts = root.split(/[\\/]/).filter(Boolean);
       const cwd = $("#cwd");
@@ -385,21 +394,29 @@
      * strings would be O(n²) string copies for long reasoning).
      */
     const REASONING_CHAR_CAP = 200_000;
+    const REASONING_BLOCK_CHARS = 4096;
     let reasoningChunks = [];
+    let reasoningOffset = 0;
+    let reasoningCache = "";
     let reasoningChars = 0;
     let reasoningFinal = false;
     let reasoningTrimmed = false;
     let reasoningRaf = 0;
     const reasoningSubs = new Set();
 
-    const reasoningTextNow = () =>
-      (reasoningTrimmed ? "[… earlier reasoning trimmed — showing the most recent part …]\n" : "") +
-      reasoningChunks.join("");
+    const reasoningTextNow = () => {
+      if (reasoningCache === null) {
+        reasoningCache = (reasoningTrimmed ? "[… earlier reasoning trimmed — showing the most recent part …]\n" : "") +
+          reasoningChunks.join("").slice(reasoningOffset);
+      }
+      return reasoningCache;
+    };
     const emitReasoning = () => {
-      if (reasoningRaf) return;
+      if (reasoningRaf || !reasoningSubs.size) return;
       const raf = window.requestAnimationFrame || ((cb) => window.setTimeout(cb, 16));
       reasoningRaf = raf(() => {
         reasoningRaf = 0;
+        if (!reasoningSubs.size) return;
         const payload = { text: reasoningTextNow(), final: reasoningFinal, trimmed: reasoningTrimmed };
         for (const cb of reasoningSubs) {
           try {
@@ -412,6 +429,8 @@
     };
     const resetReasoning = () => {
       reasoningChunks = [];
+      reasoningOffset = 0;
+      reasoningCache = "";
       reasoningChars = 0;
       reasoningFinal = false;
       reasoningTrimmed = false;
@@ -427,13 +446,37 @@
         resetReasoning();
         return;
       }
-      const chunk = String(payload.text ?? "");
+      let chunk = String(payload.text ?? "");
       if (chunk) {
-        reasoningChunks.push(chunk);
-        reasoningChars += chunk.length;
-        while (reasoningChars > REASONING_CHAR_CAP && reasoningChunks.length > 1) {
+        // Keep a small deque of blocks, even when every delta is a single
+        // character. Sliding the window no longer shifts 200k individual tokens.
+        reasoningCache = null;
+        if (chunk.length > REASONING_CHAR_CAP) {
+          chunk = chunk.slice(-REASONING_CHAR_CAP);
           reasoningTrimmed = true;
-          reasoningChars -= String(reasoningChunks.shift() || "").length;
+        }
+        for (let i = 0; i < chunk.length;) {
+          const last = reasoningChunks.length - 1;
+          const space = last < 0 ? 0 : REASONING_BLOCK_CHARS - reasoningChunks[last].length;
+          if (space > 0) reasoningChunks[last] += chunk.slice(i, i + space);
+          else reasoningChunks.push(chunk.slice(i, i + REASONING_BLOCK_CHARS));
+          i += space || REASONING_BLOCK_CHARS;
+        }
+        reasoningChars += chunk.length;
+        if (reasoningChars > REASONING_CHAR_CAP) {
+          reasoningTrimmed = true;
+          reasoningOffset += reasoningChars - REASONING_CHAR_CAP;
+          reasoningChars = REASONING_CHAR_CAP;
+          while (reasoningOffset >= reasoningChunks[0].length) reasoningOffset -= reasoningChunks.shift().length;
+          // A UTF-16 boundary can fall between the two halves of one character.
+          const first = reasoningChunks[0].charCodeAt(reasoningOffset);
+          if (first >= 0xdc00 && first <= 0xdfff) {
+            reasoningChars--;
+            if (++reasoningOffset === reasoningChunks[0].length) {
+              reasoningChunks.shift();
+              reasoningOffset = 0;
+            }
+          }
         }
       }
       if (payload.final === true) reasoningFinal = true;
@@ -517,12 +560,15 @@
       }
     };
 
-    const rebalanceEntries = () => {
+    const rebalanceEntries = (bulk = false) => {
       if (!entries.length) {
         entryPayloadChars = 0;
         return;
       }
-      for (let i = 0; i < entries.length - ENTRY_FULL_WINDOW; i += 1) {
+      // Only one row crosses the hot window on a live append. Historical
+      // hydration still visits every retained row once.
+      const end = entries.length - ENTRY_FULL_WINDOW;
+      for (let i = bulk ? 0 : Math.max(0, end - 1); i < end; i += 1) {
         const entry = entries[i];
         if (entry && !entry.__slimmed) {
           const before = entry.__payloadChars || entryPayloadCharsOf(entry);
@@ -805,13 +851,15 @@
         if (!next.some((e) => e.type === "run") && bundle?.meta?.task) {
           next.unshift({ type: "run", task: bundle.meta.task, attachmentMeta: [] });
         }
-        entries = next;
+        // Discard the same oldest rows as the existing count cap in one slice.
+        // Never shift a full archive one element at a time.
+        entries = next.length > ENTRY_COUNT_CAP ? next.slice(-ENTRY_COUNT_CAP) : next;
         entryPayloadChars = 0;
         for (const entry of entries) {
           entry.__payloadChars = entryPayloadCharsOf(entry);
           entryPayloadChars += entry.__payloadChars;
         }
-        rebalanceEntries();
+        rebalanceEntries(true);
         delivery = nextDelivery;
         hydratedFromSession = true;
         running = false;
@@ -835,6 +883,7 @@
         }
         try {
           await rpc("runTask", {
+            ...(opts.previewEditId ? { previewEditId: opts.previewEditId } : {}),
             task,
             attachments,
             maxIterations: opts.maxIterations,
@@ -1258,12 +1307,9 @@
       window.ClaspViewer?.resetReasoningCue?.();
       // New agent turn: the IDE REASONING view starts from a clean transcript.
       runController.pushReasoning({ reset: true });
-    } else if (
-      event.type === "reasoning" &&
-      String(event.data?.text || "").length > 0
-    ) {
+    } else if (event.type === "reasoning") {
       // First successful reasoning stream chunk → cue VIEW.
-      window.ClaspViewer?.notifyReasoningStreaming?.();
+      if (event.data?.text) window.ClaspViewer?.notifyReasoningStreaming?.();
       runController.pushReasoning({
         text: String(event.data?.text || ""),
         final: event.data?.final === true,
@@ -1338,6 +1384,7 @@
   const projectChangeSubs = new Set();
   window.ClaspApp = {
     version: 1,
+    refreshChrome,
     run: {
       start: (task, attachments = [], opts = {}) => runController.start(task, attachments, opts),
       cancel: () => runController.cancel(),
@@ -1405,6 +1452,65 @@
       return { main, ui: window.ClaspApp.uiStats(), at: new Date().toISOString() };
     },
   };
+
+  // Preview edits share the ordinary run controller and its event subscribers.
+  // An explicit Send must never submit or clear an unrelated composer draft,
+  // its attachments, or one-shot permissions the user selected for another task.
+  window.clasp?.onPreviewEdit?.(async ({ id, action, projectRoot, runId, text, expiresAt }) => {
+    const config = action === "run" ? await rpc("getConfig") : null;
+    const state = await rpc("getState");
+    if (Date.now() >= expiresAt || state.projectRoot !== projectRoot ||
+        (state.runId || "") !== runId || !!state.running !== !!runId ||
+        (!runId && runController.isRunning())) {
+      return { ok: false, error: "The workspace or run changed. Check the preview and try again." };
+    }
+    const ide = window.ClaspIDE?.api?.isEnabled?.() === true;
+    if (action === "draft") {
+      let field;
+      if (document.body.classList.contains("assistant-compact") && !runId) {
+        setAssistantComposeOpen(true);
+        field = $("#assistantComposeInput");
+      } else if (document.body.matches(".assistant-compact,.mcp-compact")) {
+        return { ok: false, error: "Expand CLASP to insert this draft." };
+      } else if (ide) {
+        window.ClaspIDE.api.runtime?.mods?.agent?.focus?.();
+        field = $("#ideAgentPane .ag-input");
+      } else {
+        if (!$("#taskInput")) setRoute("run");
+        field = $(runId ? "#runSteerInput" : "#taskInput");
+      }
+      if (!field || field.disabled || field.readOnly) return { ok: false, error: "Open the composer and try again." };
+      if (runId && field.value.length + (field.value ? 2 : 0) + text.length > 8000) {
+        return { ok: false, error: "The combined steering draft would exceed 8,000 characters. Shorten it or select fewer changes." };
+      }
+      const singleLine = field.tagName === "INPUT";
+      if (field.value) field.value += singleLine ? " " : "\n\n";
+      field.value += singleLine ? text.replace(/[\r\n]+/g, " ") : text;
+      field.dispatchEvent(new Event("input", { bubbles: true }));
+      field.focus();
+      field.setSelectionRange(field.value.length, field.value.length);
+      return { ok: true };
+    }
+    if (action === "steer") {
+      const result = await rpc("steer", { text, previewEditId: id });
+      if (!result?.ok) return { ok: false, error: result?.error || "The selected run no longer accepts edits." };
+      return { ok: true };
+    }
+    if (action !== "run") return { ok: false, error: "Unknown preview action." };
+    const pref = key => localStorage.getItem("clasp.run." + key);
+    await runController.start(text, [], {
+      previewEditId: id,
+      planMode: ide ? localStorage.getItem("clasp.ide.agent.plan") === "1" : pref("planMode") === "1",
+      serveMemory: pref("capsules") !== "0",
+      reasoning: config?.reasoning,
+      maxIterations: Number(pref("budget")) || config?.maxIterations || 60,
+      maxRunTokens: pref("tokNoCap") === "0" ? Number(pref("maxRunTokens")) || 1000000 : 0,
+      researchStance: pref("research") || config?.researchStance,
+      intentClarify: pref("intent") || config?.intentClarify,
+      brainJudgment: pref("brain") || config?.brainJudgment,
+    });
+    return { ok: true };
+  });
 
   function paintMcpHudCopy(copy) {
     const title = $("#mcpHudTitle");
@@ -2052,6 +2158,8 @@
         return;
       }
       const info = await rpc("updateCheck", { force: manual });
+      const alreadyShown = updateInfo?.latestVersion === info?.latestVersion && updateInfo?.available;
+      if (!manual && !info?.ok) return;
       updateInfo = info || null;
       if (info?.available) {
         if (chip) {
@@ -2059,7 +2167,7 @@
           chip.textContent = `UPDATE v${info.latestVersion}`;
           chip.title = `CLASP ${info.latestVersion} is available (current ${info.currentVersion}). Click to download and update.`;
         }
-        notify(`CLASP ${info.latestVersion} is available. Click UPDATE to install it.`, {
+        if (manual || !alreadyShown) notify(`CLASP ${info.latestVersion} is available. Click UPDATE to install it.`, {
           tone: "warn",
           title: "UPDATE AVAILABLE",
           timeout: 9000,
@@ -2087,8 +2195,8 @@
     }
     const ok = window.confirm(
       `Download and install CLASP ${updateInfo.latestVersion}?\n\n` +
-      "CLASP will close and the signed/unsigned Windows installer will update the existing installation in place. " +
-      "Your projects and ~/.clasp data are preserved.",
+      "Save your open work first. CLASP will verify the downloaded installer, close, and open Setup. " +
+      "Setup keeps your projects, settings, and local models.",
     );
     if (!ok) return;
     updateBusy = true;
@@ -2192,6 +2300,7 @@
     });
     $("#updateChip")?.addEventListener("click", () => void installAvailableUpdate());
     window.setTimeout(() => void refreshUpdateNotice(), 2500);
+    window.setInterval(() => { if (!updateBusy) void refreshUpdateNotice(); }, 4 * 60 * 60 * 1000);
     $("#assistantVoiceEdit")?.addEventListener("click", () => {
       const t = $("#assistantVoiceText")?.value || "";
       setAssistantVoiceSheet(false);
@@ -2407,15 +2516,15 @@
     if (window.clasp?.onWindowState) {
       window.clasp.onWindowState((st) => paintWinMax(!!st?.maximized));
     }
-    if (window.clasp?.onContextUsage) {
-      window.clasp.onContextUsage((u) => {
+    const syncContextMeter = (u) => {
         if (!u || !(u.window > 0)) return;
         const pct = Math.min(100, Math.round((u.used / u.window) * 100));
         const fctx = $("#fctx");
         if (fctx) fctx.textContent = `${pct}%`;
         paintContextDots(pct, u);
-      });
-    }
+    };
+    window.addEventListener("clasped-selection", event=>syncContextMeter(event.detail?.usage));
+    window.clasp?.onContextUsage?.(syncContextMeter);
     void rpc("windowState").then((st) => paintWinMax(!!st?.maximized)).catch(() => {});
     // Seed CTX meter from current capsule snapshot.
     void rpc("getContextCapsule")

@@ -1,27 +1,4 @@
-// The context plan — "half the budget for the overall source, half for the direct detail, over
-// specified and reused keys".
-//
-// WHY THIS MODULE EXISTS
-//
-// The owner's requirement is that CLASP's context be handled the way the architecture describes: one
-// half of the served context carries the overall source (the map, the invariants, the environment, the
-// indexes), the other half carries the direct fine detail (the task contract, the ask, the notebook,
-// the capsuled evidence in play), and the keys naming those blocks are declared and reused across
-// turns. `context-plan.ts` implements the table and the split; `checks` here prove the four things that
-// can silently rot:
-//
-//  1. THE PLAN IS ACTUALLY SERVED. It was not. The loop computed the plan and appended the block to a
-//     snapshot string, then re-assembled the prompt from the assembler and overwrote the system
-//     message — so `## CONTEXT PLAN` never reached a provider in any run, while the ledger still
-//     carried a plan and every receipt looked healthy. This module drives a real `runAgent` and reads
-//     the messages the provider actually received.
-//  2. BOTH HALVES POPULATE WITH DECLARED KEYS. A plan whose macro half is empty is not a split, it is
-//     a rename of the task prompt; a key missing from the table is reported, never guessed at.
-//  3. REUSE IS MEASURED ACROSS TURNS. Turn 2 of the same run must report the unchanged macro blocks as
-//     reused with a non-zero leading prefix, and must NOT claim reuse for the notebook/todo blocks
-//     whose text changes every turn.
-//  4. NOTHING IS DROPPED TO MAKE A RATIO. Over-budget halves are reported; elision is opt-in, trims
-//     only tail non-required blocks, and an unknown budget plans nothing at all.
+// Check the declared context split and budget assignments against actual served messages.
 
 import * as fs from "fs";
 import * as os from "os";
@@ -83,6 +60,8 @@ const COMPILED_SECTIONS = [
   { id: "environment", text: "## ENVIRONMENT\nNode 20.47.0; vite 7.0.0; src/ + public/." },
   { id: "repomap", text: "## REPO MAP\n" + Array.from({ length: 120 }, (_v, i) => `src/module-${i}.ts — export function unit${i}()`).join("\n") },
   { id: "memory", text: "## MEMORY\nmemory_map lists the whole approved index; memory_open <id> opens one capsule." },
+  // The compiler emits its own plan before the loop knows the full request.
+  { id: "contextPlan", text: "## CONTEXT PLAN\nStale compile-only estimate." },
 ];
 
 async function runPlanned(tag: string, sections = COMPILED_SECTIONS): Promise<{
@@ -153,9 +132,7 @@ function halfOf(plan: Record<string, unknown> | undefined, half: "macro" | "micr
 }
 
 export async function runContextPlanCheck(check: CheckFn): Promise<void> {
-  // ---- 1. THE DECLARED TABLE ------------------------------------------------
-  // The owner's words are "specified keys": every block the harness serves has a declared half, and
-  // the macro half is the one that answers "what is this project" rather than "what is this turn".
+  // Every served block has an explicit budget assignment.
   const macroKeys = Object.entries(CONTEXT_BLOCK_KEYS).filter(([, spec]) => spec.half === "macro").map(([key]) => key);
   const microKeys = Object.entries(CONTEXT_BLOCK_KEYS).filter(([, spec]) => spec.half === "micro").map(([key]) => key);
   check(
@@ -446,7 +423,8 @@ export async function runContextPlanCheck(check: CheckFn): Promise<void> {
     );
     check(
       "the plan is served exactly once per prompt (the authoritative plan replaces the compile-level one)",
-      carrying.every((system) => system.split("## CONTEXT PLAN").length - 1 === 1),
+      carrying.every((system) => system.split("## CONTEXT PLAN").length - 1 === 1 &&
+        !system.includes("Stale compile-only estimate.")),
       carrying.map((system) => system.split("## CONTEXT PLAN").length - 1).join(","),
     );
     check(
@@ -510,7 +488,9 @@ export async function runContextPlanCheck(check: CheckFn): Promise<void> {
   // The plan used to be appended to an assembled string that was then discarded. These source checks
   // pin the fix: the plan is registered with the assembler, the final prompt comes from the assembler
   // after that registration, and the system message is that text.
-  const loopSrc = fs.readFileSync(path.resolve(__dirname, "../../src/core/agent/loop.ts"), "utf8");
+  const treeSource = path.resolve(__dirname, "../../src/core/agent/loop.ts");
+  // Isolated builds under tmp/<name> run from the project root.
+  const loopSrc = fs.readFileSync(fs.existsSync(treeSource) ? treeSource : path.resolve("src/core/agent/loop.ts"), "utf8");
   check(
     "the plan is registered in the request assembler, not pasted onto a string that is then replaced",
     /requestPromptAssembler\.addOrReplace\(\{\s*id: "contextPlan"/.test(loopSrc) &&

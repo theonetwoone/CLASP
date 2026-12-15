@@ -1,6 +1,6 @@
 // THE PROJECT'S OWN COMMANDS — what to run, and which of them are servers.
 //
-// MEASURED (owner's session run_mueb52jm_5h9g6l, nordfix, 2026-09-23): asked to redesign a frontend,
+// MEASURED (owner's session run_example_9bb1d5, nordfix, 2026-09-23): asked to redesign a frontend,
 // the run probed `netstat | findstr :3100`, wiped `.next`, ran `npm run build` (216 s) and then
 // `npm run start -- --port 3100` — a port the project does not use. The project's own
 // `package.json` says `dev: next dev --webpack --port 4323`. The model never read it, spent the

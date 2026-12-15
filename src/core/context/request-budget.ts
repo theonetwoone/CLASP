@@ -120,6 +120,7 @@ export interface ToolResultEnvelope {
 
 export interface ResolveContextBudgetInput {
   provider: Provider;
+  outputLimitRecovery?: boolean;
   tools?: ToolSpec[];
   currentMessageTokens?: number;
   requestedOutputTokens?: number;
@@ -152,12 +153,12 @@ export function resolveContextBudget(input: ResolveContextBudgetInput): ContextB
   /**
    * LOCAL llama.cpp OUTPUT RESERVE — scaled to the window it serves.
    *
-   * MEASURED (`run_mww1cmmy_jgavty`, 2026-11-25, 65,536 window): 29,860 input +
+   * MEASURED (`run_example_70299a`, 2026-11-25, 65,536 window): 29,860 input +
    * 12,362 tool schema + 16,384 output + 8,006 margin overflowed the window. At
    * 65k the reserve had to be 8,192; on the pinned 131,072 window the same 16,384
    * reserve leaves ~94k for input, and it is worth having: a local model truncates
    * large write_file arguments when the per-call allowance is too small (the 174-byte
-   * stylesheet in run_mww9jg61_sio5j9 was exactly a truncated payload). So the cap
+   * stylesheet in run_example_f73e04 was exactly a truncated payload). So the cap
    * is 12.5% of the window, bounded to [8,192, 16,384]:
    *   65,536  -> 8,192
    *  131,072 -> 16,384  (full per-call capacity, no truncation pressure)
@@ -169,21 +170,27 @@ export function resolveContextBudget(input: ResolveContextBudgetInput): ContextB
     runtimeProfile.context.outputReserveMax,
     Math.max(runtimeProfile.context.outputReserveMin, Math.floor(modelContextTokens * runtimeProfile.context.outputReserveWindowRatio)),
   );
+  const safetyMarginTokens = safetyMarginTokensFor(modelContextTokens);
+  const currentMessageTokens = Math.max(0, Math.floor(input.currentMessageTokens || 0));
+  // Only an actual output limit can borrow idle context on a local retry.
+  // Keep the normal cap for small windows and never evict history to fund it.
+  const recoveryCap = isLocalLlama && input.outputLimitRecovery && modelContextTokens >= 98_304
+    ? Math.max(localOutputCap, Math.min(32_768, localOutputCap * 2,
+        modelContextTokens - currentMessageTokens - toolSchemaTokens - safetyMarginTokens))
+    : localOutputCap;
   const outputReserveTokens = Math.max(
     0,
     Math.min(
       providerMaxOutputTokens,
-      isLocalLlama ? localOutputCap : Number.POSITIVE_INFINITY,
+      isLocalLlama ? recoveryCap : Number.POSITIVE_INFINITY,
       Math.floor(modelContextTokens * 0.25),
       desiredOutput,
     ),
   );
-  const safetyMarginTokens = safetyMarginTokensFor(modelContextTokens);
   const messageLimitTokens = Math.max(
     0,
     modelContextTokens - outputReserveTokens - toolSchemaTokens - safetyMarginTokens,
   );
-  const currentMessageTokens = Math.max(0, Math.floor(input.currentMessageTokens || 0));
   const availableResultTokens = Math.max(0, messageLimitTokens - currentMessageTokens);
   return {
     modelContextTokens,

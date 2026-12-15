@@ -544,9 +544,19 @@ function report(): void {
   const caseMap = new Map(pack.cases.map((item) => [item.id, item]));
   const ratings: Rating[] = parsed.map((values) => Object.fromEntries(headers.map((key, index) => [key, values[index] ?? ""])) as Rating);
   const blockers: string[] = [];
+  const observed = new Set<string>();
+  if (new Set(headers).size !== headers.length) blockers.push("ratings contain duplicate columns");
   for (const row of ratings) {
     const item = caseMap.get(row.case_id);
     if (!item) { blockers.push(`unknown case in ratings: ${row.case_id}`); continue; }
+    const trial = number(row.trial);
+    if (!item.conditions.includes(row.condition) || trial == null || !Number.isSafeInteger(trial) || trial < 1 ||
+        row.run_id !== item.id + "__" + row.condition + "__T" + trial) {
+      blockers.push(row.run_id + ": inconsistent case, condition or trial identity");
+      continue;
+    }
+    if (observed.has(row.run_id)) { blockers.push(row.run_id + ": repeated trial"); continue; }
+    observed.add(row.run_id);
     const scored: Array<{ score: number; weight: number }> = [];
     for (const [dimension, weight] of Object.entries(item.dimensions)) {
       const value = number(row[`${dimension}_0_4`]);
@@ -554,6 +564,18 @@ function report(): void {
         if (value < 0 || value > 4) blockers.push(`${row.run_id}: ${dimension} score outside 0..4`);
         scored.push({ score: value, weight });
       }
+    }
+    const gate = row.hard_gate.trim();
+    if (gate && !/^(pass|true|1|yes|fail|false|0|no)$/i.test(gate))
+      blockers.push(row.run_id + ": unrecognized hard gate");
+    if (scored.length !== Object.keys(item.dimensions).length || !gate) {
+      blockers.push(row.run_id + ": not rated on every required dimension and hard gate");
+      continue;
+    }
+    for (const key of ["unsupported_inferences", "unsupported_exact_claims"]) {
+      const count = number(row[key]);
+      if (count == null || !Number.isSafeInteger(count) || count < 0)
+        blockers.push(row.run_id + ": missing or invalid " + key);
     }
     if (scored.length) {
       const weight = scored.reduce((sum, item) => sum + item.weight, 0);
@@ -577,6 +599,10 @@ function report(): void {
         if (!row.runtime_fingerprint.trim()) blockers.push(`${row.run_id}: runtime_fingerprint missing`);
       }
     }
+    // An unpaired trial can otherwise move a mean without a corresponding control.
+    const trials = item.conditions.map(condition => by(item.id, condition)
+      .map(row => Number(row.trial)).sort((a,b) => a-b).join(","));
+    if (new Set(trials).size > 1) blockers.push(item.id + ": unpaired trial numbers across conditions");
     const localConditions = item.conditions.filter((condition) => condition !== "F0_FRONTIER_EMPTY");
     const fingerprints = new Set(localConditions.flatMap((condition) => by(item.id, condition).map((row) => row.runtime_fingerprint)).filter(Boolean));
     if (fingerprints.size > 1) blockers.push(`${item.id}: local conditions used different runtime fingerprints`);

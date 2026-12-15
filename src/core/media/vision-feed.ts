@@ -1,13 +1,15 @@
 // Turn local screenshot files into bounded vision attachments for provider calls.
-// Prefer the normal 512px JPEG path, but keep captured UI proof usable when
-// ffmpeg is unavailable by attaching already-bounded PNG/JPEG/WebP files.
+// Model-aware reviews budget the pixels and payload actually sent. Preserve a
+// bounded original when it avoids an unnecessary lossy conversion.
 
 import * as fs from "fs";
 import * as path from "path";
 import { ChatImageAttachment } from "../providers/types";
 import {
   canDownscaleForVision,
-  downscaleImageFileForVision,
+  downscaleImageFileForVision, withinVisionLimits,
+  imageDimensions,
+  type VisionBudget,
 } from "./image-resize";
 
 const RAW_VISION_MAX_BYTES = 6 * 1024 * 1024;
@@ -102,29 +104,7 @@ export function parseVisionShotLabel(file: string): VisionShotLabel {
   };
 }
 
-/**
- * THE BOUND, AND WHY IT IS 6 RATHER THAN A TASTE.
- *
- * MEASURED on this box (frozen `dist`, real captures in `.clasp/shots/run_msrou4te_bz9as1/`):
- * the three files `verify_states` writes per viewport row downscale to 512px JPEGs of ~28–33 KB
- * (observed 28 722 / 30 466 / 33 320 bytes), i.e. ~40 KB of base64 per attachment. The harness's own
- * envelope accounting charges a flat 2 048 tokens per image (`core/context/request-budget.ts:53`
- * states the constant), so N images cost N × 2 048 tokens no matter how big the frame is. The
- * fallback path — when ffmpeg cannot be spawned, which is what this sandbox does (measured
- * `spawn EPERM` on `downscaleImageFileForVision`, while `canDownscaleForVision()` still returns
- * true) — attaches the RAW png instead: the same capture is 629 728 bytes and 839 640 base64
- * characters, and by the harness's own chars/4 estimate (`estimateTokens`, providers/types.ts:228)
- * that one image is ~209 910 tokens.
- *
- * The three device classes are not negotiable (the user's words: "desktop, tablet and phone view,
- * different sections and stuff"), and one extra pick per viewport is what makes two SECTIONS
- * comparable at all. So the budget is 3 rows + 3 row-mates = 6 images per side:
- *
- *   * realistic path:   6 × 2 048       = 12 288 vision tokens per side
- *   * chars/4 worst:    6 × ~40 K base64 = 60 170 tokens per side
- *   * ffmpeg-denied:    bounded by `VISION_SELECTION_MAX_CHARS` below, which is what stops the raw
- *                       fallback from turning this widening into a context blow-up.
- */
+// Budget the review batch so desktop, tablet and phone views can be compared across sections.
 export const VISION_COVERAGE_LIMIT = 6;
 
 /**
@@ -211,34 +191,8 @@ export interface VisionShotSelection {
   estimatedChars: number;
 }
 
-/**
- * COVERAGE-AWARE, BUDGET-BOUNDED SHOT SELECTION — the missing consumer of the `verify_states` matrix.
- *
- * THE DEFECT IT REMOVES. MEASURED in this tree: `verify_states` captures three device classes × named
- * sections × interaction states (and `verify_ui` two orientations × two states), while every quality
- * judgment still read `selectPrimaryViewportShots(paths, 2)` — so a run that proved "pricing at phone
- * width, hero at desktop width, hover at tablet width" was judged from at most two pixels, and in the
- * matrix directory order those two were two states of the SAME viewport. The user's own words from
- * the round that built the matrix: "cannot be judged solely on one image, it should of course be
- * desktop, tablet and phone view, different sections and stuff, so it's a real judgment when it is."
- *
- * THE RULE, in order, and every step is measured off the file's own name:
- *   1. one shot per DISTINCT viewport, in `VISION_VIEWPORT_ORDER` (desktop, tablet, phone, wide,
- *      narrow) — so a matrix of three device classes is never shown as one class twice;
- *   2. then the next shot of an already-covered viewport, but only when it is a DIFFERENT
- *      `viewport/section` pair — a second section of the same device beats a second state of the
- *      same section, because "different sections" is the ask;
- *   3. then remaining files in the order the caller supplied them.
- * Within a viewport, a `default` state is preferred (the page as it loads, not as it looks mid-hover).
- *
- * The bound is `limit` images AND `maxChars` attached base64 characters — see `VISION_COVERAGE_LIMIT`
- * and `VISION_SELECTION_MAX_CHARS` for the measurements behind both numbers.
- *
- * LEGACY RUNS ARE UNCHANGED, and that is a measured claim rather than a hope: for a run whose only
- * shots are `wide.png` + `narrow.png` (the pre-matrix shape) this returns exactly `["wide","narrow"]`
- * for `limit >= 2` — the same two paths, in the same order, as the rule it replaces — and for the
- * degenerate inputs (one file, or `limit` >= the file count) it returns the caller's own list.
- */
+// Select distinct viewports before spending the remaining budget on repeated states or additional
+// sections.
 export function selectVisionShotsForCoverage(input: {
   files: string[];
   limit?: number;
@@ -286,7 +240,7 @@ export function selectVisionShotsForCoverage(input: {
    * are loaded — so an oversized representative used to be chosen, refused by the loader, and leave
    * the whole row with ZERO pixels.
    *
-   * MEASURED (`run_mvqh02s8_ns1enm`, 2026-10-27): four local `browse_page` captures were handed to
+   * MEASURED (`run_example_fc2f75`, 2026-10-27): four local `browse_page` captures were handed to
    * the craft judge as `wide` frames; the first (chosen as the row representative) was an 8.1 MB
    * full-document PNG over the 6 MB bound, ffmpeg was unavailable to downscale it, and the judge
    * received no image at all while three sub-1 MB frames of the same page sat unselected. The
@@ -479,6 +433,20 @@ function mimeForPath(file: string): string | null {
   return null;
 }
 
+/** A source screenshot can be much larger than its model-facing derivative.
+ * Select the bounded set of candidates before charging the transport budget.
+ * Keep the ordinary readability/size checks and legacy coverage switch intact. */
+export function selectReviewCandidates(files: string[], limit: number): VisionShotSelection {
+  const maxChars = 4 * Math.ceil(RAW_VISION_MAX_BYTES / 3) * Math.max(1, limit);
+  return selectVisionAttachmentFiles({ files, limit, maxChars });
+}
+
+/** A byte ceiling alone cannot bound the dimensions of a highly compressed PNG. */
+function fitsReview(bytes: Buffer, budget: VisionBudget): boolean {
+  const dims = imageDimensions(bytes);
+  return !!dims && withinVisionLimits(dims.width, dims.height, budget);
+}
+
 /**
  * Load at most `limit` existing local images as chat attachments, selected by COVERAGE (see
  * `selectPrimaryViewportShots`).
@@ -499,43 +467,59 @@ export async function loadVisionAttachments(
   files: string[],
   outDir: string,
   limit = 2,
-  opts?: { withLabels?: boolean },
+  opts?: { withLabels?: boolean; budget?: VisionBudget; actionPairs?: [string,string][] },
 ): Promise<ChatImageAttachment[] & { labels?: VisionShotLabel[] }> {
-  const selection = selectVisionAttachmentFiles({ files, limit });
-  // `selection.paths` is already bounded by the rule, the switch AND the cost bound (see
-  // `selectVisionAttachmentFiles`); this keeps only the files that really exist on disk, so a path
-  // that vanished between selection and load is dropped for a reason rather than attached as nothing.
-  const unique = selection.paths.filter((p) => fs.existsSync(p) && fs.statSync(p).isFile());
-  const attachments: ChatImageAttachment[] = [];
-  for (const file of unique) {
-    if (canDownscaleForVision()) {
-      try {
-        const scaled = await downscaleImageFileForVision(file, outDir);
-        // Selection budgets raw bytes. Conversion must not inflate a small,
-        // already supported image beyond that budget (tiny PNGs can grow 40x).
-        const rawMime = mimeForPath(file);
-        const rawSize = fs.statSync(file).size;
-        if (!rawMime || fs.statSync(scaled.path).size < rawSize) {
-          attachments.push({
-            mime: scaled.mime,
-            data: fs.readFileSync(scaled.path).toString("base64"),
-            name: path.basename(file).replace(/\.[^.]+$/, ".jpg"),
-          });
-          continue;
-        }
-      } catch {
-        // Fall through to the bounded raw file instead of losing the shot.
+  const budget = opts?.budget;
+  const selection = budget ? selectReviewCandidates(files, limit) : selectVisionAttachmentFiles({ files, limit });
+  // A state transition occupies two slots in one viewport. Admit only complete,
+  // host-attributed pairs present in the caller's current set. Keep both caps.
+  if (budget && opts?.actionPairs?.length && process.env.CLASP_REVERT_JUDGE_COVERAGE !== "1") {
+    const cap=Math.min(VISION_COVERAGE_LIMIT,Math.max(1,Math.floor(limit)));
+    const queue:string[]=[];
+    for(const [a,b] of opts.actionPairs){
+      if(queue.length+2>cap)break;
+      if(a!==b && files.includes(a) && files.includes(b) && !queue.includes(a) && !queue.includes(b) &&
+          visionAttachmentChars(a)>=0 && visionAttachmentChars(b)>=0){
+        queue.push(a,b);
       }
     }
+    if(queue.length){
+      selection.paths=[...new Set([...queue,...selection.paths])].slice(0,cap);
+      selection.labels=selection.paths.map(p=>parseVisionShotLabel(p));
+    }
+  }
+  const attachments: ChatImageAttachment[] = [];
+  const loaded = new Set<string>();
+  // A review panel gets at most the former single-shot raw ceiling, distributed
+  // across all its images. The legacy path already spent its base64 quota above.
+  let remaining = budget ? RAW_VISION_MAX_BYTES : Infinity;
+  for (const file of selection.paths) {
     try {
-      const mime = mimeForPath(file);
       const stat = fs.statSync(file);
-      if (!mime || stat.size <= 0 || stat.size > RAW_VISION_MAX_BYTES) continue;
-      attachments.push({
-        mime,
-        data: fs.readFileSync(file).toString("base64"),
-        name: path.basename(file),
-      });
+      if (!stat.isFile() || stat.size <= 0 || stat.size > RAW_VISION_MAX_BYTES) continue;
+      const rawMime = mimeForPath(file);
+      const raw = rawMime ? fs.readFileSync(file) : undefined;
+      const safeRaw = raw && rawMime && raw.length > 0 && raw.length <= RAW_VISION_MAX_BYTES &&
+        (!budget || fitsReview(raw, budget));
+      let payload = safeRaw ? { bytes: raw, mime: rawMime, name: path.basename(file) } : undefined;
+      // Avoid an encode for already-sized screenshots and tiny fixtures. Leave
+      // room for the rest of the matrix when a single source is expensive.
+      const retain = budget && payload && payload.bytes.length <= Math.min(remaining, RAW_VISION_MAX_BYTES / VISION_COVERAGE_LIMIT);
+      if (!retain && canDownscaleForVision()) {
+        try {
+          const scaled = await downscaleImageFileForVision(file, outDir, budget);
+          if (!payload || scaled.bytes < payload.bytes.length) {
+            payload = { bytes: fs.readFileSync(scaled.path), mime: scaled.mime, name: path.parse(file).name + ".jpg" };
+          }
+        } catch {
+          // A denied spawn may keep only a source that fits the receiver.
+        }
+      }
+      if (!payload || !payload.bytes.length || payload.bytes.length > remaining) continue;
+      const { mime, name, bytes } = payload;
+      attachments.push({ mime, name, data: bytes.toString("base64") });
+      remaining -= bytes.length;
+      loaded.add(file);
     } catch {
       // A file that cannot be read at all is still skipped — but it is skipped for a
       // reason (missing/unreadable/oversized), not because a conversion was swallowed.
@@ -545,7 +529,8 @@ export async function loadVisionAttachments(
     // Non-enumerable so the array stays a plain attachment list for every existing consumer, while a
     // caller that must NAME the viewports each attachment is gets the parsed labels it just loaded.
     Object.defineProperty(attachments, "labels", {
-      value: selection.labels.filter((label) => unique.includes(label.path)),
+      // Only label images actually sent. A selected file can fail conversion and raw loading.
+      value: selection.labels.filter((label) => loaded.has(label.path)),
       enumerable: false,
     });
   }

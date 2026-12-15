@@ -258,11 +258,13 @@
 
   function updateStatus(patch) {
     if (!patch || typeof patch !== "object") return;
+    let changed=false;
     for (const key of Object.keys(patch)) {
-      if (patch[key] === null || patch[key] === undefined) delete status[key];
-      else status[key] = patch[key];
+      if (patch[key] == null) {
+        if (Object.hasOwn(status,key)) { delete status[key]; changed=true; }
+      } else if (status[key] !== patch[key]) { status[key]=patch[key]; changed=true; }
     }
-    scheduleStatus();
+    if (changed) scheduleStatus();
   }
 
   function scheduleStatus() {
@@ -306,8 +308,7 @@
   function renderStatus() {
     const bar = $("#ideStatusbar");
     if (!bar) return;
-    const left = document.createDocumentFragment();
-    const right = document.createDocumentFragment();
+
     const leftGroup = make("div", "ide-status-group");
     const rightGroup = make("div", "ide-status-group right");
 
@@ -328,6 +329,7 @@
         }),
       );
     }
+    if (status.branch) leftGroup.children[1].dataset.item="branch";
     const agentState = AGENT_LABELS[status.agent] || "ASSISTANT";
     leftGroup.appendChild(
       statusItem(`✳ ${agentState}`, {
@@ -353,19 +355,11 @@
     );
     leftGroup.appendChild(
       statusItem("◈ IMAGE STUDIO", {
-        title: "Open the manual Nano Banana image studio for this workdir — additive to runs",
-        onClick: () => {
-          try {
-            const result = runtime.rpc("openImageStudio", {});
-            if (result && typeof result.catch === "function") {
-              result.catch((error) => console.warn("[CLASP IDE] Image Studio failed:", error));
-            }
-          } catch (error) {
-            console.warn("[CLASP IDE] Image Studio failed:", error);
-          }
-        },
+        title: "Open Image Studio for the current project",
+        onClick: () => void runCommand("ide.imageStudio"),
       }),
-    );    // Middle-section special views: reasoning and live preview open as documents
+    );
+    // Middle-section special views: reasoning and live preview open as documents
     // or beside the current file in a split (editor API owns the panes).
     leftGroup.appendChild(
       statusItem("◉ REASONING", {
@@ -400,9 +394,9 @@
     if (ideLlama) ideLlama.hidden = true;
     leftGroup.appendChild(
       statusItem("◧ PREVIEW", {
-        title: "Open a live localhost preview in the editor split — command palette also opens a full preview document or an HTML file",
+        title: "Preview the current HTML file, project page or local app",
         cls: "view-preview-off",
-        onClick: () => void openPreviewView(true),
+        onClick: () => void runCommand("ide.preview.project"),
       }),
     );
     leftGroup.appendChild(
@@ -427,9 +421,26 @@
     );
     rightGroup.appendChild(statusItem("CLASP IDE", { title: "CLASP IDE mode (Ctrl+Shift+I to exit)" }));
 
-    left.appendChild(leftGroup);
-    right.appendChild(rightGroup);
-    bar.replaceChildren(left, right);
+    // Streaming tokens and cursor changes may arrive between pointerdown and
+    // click. Keep the actual controls mounted, including their focus and scroll.
+    if (!bar.firstElementChild || bar.children.length !== 2) {
+      bar.replaceChildren(leftGroup,rightGroup);
+    } else {
+      const current = bar.firstElementChild;
+      // The branch is the only optional left-hand item.
+      const controls=Array.from(leftGroup.children);
+      const hadBranch = current.children[1]?.dataset.item === "branch";
+      if (hadBranch && !status.branch) current.children[1].remove();
+      if (!hadBranch && status.branch) current.insertBefore(controls[1],current.children[1]);
+      for (let i=0; i<controls.length; i++) {
+        const old = current.children[i], fresh = controls[i];
+        if (old.className!==fresh.className) old.className=fresh.className;
+        if (old.title!==fresh.title) old.title=fresh.title;
+        if (old.textContent!==fresh.textContent) old.firstElementChild.textContent=fresh.textContent;
+      }
+      const right = bar.lastElementChild;
+      if (right.textContent!==rightGroup.textContent) right.replaceChildren(...rightGroup.childNodes);
+    }
     queueMicrotask(() => {
       try { window.ClaspModelManager && window.ClaspModelManager.syncStop && window.ClaspModelManager.syncStop(); } catch { /* non-fatal */ }
     });
@@ -1261,6 +1272,28 @@
       title: "View: Reasoning as full editor tab",
       group: "VIEW",
       run: () => openReasoningView(false),
+    });
+    registerCommand({
+      id: "ide.imageStudio",
+      title: "Image Studio: Open for current project",
+      group: "VIEW",
+      run: async () => {
+        const response = await runtime.rpc("openImageStudio");
+        if (!response?.ok) throw new Error(response?.error || "Image Studio could not open.");
+      },
+    });
+    registerCommand({
+      id: "ide.preview.project",
+      title: "Preview: Current page or project",
+      group: "VIEW",
+      run: () => {
+        const editor=editorModule();
+        if (!editor?.openProjectPreview) throw new Error("The editor is still starting. Try Preview again.");
+        const width=document.getElementById("ideEditorHost")?.clientWidth || 0;
+        editor.openProjectPreview({split: width >= 820 && !!editor.getActive()?.path});
+        refreshSplitStatus();
+        scheduleSplitStatusSync();
+      },
     });
     registerCommand({
       id: "ide.preview.split",

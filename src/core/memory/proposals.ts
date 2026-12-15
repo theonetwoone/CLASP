@@ -23,6 +23,7 @@ import { crossDomainLinks, transferCoverage } from "./transfer-coverage";
 import type { CapsuleBandEdge } from "./reconstruction";
 import type { CapsuleReconstructionReceipt } from "./capsule";
 import { stampBandEdges } from "./capsule-planes";
+import { stampClaimOrigins } from "./claim-integrity";
 
 export interface ProposalKept {
   kind: CapsuleKind;
@@ -705,6 +706,7 @@ export function promoteProposal(root: string, store: CapsuleStore, id: string): 
       }
     }
     if (!q.ok) return null;
+    stampClaimOrigins(draft, proposal.sourceRunId, undefined, proposal.createdAt || now);
     draft.confidence = initialConfidenceFromQuality(q);
     const idCap = store.upsert(draft);
     ids.push(idCap);

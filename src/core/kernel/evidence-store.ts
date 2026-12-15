@@ -44,7 +44,16 @@ const DECLARED_TO_KERNEL_EVIDENCE_KIND: Partial<Record<ToolEvidenceType, Evidenc
   tool: "tool",
 };
 
-export function evidenceKindForTool(tool: string, declaredKinds?: ToolEvidenceType[]): EvidenceKind {
+export function evidenceKindForTool(
+  tool: string, declaredKinds?: ToolEvidenceType[], content?: ToolResultContent,
+): EvidenceKind {
+  // A raster read is a document, not source code or a new render. A
+  // desktop action or a UI Automation tree alone contains no pixels.
+  if (tool === "read_file" && content?.parts.some(part =>
+    part.type === "image" || (part.type === "resource" && part.mime?.startsWith("image/")))) return "document";
+  if (tool === "desktop_inspect") {
+    return content?.parts.some(part => part.type === "image" && !!part.image.data) ? "render" : "tool";
+  }
   const byName = evidenceKindForToolName(tool);
   // `tool` is the name list's own "nothing better to say": only then may a declaration improve it.
   if (byName !== "tool") return byName;
@@ -232,20 +241,31 @@ export class EvidenceStore {
     const body = JSON.stringify({ schemaVersion: 1, content });
     const digest = crypto.createHash("sha256").update(body).digest("hex");
     return this.put(`typed-${tool.replace(/[^a-zA-Z0-9._-]/g, "-")}-${digest.slice(0, 24)}`, body, {
-      kind: opts?.kind || evidenceKindForTool(tool),
+      kind: opts?.kind || evidenceKindForTool(tool, undefined, content),
       ...(opts?.supersedes ? { supersedes: opts.supersedes } : {}),
     });
   }
 
-  readContent(ref: string, partIndex?: number): ToolResultContent | undefined {
+  readContent(ref: string, partIndex?: number, imageRegion = false): ToolResultContent | undefined {
     const match = /^evidence:\/\/([a-zA-Z0-9._-]+)\/(typed-[a-zA-Z0-9._-]+)$/.exec(ref.trim());
     if (!match) return undefined;
+    if (match[1] === "." || match[1] === "..") throw new Error("invalid evidence run");
     const body = fs.readFileSync(path.join(this.root, ".clasp", "runs", match[1], "evidence", `${match[2]}.txt`), "utf8");
     const expected = /-([a-f0-9]{24})$/.exec(match[2])?.[1];
     if (expected !== crypto.createHash("sha256").update(body).digest("hex").slice(0, 24)) throw new Error("typed evidence checksum mismatch; original preserved");
     const stored = JSON.parse(body);
     if (stored.schemaVersion !== 1 || !Array.isArray(stored.content?.parts) || !Array.isArray(stored.content?.evidenceRefs)) throw new Error("invalid typed evidence; original preserved");
     const content = ToolResultContentSchema.parse(stored.content);
+    if (imageRegion) {
+      // Indices address the complete ordered result, including text and
+      // resources. Never silently crop a different image from the one requested.
+      const indices = content.parts.flatMap((part, i) => part.type === "image" ? [i] : []);
+      if (!indices.length) throw Error("No image pixels retained in this result. A resource link or text receipt alone cannot supply a crop.");
+      if (partIndex === undefined && indices.length > 1 || partIndex !== undefined && !indices.includes(partIndex)) {
+        throw Error("Select one retained image with partIndex. Image partIndex values in this result: " +
+          indices.slice(0, 24).join(", ") + (indices.length > 24 ? " …" : "."));
+      }
+    }
     if (partIndex !== undefined && (!Number.isInteger(partIndex) || partIndex < 0 || partIndex >= content.parts.length)) throw new Error("partIndex is outside this result");
     return { ...content, evidenceRefs: [...new Set([...content.evidenceRefs, ref])],
       ...(partIndex === undefined ? {} : { parts: [content.parts[partIndex]], structuredContent: undefined }) };
@@ -359,11 +379,16 @@ export function registerEvidenceTool(registry: import("../tools/registry").Regis
         startLine: { type: "integer", minimum: 1 },
         endLine: { type: "integer", minimum: 1 },
         partIndex: { type: "integer", minimum: 0, description: "For typed results, reopen one zero-based ordered part (including image/audio) without replaying the tool." },
+        region: { type: "array", items: { type: "number", minimum: 0, maximum: 100 }, minItems: 4, maxItems: 4,
+          description: "Optional image detail from retained pixels. [left, top, right, bottom] as percentages from top left. Choose partIndex for multiple images. Example [50,0,100,50] for upper right." },
       },
       required: ["ref"],
     },
     handler: async (args, ctx) => {
       const address = parseCorpusAddress(String(args.ref || ""));
+      if (args.region !== undefined && (address || args.startLine !== undefined || args.endLine !== undefined)) {
+        return {ok:false, output:"", error:"Use region on one retained image reference without a line range."};
+      }
       if (address) {
         const resolved = resolveCorpusAddress(ctx.root, address);
         if (!resolved.ok) return { ok: false, output: "", error: resolved.error, data: resolved.data };
@@ -382,7 +407,14 @@ export function registerEvidenceTool(registry: import("../tools/registry").Regis
         };
       }
       try {
-        const typed = new EvidenceStore(ctx.root, ctx.runId).readContent(String(args.ref), args.partIndex === undefined ? undefined : Number(args.partIndex));
+        const typed = new EvidenceStore(ctx.root, ctx.runId).readContent(String(args.ref), args.partIndex === undefined ? undefined : Number(args.partIndex), args.region !== undefined);
+        if (args.region !== undefined) {
+          if (!typed) throw Error("region requires a retained image evidence reference. Use the typed image ref from a result. For a current-run artifact in .clasp/shots, read_file on its exact screenshot path supplies the image ref.");
+          const { inspectImageRegion } = await import("../media/evidence-region");
+          const detail = await inspectImageRegion(typed, args.region, ctx.signal, ctx.getVisionBudget?.());
+          return { ok: true, output: contentText(detail), content: detail };
+        }
+        if (!typed && args.partIndex !== undefined) throw Error("partIndex requires a typed evidence ref. Omit partIndex to read a text receipt by line range.");
         if (typed) return { ok: true, output: contentText(typed), content: typed };
         const output = new EvidenceStore(ctx.root, ctx.runId).read(
           String(args.ref),

@@ -42,28 +42,8 @@ export function normalizeMaxRunTokens(raw: unknown): number {
   return Math.max(RUN_TOKEN_BUDGET_MIN, Math.min(RUN_TOKEN_BUDGET_MAX, n));
 }
 
-/**
- * THE STEP CEILING, AND WHY IT IS NOT A COST CONTROL.
- *
- * MEASURED (owner's report, 2026-10-03): *"i belive the step count of 500 is a bit low for longer
- * running tasks that spawn many subagents and each subagent budget seems to just make it stop and look
- * like whatever it did was lost."*
- *
- * The number was a three-way coincidence — `screens.js`, `engine-session.ts` and the MCP tool schema
- * each clamped to 500 independently, none deriving it from anything. What makes raising it safe is that
- * a step cap does NOT bound spending the way a token cap does:
- *
- *  · a run that finishes stops at `finish`, and a run that stalls is stopped by the stall/repetition
- *    detectors — neither reads this number, so a short task is unaffected by it;
- *  · the real spend control is `maxRunTokens` (0 = uncapped, else up to RUN_TOKEN_BUDGET_MAX),
- *    enforced independently of steps;
- *  · the only runs a higher ceiling changes are the LONG ones that were being truncated mid-work —
- *    which is exactly the population this is for. It cannot make a quick task run longer.
- *
- * So the ceiling guards against a genuinely unbounded loop rather than acting as a budget, and it is
- * overridable for a task that needs more (`CLASP_MAX_STEPS`) instead of being a number chosen in
- * advance and applied to every task alike.
- */
+// The iteration ceiling bounds loops. Long tasks may need additional steps while still respecting
+// independent cost limits.
 export const RUN_STEP_MIN = 5;
 export const RUN_STEP_MAX_DEFAULT = 2_000;
 
@@ -84,7 +64,7 @@ export function clampRunSteps(requested: unknown, fallback: number): number {
 /**
  * A CHILD'S WALL-CLOCK ALLOWANCE, DERIVED FROM ITS TOKEN BUDGET.
  *
- * MEASURED (live children run_mubc0alw_7ibtms_pkg1..pkg5, 180k each): every package was
+ * MEASURED (live children run_example_2691f8_pkg1..pkg5, 180k each): every package was
  * aborted by the fixed 180-second child timeout having spent only 45k-114k of its
  * allowance — 25-63% of it — and the child's own ledger reads "cancelled by user" while the
  * parent's result reads "work package exceeded the 180-second child timeout". Three earlier

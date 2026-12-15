@@ -1,6 +1,8 @@
 // Task-relative visible-artifact reviewer. Legacy heuristics remain migration
 // helpers only and never become evidence when the semantic reviewer is active.
 
+import { describeReview, missingProof } from "./review-evidence";
+import { designReview } from "../research/design-study";
 import {
   asBool,
   BrainJudgmentMode,
@@ -20,10 +22,11 @@ import {
 } from "./delivery-gate";
 import { ChatMessage, ChatResult, Provider } from "../providers/types";
 import { agentCallTimeoutMs, agentCompletionMaxTokens } from "../providers/reasoning";
+import { visionBudget } from "../media/image-resize";
 import {
   loadVisionAttachments,
   parseVisionShotLabel,
-  selectPrimaryViewportShots,
+  selectReviewCandidates,
   VISION_COVERAGE_LIMIT,
   visionShotLabelLines,
   type VisionShotLabel,
@@ -126,7 +129,7 @@ export async function craftVerdictFor(opts: {
     // There is no verdict to record when the model path was ATTEMPTED and failed — see the type's
     // note. When it was never attempted (`mode: "off"`), the heuristic is not a fallback: it is the
     // verdict this run asked for, and recording it as "unreviewed" would understate the receipt.
-    const brainAttempted = shouldBrainJudge(opts.mode) && opts.htmlContents.size > 0;
+    const brainAttempted = shouldBrainJudge(opts.mode) && (opts.htmlContents.size > 0 || !!opts.ev.verifyUiShotPaths?.length);
     if (brainAttempted && !judged.usedModel && !judged.visualDelta) {
       return {
         reviewed: false,
@@ -209,7 +212,9 @@ export const CRAFT_SYSTEM = [
   "  rationale: string — concise task-relative explanation and the smallest useful next action",
   "",
   "Rules:",
-  "- Begin with the USER ask and its explicit criteria. A benchmark may raise quality, but may not replace the task or add a new deliverable.",
+  "- Derive the bar from what the user needs to accomplish, their constraints and any live correction. Apply only relevant quality dimensions. A baseline, prior output or external reference never votes for a particular look, structure, library or technique. Explicit fidelity requests take precedence.",
+  "- For an original work, test whether the design choices serve this particular subject and use. Familiar elements may be exactly right. For a reproduction or a constrained edit, compare the requested relationships and preserve intentional similarities.",
+  "- Ground your rationale in an observable detail and identify what would falsify the strongest claim. Separate missing evidence from actual defects. Choose checks that can distinguish the intended result from a plausible shortcut. If a repair is needed, name the affected part, expected and actual effects, likely cause and a discriminating retest.",
   "- Screenshots prove only the visible state shown. They do not prove clicks, navigation, persistence, animation, or other interaction; mark those unproven without browser action/state evidence.",
   "- A frame covered by a full-viewport loading layer shows the LOADER, not the delivery: do not fail the task on those pixels. The shot's own note names the covering element and whether it cleared, and the `-settled` frame for that viewport is the one to judge.",
   "- Source code proves implementation structure, not pixels or behavior. Self-assessment proves neither.",
@@ -226,6 +231,7 @@ export const VISUAL_DELTA_SYSTEM = [
   "verdict must be improved, preserved, same, worse, or unproven.",
   "Extract every visible criterion from the USER TASK. A requested improvement that is only same/preserved/unproven fails.",
   "A regression in navigation, controls, identity, content visibility, clipping, overlap, readability, or responsive layout fails.",
+  "Distinguish a viewport edge in a scrollable document from a broken container. Cite evidence of actual obstruction, inaccessible content or an unmet fit requirement before failing visible content that continues below a capture. Distinguish entrance motion from a persistent defect.",
   "Inspect EVERY labelled BEFORE/AFTER pair independently — each viewport named in the message (desktop, tablet, phone, or the legacy wide/narrow, and each section/state named with it). Do not infer one viewport's success from another, from source code, or from the first critic's confidence.",
   "Transcribe what is actually visible. Ignore animation/canvas frame position unless it causes persistent readability loss.",
   "Pixel change is not improvement. Set pass=true only when every requested delta is visible and valuable BEFORE behavior remains usable.",
@@ -238,7 +244,7 @@ export const VISUAL_CHALLENGE_SYSTEM = [
   "Set accept=false if any requested improvement is still faint, clipped, hidden, cramped, overlapping, off-screen, or merely changed rather than improved.",
   "Set accept=false if any valuable BEFORE navigation, CTA, control, content, identity, or interaction affordance is less visible or less usable AFTER.",
   "Inspect each labelled viewport pair independently. Never infer one viewport's success from another, from source code, or from the first critic's confidence.",
-  "Canvas animation differences are noise, but persistent text/control occlusion over the canvas is a defect.",
+  "When motion is material, compare matched states or temporal samples. A single still cannot show that an interaction or effect works. Incidental motion alone does not establish a regression.",
   "Accept only when you cannot identify a concrete counterexample and every task criterion is visibly proven.",
 ].join("\n");
 
@@ -392,8 +398,8 @@ async function judgeVisualDelta(opts: {
   ) {
     return null;
   }
-  const beforePaths = selectPrimaryViewportShots(opts.ev.uiBeforeShotPaths, VISION_COVERAGE_LIMIT);
-  const afterPaths = selectPrimaryViewportShots(opts.ev.verifyUiShotPaths, VISION_COVERAGE_LIMIT);
+  const beforePaths = selectReviewCandidates(opts.ev.uiBeforeShotPaths, VISION_COVERAGE_LIMIT).paths;
+  const afterPaths = selectReviewCandidates(opts.ev.verifyUiShotPaths, VISION_COVERAGE_LIMIT).paths;
   // LIKE-FOR-LIKE, and the narrowest honest pair when the two sides do not cover the same viewports.
   const pair = restrictVisionPairToSharedViewports({
     beforePaths,
@@ -401,22 +407,31 @@ async function judgeVisualDelta(opts: {
     limit: VISION_COVERAGE_LIMIT,
   });
   if (!pair.beforePaths.length || !pair.afterPaths.length) return null;
+  const budget = visionBudget(opts.provider, pair.beforePaths.length + pair.afterPaths.length);
   const before = await loadVisionAttachments(
     pair.beforePaths,
     path.join(path.dirname(pair.beforePaths[0]), "delta-vision-before"),
     VISION_COVERAGE_LIMIT,
-    { withLabels: true },
+    { withLabels: true, budget },
   );
   const after = await loadVisionAttachments(
     pair.afterPaths,
     path.join(path.dirname(pair.afterPaths[0]), "delta-vision-after"),
     VISION_COVERAGE_LIMIT,
-    { withLabels: true },
+    { withLabels: true, budget },
   );
   if (!before.length || !after.length) return null;
-  const beforeLabels = before.labels || pair.beforePaths.slice(0, before.length).map(parseShotLabel);
-  const afterLabels = after.labels || pair.afterPaths.slice(0, after.length).map(parseShotLabel);
-  const pairNote = pair.restricted ? `${pair.note}.` : "";
+  const beforeLabels = before.labels || [];
+  const afterLabels = after.labels || [];
+  // Conversion can fail for just one viewport. Do not compare a phone to a
+  // desktop, or present the skipped frame as a successfully inspected pair.
+  const loadedPair = restrictVisionPairToSharedViewports({
+    beforePaths: beforeLabels.map(label => label.path),
+    afterPaths: afterLabels.map(label => label.path),
+    limit: VISION_COVERAGE_LIMIT,
+  });
+  if (!loadedPair.beforePaths.length || !loadedPair.afterPaths.length) return null;
+  const pairNote = [pair.note, loadedPair.note].filter(Boolean).join(" ");
   const numberedCriteria = new Set(
     [...String(opts.task || "").matchAll(/\((\d+)\)/g)].map((match) => match[1]),
   ).size;
@@ -435,19 +450,19 @@ async function judgeVisualDelta(opts: {
         role: "user",
         content: visionPanelText(
           "BEFORE — one attachment per named viewport/section/state, in this order:",
-          beforeLabels,
+          beforeLabels.filter(label => loadedPair.beforePaths.includes(label.path)),
           "Describe only what is visible.",
         ),
-        attachments: before,
+        attachments: before.filter((_, i) => loadedPair.beforePaths.includes(beforeLabels[i].path)),
       },
       {
         role: "user",
         content: visionPanelText(
           "AFTER — the same viewports/sections/states, in the same order:",
-          afterLabels,
+          afterLabels.filter(label => loadedPair.afterPaths.includes(label.path)),
           "Evaluate every requested delta and preservation constraint now, per viewport.",
         ),
-        attachments: after,
+        attachments: after.filter((_, i) => loadedPair.afterPaths.includes(afterLabels[i].path)),
       },
     ];
   let audit: VisualDeltaAudit | null = null;
@@ -485,15 +500,17 @@ async function judgeVisualDelta(opts: {
     audit = parsedVisualDelta(result.text);
   }
   if (!audit) return null;
+  const distinct = new Set(audit.checks.map(item=>item.criterion.trim().toLowerCase()));
   const inconsistentPass =
-    audit.checks.length < expectedChecks ||
+    distinct.size < expectedChecks ||
+    audit.checks.some(c=>!c.before || !c.after || !["improved","preserved"].includes(c.verdict)) ||
     audit.regressions.length > 0 ||
     audit.checks.some((item) => item.verdict === "same" || item.verdict === "worse" || item.verdict === "unproven");
   if (audit.pass && inconsistentPass) {
     audit.pass = false;
-    if (audit.checks.length < expectedChecks) {
+    if (distinct.size < expectedChecks) {
       audit.regressions.push(
-        `visual audit covered only ${audit.checks.length}/${expectedChecks} explicit requested criteria`,
+        `visual audit covered only ${distinct.size}/${expectedChecks} explicit requested criteria`,
       );
     }
     audit.rationale =
@@ -692,8 +709,8 @@ export async function judgeCraft(opts: {
   htmlContents: Map<string, string>;
   signal?: AbortSignal;
 }): Promise<CraftJudgeResult> {
-  const fallback = craftJudgeHeuristic(opts.ev, opts.assessment, opts.htmlContents, opts.summary);
-  if (!shouldBrainJudge(opts.mode) || opts.htmlContents.size === 0) return fallback;
+  if (!shouldBrainJudge(opts.mode) || (opts.htmlContents.size === 0 && !opts.ev.verifyUiShotPaths?.length))
+    return craftJudgeHeuristic(opts.ev, opts.assessment, opts.htmlContents, opts.summary);
 
   try {
     const visualDeltaRequired =
@@ -757,13 +774,14 @@ export async function judgeCraft(opts: {
           `EXPECTATIONS served: ${opts.ev.expectationsServed}`,
           `STANDARD served: ${opts.ev.standardServed}`,
           opts.standardText
-            ? `\n## THE BAR (served ## STANDARD)\n${excerptWithHeadTail(opts.standardText, STANDARD_EXCERPT_CAP)}`
+            ? `\n## THE BAR (applicable quality standards only, no preferred form)\n${excerptWithHeadTail(opts.standardText, STANDARD_EXCERPT_CAP)}`
             : "\n## THE BAR\n(none served)",
           `Assessment: ${String(opts.assessment ?? "").trim() || "(none)"}`,
           `Finish summary: ${String(opts.summary ?? "").trim() || "(none)"}`,
           `Revision inventory: ${String(opts.ev.changeInventoryText ?? "").trim() || "(none)"}`,
           `Deep samples: ${deepSampleReads(opts.ev).join(", ") || "(none)"}`,
           priorDenyContext(opts.ev),
+          designReview(opts.ev.designLanguage, opts.task),
           visualDelta
             ? `Focused visual-delta audit (must remain consistent): ${JSON.stringify(visualDelta)}`
             : "Focused visual-delta audit: unavailable; judge the attached pixels directly.",
@@ -776,12 +794,16 @@ export async function judgeCraft(opts: {
         ].join("\n"),
       },
     ];
+    let hasPixels = false;
+    const reviewBudget = visionBudget(opts.provider,
+      Math.min(VISION_COVERAGE_LIMIT, opts.ev.uiBeforeShotPaths?.length || 0) +
+      Math.min(VISION_COVERAGE_LIMIT, opts.ev.verifyUiShotPaths?.length || 0));
     if (opts.provider.capabilities().vision && opts.ev.uiBeforeShotPaths?.length) {
       const beforeAttachments = await loadVisionAttachments(
         opts.ev.uiBeforeShotPaths,
         path.join(path.dirname(opts.ev.uiBeforeShotPaths[0]), "craft-vision"),
         VISION_COVERAGE_LIMIT,
-        { withLabels: true },
+        { withLabels: true, budget: reviewBudget },
       );
       if (beforeAttachments.length) {
         messages.push({
@@ -802,13 +824,14 @@ export async function judgeCraft(opts: {
         opts.ev.verifyUiShotPaths,
         path.join(path.dirname(opts.ev.verifyUiShotPaths[0]), "craft-vision"),
         VISION_COVERAGE_LIMIT,
-        { withLabels: true },
+        { withLabels: true, budget: reviewBudget, actionPairs:opts.ev.reviewContext?.actionPairs },
       );
       if (attachments.length) {
+        hasPixels = true;
         messages.push({
           role: "user",
           content: visionPanelText(
-            "CURRENT — latest post-write artifact renders, one attachment per named viewport " +
+            "CURRENT — latest post-write renders. A matched pair shows the state before input then after input within this revision. A click alone proves no outcome. "  +
               "(desktop/tablet/phone, or the legacy wide/narrow, each with its section and state). " +
               "Judge only task-relevant visible criteria from these pixels; compare with BEFORE " +
               "viewport by viewport and apply THE BAR only as a labelled benchmark. " +
@@ -823,6 +846,8 @@ export async function judgeCraft(opts: {
         });
       }
     }
+    const review = opts.ev.reviewContext;
+    if (review) messages.push({role:"user", content:describeReview(review,hasPixels)});
     let result: ChatResult;
     try {
       result = await opts.provider.chat(messages, [], {
@@ -840,7 +865,7 @@ export async function judgeCraft(opts: {
         reasoning: { level: "low", guidance: "" },
       });
     } catch (err) {
-      if (visualDelta) {
+      if (visualDelta && !review) {
         return {
           pass: visualDelta.pass,
           tells: [],
@@ -863,8 +888,8 @@ export async function judgeCraft(opts: {
       };
     }
     const parsed = parseJsonObject(result.text);
-    if (!parsed) {
-      if (visualDelta) {
+    if (!parsed || typeof parsed.pass!=="boolean" || !String(parsed.rationale || "").trim()) {
+      if (visualDelta && !review) {
         return {
           pass: visualDelta.pass,
           tells: [],
@@ -887,27 +912,11 @@ export async function judgeCraft(opts: {
     }
     const tellsRaw = Array.isArray(parsed.tells) ? parsed.tells : [];
     const tells = tellsRaw.map((t) => String(t)).filter(Boolean).slice(0, 12);
-    let assessmentOk = asBool(parsed.assessmentOk);
-    const assess = String(opts.assessment ?? "").trim();
-    // Soft honesty: never let a harsh assessmentOk=false burn tokens when the
-    // write-up already meets the mechanical bar (and cites samples if needed).
-    if (
-      !assessmentOk &&
-      opts.ev.verifyUiAfterLastWrite &&
-      assess.length >= 80 &&
-      assessmentAddressesBar(assess)
-    ) {
-      const samples = sampleReads(opts.ev);
-      if (
-        !opts.ev.expectationsServed ||
-        samples.length === 0 ||
-        assessmentCitesSamples(assess, samples)
-      ) {
-        assessmentOk = true;
-      }
-    }
+    const assessmentOk = asBool(parsed.assessmentOk);
+    const gap = review && missingProof(review, hasPixels);
+    if (gap) tells.unshift(gap);
     return {
-      pass: asBool(parsed.pass),
+      pass: parsed.pass && !gap && (!review || tells.length===0),
       tells,
       assessmentOk,
       parityOk:
@@ -961,19 +970,11 @@ export function applyCraftTasteGate(
   }
   if (!craft.pass) {
     const tells = craft.tells.length ? craft.tells.join("; ") : craft.rationale;
-    const renameWarn =
-      (ev.finishDenyCount || 0) > 0
-        ? "Inventing another lab-style title on the same skeleton is NOT a fix. "
-        : "";
     return {
       ok: false,
-      message:
-        `finish not accepted yet: delivery still reads as stock UI theater / token-clone ` +
-        `(tells: ${tells}). Fix ONLY those tells for the USER ask — prefer edit_file; ` +
-        `${renameWarn}` +
-        "do not dump another renamed template. " +
-        (craft.usedModel ? "" : "Set a baseline in SETUP for a craft bar. ") +
-        "inspect the artifact after the fix when the criterion needs visible evidence.",
+      message: "finish not accepted yet: " + tells.slice(0,1200) + ". " +
+        (craft.rationale !== tells ? craft.rationale.slice(0,700) + " " : "") +
+        "If proof is missing, test the relevant state and inspect the result first. For a confirmed defect, repair its cause, preserve working choices and recheck the same condition. If blocked, disclose what remains unverified.",
     };
   }
   if ((revisionParityRequired(ev) || ev.visualComparisonRequired) && !craft.parityOk) {
@@ -985,31 +986,10 @@ export function applyCraftTasteGate(
     };
   }
   if ((ev.expectationsServed || ev.standardServed) && !craft.assessmentOk) {
-    const assess = String(assessment ?? "").trim();
-    if (ev.verifyUiAfterLastWrite && assess.length >= 80 && assessmentAddressesBar(assess)) {
-      const samples = sampleReads(ev);
-      if (
-        !ev.expectationsServed ||
-        samples.length === 0 ||
-        assessmentCitesSamples(assess, samples)
-      ) {
-        return { ok: true };
-      }
-      return {
-        ok: false,
-        message:
-          "finish not accepted yet: assessment must name what the post-delivery REVIEW found " +
-          `against baseline samples you opened after writing` +
-          (samples.length ? ` (e.g. ${samples.slice(0, 3).join(", ")})` : "") +
-          ". Do NOT redesign the page — call finish again with those REVIEW takeaways in assessment only.",
-      };
-    }
     return {
-      ok: false,
-      message:
-        "finish not accepted yet: assessment must address QUALITY/COMPLEXITY takeaways " +
-        "(and cite baseline samples when EXPECTATIONS is served) — not theater or a one-liner. " +
-        "Do NOT redesign or edit the page for this — call finish again with a stronger assessment only.",
+      ok:false,
+      message:"finish not accepted yet: clarify the assessment against the request. " +
+        craft.rationale.slice(0,650) + " Identify the actual observation, the unresolved limit and which reference, if any, informed that judgment. Revise the assessment only unless the evidence identifies a defect.",
     };
   }
   return { ok: true };

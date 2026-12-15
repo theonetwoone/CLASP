@@ -15,7 +15,7 @@ import type { ToolMode } from "../../config";
 import type { HardwareProbe } from "./hardware";
 import type { GgufArchitecture } from "./gguf";
 import type { ResolvedRunParams, SamplingPreset } from "./model-presets";
-import { resolveRunParams } from "./model-presets";
+import { QWEN4_THINK, QWEN4_NO_THINK, resolveRunParams } from "./model-presets";
 import type { RuntimeTune } from "./tune";
 import { resolveModelTuneInput, suggestRuntimeParams } from "./tune";
 import type { LlamaCppConfig } from "./types";
@@ -75,15 +75,6 @@ const QWEN38_AGENT: SamplingPreset = {
 const QWEN38_NO_THINK: SamplingPreset = {
   temperature: 0.7, top_p: 0.8, top_k: 20, min_p: 0, presence_penalty: 1.5, repeat_penalty: 1.0,
 };
-// Qwen4-35B-A3B official recommendation: thinking 1.0/.95/20, non-thinking .7/.8/20.
-// CLASP runs this card in thinking mode for coding/agent work, so the served
-// sampling is the guide's thinking row (not the older 27B .6 coding value).
-const QWEN4_THINK: SamplingPreset = {
-  temperature: 1.0, top_p: 0.95, top_k: 20, min_p: 0, presence_penalty: 0, repeat_penalty: 1.0,
-};
-const QWEN4_NO_THINK: SamplingPreset = {
-  temperature: 0.7, top_p: 0.8, top_k: 20, min_p: 0, presence_penalty: 1.5, repeat_penalty: 1.0,
-};
 const QWEN36_GENERAL: SamplingPreset = { ...QWEN38_GENERAL };
 const QWEN36_AGENT: SamplingPreset = { ...QWEN38_AGENT };
 const QWEN36_NO_THINK: SamplingPreset = { ...QWEN38_NO_THINK };
@@ -133,7 +124,7 @@ const AUTO_CARDS: AutoModelCard[] = [
     contextCap: 98304,
     // MEASURED on the owner's RTX 4090 (24.5 GB) + 64 GB RAM with b12977:
     // 96K + --n-cpu-moe 12 + PLE/engram CPU + mmproj + MTP used 22.6 GB VRAM.
-    // 64K forced a budget stop in a real 9-iteration run (run_mxdrbse1_f0yhcz:
+    // 64K forced a budget stop in a real 9-iteration run (run_example_065417:
     // ~52K prompt + 12K reserve > 65.5K window).
     gpuLayers: 99,
     cpuMoeLayers: 12,

@@ -1,41 +1,4 @@
-/**
- * RESEARCH SATISFACTION — the declared bar a research run has to clear, and the reasons it did not.
- *
- * WHY THIS EXISTS (the owner's requirement, verbatim): *"make sure that our research skills are without
- * a doubt top tier and always good at various amounts of research needed for the research to always be
- * meaningful in regards to the ask and never just done based on poor first sources it should keep going
- * until any llm feels confident that the research either compiled the capsule they were looking for or
- * the information needed to solve the task in the high satisfaction level we are looking for."*
- *
- * WHAT WAS THERE BEFORE (measured audit, 2026-09-29): `enforceDeepResearchSufficiency` required the
- * synthesis model to SAY sufficient, plus a non-empty answer, plus ONE supported/contested claim with
- * ONE fetched URL, plus no self-named next queries, plus an adversarial claim audit with no remaining
- * gaps. Every one of those is structural — and the floor was one claim with one URL. A single weak but
- * long page cleared all of them end to end: the brief was ok, discovery classified it "reference", the
- * claim validator accepted its URL, and the only remaining judge was another call to the same model
- * family reading the same packet. Nothing counted sources, domains, independence or class, and the
- * follow-up pass ran only if that same synthesis volunteered a next query.
- *
- * WHAT THIS MODULE ADDS:
- *   · DECLARED NEEDS, proportional to the ask. The planner's decision criteria become needs (with a
- *     deterministic derivation when the model declares none), and every criterion must be covered by a
- *     need. A small ask declares one need; a comparison declares one per thing being compared.
- *   · EVIDENCE CLASS per source — primary / secondary / aggregator / unusable — decided mechanically
- *     from the URL, title and text, with the reason recorded. An AGGREGATOR NEVER CLOSES A NEED: a
- *     gallery, round-up, listicle or directory can be a lead, never the evidence.
- *   · CORROBORATION AND INDEPENDENCE. A need is closed by at least `minIndependentSources` sources on
- *     DIFFERENT registrable domains whose text is not a syndicated copy of another source's, and at
- *     least one audited-supported claim must cite them. One source — however good — closes nothing that
- *     says two.
- *   · GAP-DIRECTED KEEP-GOING. `nextRoundQueries` turns each unmet need into the query that would close
- *     it, so the loop keeps searching on its own evidence instead of hoping the model volunteers a query.
- *   · AN HONEST STOP. When the bar is not met, the report says which needs are open, what is missing for
- *     each, and why iteration stopped (`stopReason`) — never a bare "done".
- *
- * HONEST BOUNDARY: semantics stay model-owned. This module never decides whether a source is trustworthy
- * prose or whether a claim is true — the module before it sends a fresh adversarial auditor for that.
- * What is enforced here is provenance: how many, how independent, what class, and what remains open.
- */
+// Compare the evidence collected during research with the declared completion criteria.
 
 import { LISTICLE_TITLE_RE, galleryIdForUrl } from "./discovery";
 

@@ -20,6 +20,18 @@ export interface MockReply {
   toolCalls?: Array<{ name: string; arguments?: Record<string, unknown> }>;
   /** Simulate a text-mode tool-call parse failure (loop counts these). */
   textToolParse?: TextToolParseInfo;
+  /** Simulate a reasoning-only turn (e.g. DeepSeek reasoning_content with empty text). */
+  reasoningText?: string;
+  /** Override the estimated usage (e.g. completion equal to the turn's allowance). */
+  usage?: {
+    prompt?: number;
+    completion?: number;
+    reasoning?: number;
+    cacheHit?: number;
+    cacheMiss?: number;
+  };
+  /** Raw provider response (e.g. `{ choices: [{ finish_reason: "length" }] }`). */
+  raw?: unknown;
 }
 
 /** match receives the last user/tool message; return true to fire the rule. */
@@ -28,6 +40,8 @@ export type MockMatcher = (msg: ChatMessage, all: ChatMessage[]) => boolean;
 export interface MockRule {
   match: MockMatcher | RegExp;
   reply: MockReply | ((msg: ChatMessage, all: ChatMessage[]) => MockReply);
+  /** Only fire when the request advertises tools (`any`) or when it is tool-free (`none`). */
+  toolBound?: "any" | "none";
 }
 
 function quotedIds(text: string): string[] {
@@ -224,6 +238,8 @@ export class MockProvider implements Provider {
   readonly calls: ChatMessage[][] = [];
   /** Tool names advertised on each chat/streamChat call, in order. */
   readonly offeredTools: string[][] = [];
+  /** `maxTokens` each chat/streamChat call was given, in order (0 = provider default). */
+  readonly allowances: number[] = [];
   private seq = 0;
 
   constructor(
@@ -278,6 +294,8 @@ export class MockProvider implements Provider {
           ? rule.match(last, messages)
           : rule.match.test(`${last.role}:${last.name ?? ""}:${last.content}`);
       if (!hit) continue;
+      if (rule.toolBound === "any" && !tools.length) continue;
+      if (rule.toolBound === "none" && tools.length) continue;
       const reply = typeof rule.reply === "function" ? rule.reply(last, messages) : rule.reply;
       // JSON-only kernel packets (progress, auditor, recovery) must not reuse
       // scripted tool-call rules that matched because the original task text
@@ -310,17 +328,21 @@ export class MockProvider implements Provider {
     return {
       text: reply.text ?? "",
       toolCalls,
+      ...(reply.reasoningText ? { reasoningText: reply.reasoningText } : {}),
       usage: {
         prompt: estimateTokens(messages.map((m) => m.content).join("\n")),
         completion: estimateTokens((reply.text ?? "") + JSON.stringify(toolCalls)),
+        ...(reply.usage ?? {}),
       },
       ...(reply.textToolParse ? { textToolParse: reply.textToolParse } : {}),
+      ...(reply.raw !== undefined ? { raw: reply.raw } : {}),
     };
   }
 
   chat(messages: ChatMessage[], tools: ToolSpec[], _opts?: ChatOpts): Promise<ChatResult> {
     this.calls.push(messages.slice());
     this.offeredTools.push(tools.map((tool) => tool.name));
+    this.allowances.push(_opts?.maxTokens ?? 0);
     return Promise.resolve(this.toResult(this.pickReply(messages, tools), messages));
   }
 
@@ -331,6 +353,7 @@ export class MockProvider implements Provider {
   ): AsyncIterable<StreamEvent> {
     this.calls.push(messages.slice());
     this.offeredTools.push(tools.map((tool) => tool.name));
+    this.allowances.push(_opts?.maxTokens ?? 0);
     const result = this.toResult(this.pickReply(messages, tools), messages);
     // Stream the prose in small chunks so token-event plumbing gets exercised.
     const chunkSize = 7;

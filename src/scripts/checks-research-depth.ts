@@ -1,19 +1,4 @@
-// Research-depth checks — the researcher must reach CANDIDATE SITES, and an index is never evidence.
-//
-// WHY THIS MODULE EXISTS
-//
-// MEASURED (`run_mukzppg6_9pfm66`, 2026-09-28, the NORDFIX redesign ask): the run searched
-// "awwwards site of the day creative developer portfolio …" and its FIRST hit was the gallery index
-// `https://www.awwwards.com/websites/developer/`. The run treated that hit list as its design
-// reference research; no candidate site was ever opened, so no design language was ever observed.
-// The owner's report: *"just looked at instead of finding the best candidates and really looking into
-// matching the requested design to research more in depth the design language from the inspiration"*.
-//
-// Two structural causes were found by survey and are checked here:
-//   1. the design/primary research brains were ORPHANED — `formatDesignResearchPlanForPrompt` had no
-//      production call site, so the bar ("open the best 2–4 candidates …") never reached a run;
-//   2. nothing could tell an index from a source, so no tool result, brief or finish gate could act
-//      on it (`classifyResearchSource` in `../core/research/discovery` is that missing decision).
+// Check that discovery leads to examination of actual candidate sites.
 
 import * as fs from "fs";
 import * as os from "os";
@@ -84,7 +69,7 @@ function cleanup(root: string): void {
   fs.rmSync(resolved, { recursive: true, force: true });
 }
 
-/** The recorded SERP's own URLs (`run_mukzppg6_9pfm66` evidence E29/E30). */
+/** The recorded SERP's own URLs (`run_example_75b74c` evidence E29/E30). */
 const RECORDED_INDEX = "https://www.awwwards.com/websites/developer/";
 const RECORDED_CASE = "https://www.awwwards.com/sites/portfolio-creative-developer";
 const RECORDED_LISTICLE = "https://reallygooddesigns.com/interactive-portfolio-examples/";
@@ -192,7 +177,8 @@ export async function runResearchDepthCheck(check: CheckFn): Promise<void> {
       notice.includes("candidate-0.example") &&
       /type scale/i.test(notice) &&
       /palette/i.test(notice) &&
-      /verbatim quote/i.test(notice) &&
+      /Attribute observations to the page you inspected/i.test(notice) &&
+      !/verbatim quote|open \d[–-]\d/i.test(notice) &&
       /motion/i.test(notice),
     notice.split("\n").slice(0, 2).join(" | "),
   );
@@ -286,8 +272,9 @@ export async function runResearchDepthCheck(check: CheckFn): Promise<void> {
   );
   check(
     "candidate sites come before the index that listed them",
-    searched.hits.length > 1 &&
-      searched.hits.findIndex((hit) => /open this candidate/i.test(hit.title)) === 0,
+    firstCandidates.length > 0 && listingHits.length > 0 &&
+      firstCandidates.every(hit => hit.galleryHost === "awwwards.com" && !!hit.galleryUrl) &&
+      searched.hits.indexOf(firstCandidates[0]) < searched.hits.indexOf(listingHits[0]),
     searched.hits.map((hit) => hit.url).join(" | ").slice(0, 300),
   );
   check(
@@ -339,7 +326,8 @@ export async function runResearchDepthCheck(check: CheckFn): Promise<void> {
   check(
     "the design research brain reaches the served context",
     designBlock.includes("Frontend / app-design research brain") &&
-      /open the best 2–4/i.test(designBlock) &&
+      /open the strongest relevant examples with browse_page/i.test(designBlock) &&
+      !/open (?:the best )?\d[–-]\d/i.test(designBlock) &&
       /a text-only read of a page is not evidence of its design/i.test(designBlock),
     designBlock.slice(designBlock.indexOf("### Frontend"), designBlock.indexOf("### Frontend") + 220),
   );
@@ -510,23 +498,23 @@ export async function runResearchDepthCheck(check: CheckFn): Promise<void> {
   );
 
   // ---- 10. THE DESIGN BRAIN ACTIVATES FOR A REAL LONG BRIEF -----------------
-  // MEASURED (`run_mul2q5db_lahoba`): the served research block carried NO design-brain section for
+  // MEASURED (`run_example_a14b02`): the served research block carried NO design-brain section for
   // the owner's 9.4KB redesign brief, because the clone-from-attachment guard searched the whole
   // document for a clone verb AND a source noun — "…trying to reproduce desktop cursor behaviour" +
   // "left-column-text / right-column-image layout" satisfied both. The bar never reached the run.
-  const recordedBrief = fs.readFileSync(
-    path.resolve(
-      __dirname,
-      "../../latest result semi failed run/.clasp/runs/run_mul2q5db_lahoba/input/original.txt",
-    ),
-    "utf8",
-  );
+  // Keep the observed distance between 'reproduce' and 'image' without
+  // depending on a private historical workspace in the application folder.
+  const recordedBrief = [
+    "Redesign this portfolio website. Prioritize touch navigation rather than trying to reproduce desktop cursor behaviour.",
+    "Each project has its own editorial rhythm and spacing. ".repeat(174),
+    "Consider a left-column-text / right-column-image layout for the case study.",
+  ].join("\n");
   check(
-    "a real long design brief activates the design research brain",
+    "a long portfolio brief with distant clone keywords activates design research",
     needsFrontendDesignResearch(recordedBrief, { attachmentCount: 0 }) === true &&
       buildDesignResearchPlan(recordedBrief).active === true &&
       formatDesignResearchPlanForPrompt(buildDesignResearchPlan(recordedBrief)).includes(
-        "open the best 2–4",
+        "Open the strongest relevant examples with browse_page",
       ),
     `active=${buildDesignResearchPlan(recordedBrief).active} categories=${JSON.stringify(buildDesignResearchPlan(recordedBrief).categories)}`,
   );
@@ -544,7 +532,7 @@ export async function runResearchDepthCheck(check: CheckFn): Promise<void> {
   );
 
   // ---- 11. ONLY READABLE UNITS BECOME PACKAGES ------------------------------
-  // MEASURED (`run_mul2q5db_lahoba`): search QUERIES were partitioned into packages whose bar is one
+  // MEASURED (`run_example_a14b02`): search QUERIES were partitioned into packages whose bar is one
   // quoted result per unit, so children researched the open web instead of reading units — 11
   // packages, 1.44M child tokens, zero verified results.
   const recordedQuery =
@@ -681,14 +669,7 @@ export async function runResearchDepthCheck(check: CheckFn): Promise<void> {
     }),
   );
 
-  /**
-   * THE BREADTH THE RUN WAS SHOWN, added to the depth the deliverable needs.
-   *
-   * MEASURED (owner's run `run_mus2zgiw_kjzeyo`, the NORDFIX redesign): a gallery named the candidate
-   * sites, and the search lane was refused from the third arc on — so the run could not open the
-   * candidates it had just been told about, let alone compare them. The owner's ask, verbatim:
-   * "we dont limit ourselfs to only a few pages if they dont yield any good results".
-   */
+  // Exercise both the number of sources and the depth of inspection.
   const shown = (urls: string[], opened: string[] = []) =>
     budgetOf({
       freshBuildAsk: true,

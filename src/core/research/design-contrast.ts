@@ -1,26 +1,4 @@
-/**
- * CONTRAST, MEASURED — the design fact the probe could not previously report.
- *
- * WHY THIS EXISTS
- * ---------------
- * The browse probe measured fonts, type scale, palette, grid, transitions and effects, and could not
- * answer the one question a readability verdict rests on: **is the text on that colour actually
- * readable?** Counting colours tells you what a palette IS, never whether it works. Measured gap, in
- * the owner's words: *"i want it to ... see how things look and feel"* — and a design handover that
- * cannot state a contrast ratio cannot state whether a reference is legible.
- *
- * THE MATH IS HERE, THE MEASUREMENT IS IN THE PAGE
- * ------------------------------------------------
- * Luminance and the ratio are pure functions of two colours, so they live in this module where they
- * are unit-testable, instead of inside a template string handed to `executeJavaScript` where nothing
- * could check them. Only the DOM walk (which element, which painted ancestor) has to run in the page,
- * and that part is generated from `designContrastProbeSource()`.
- *
- * The thresholds are WCAG 2.x: 4.5:1 for body text, 3:1 for large text (≥24px, or ≥18.66px bold).
- * The resolved background follows what a browser actually paints: walk ancestors to the first OPAQUE
- * background, then flatten any translucent layers onto it — so a text colour is never scored against
- * a guess.
- */
+// Measure rendered contrast as one input to reference analysis.
 
 export interface Rgba {
   r: number;

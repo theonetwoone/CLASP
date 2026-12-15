@@ -26,6 +26,9 @@
  *     is a new entry rather than a resurrection of the old one.
  */
 
+import * as crypto from "crypto";
+import * as fs from "fs";
+import * as path from "path";
 import type { SufficiencyEntry } from "../kernel/contracts";
 
 export interface SufficiencyEntryStatusView {
@@ -124,7 +127,7 @@ export function openSufficiencyQuestion(
   const at = input.at || new Date().toISOString();
   const tool = String(input.closingTool || "").trim();
   const locator = tool ? acquisitionLocatorOf(String(input.acquisitionSpec || ""), tool) : undefined;
-  const existing = entries.find((entry) => entry.status === "open" && entry.question === question);
+  const existing = entries.find((entry) => entry.status === "open" && entry.openedBy !== "visual" && entry.question === question);
   if (existing) {
     const refreshed: SufficiencyEntry = {
       ...existing,
@@ -151,6 +154,79 @@ export function openSufficiencyQuestion(
     openedAt: at,
   };
   return { entries: [...entries, entry].slice(-32), entry, opened: true };
+}
+
+/** A visual gap follows the latest write of this file, independently of delegated unit coverage. */
+export function openVisualSufficiencyGap(
+  entries: readonly SufficiencyEntry[],
+  artifact: { path: string; sha256: string },
+): { entries: SufficiencyEntry[]; entry: SufficiencyEntry } {
+  const file = path.resolve(artifact.path);
+  const previous = entries.find((item) => item.status === "open" && item.openedBy === "visual" &&
+    item.visualArtifact && path.relative(item.visualArtifact.path, file) === "");
+  const entry: SufficiencyEntry = {
+    id: previous?.id || nextQuestionId(entries),
+    openedBy: "visual",
+    status: "open",
+    openedAt: new Date().toISOString(),
+    visualArtifact: { path: file, sha256: artifact.sha256 },
+    question: ("No current render recorded for " + file.replace(/\\/g, "/")).slice(0, 1000),
+    expectedEvidence: "a screenshot of this revision, or a note that a render could not be produced",
+  };
+  return { entries: [...entries.filter((item) => item !== previous), entry].slice(-32), entry };
+}
+
+/** Both native capture adapters write PNGs. Ignore before-shots, stale files and empty receipts. */
+function currentRunShot(shotsRoot: string, file: string, since: number): boolean {
+  try {
+    const resolved = fs.realpathSync(file);
+    const relative = path.relative(fs.realpathSync(shotsRoot), resolved);
+    if (!relative || path.isAbsolute(relative) || /^(?:\.\.|before)(?:[\\/]|$)/i.test(relative)) return false;
+    const fd = fs.openSync(resolved, "r");
+    try {
+      const stat = fs.fstatSync(fd);
+      if (!stat.isFile() || stat.size < 57 || Math.ceil(stat.mtimeMs) < since) return false;
+      const header = Buffer.alloc(24);
+      const tail = Buffer.alloc(12);
+      return fs.readSync(fd, header, 0, header.length, 0) === header.length &&
+        header.toString("hex", 0, 16) === "89504e470d0a1a0a0000000d49484452" &&
+        header.readUInt32BE(16) > 0 && header.readUInt32BE(20) > 0 &&
+        fs.readSync(fd, tail, 0, tail.length, stat.size - 12) === tail.length &&
+        tail.toString("hex") === "0000000049454e44ae426082";
+    } finally { fs.closeSync(fd); }
+  } catch { return false; }
+}
+
+/** A recorded screenshot supplies pixels. Whether a model received or approved them is a separate check. */
+export async function closeVisualSufficiencyGap(
+  entries: readonly SufficiencyEntry[],
+  input: {
+    root: string; runId: string; requested: string; captured: string; startedAt: number;
+    evidenceId: string; shots: string[];
+  },
+): Promise<{ entries: SufficiencyEntry[]; closed: SufficiencyEntry[] }> {
+  const unchanged = { entries: [...entries], closed: [] as SufficiencyEntry[] };
+  if (!input.evidenceId || !input.startedAt || !input.shots.length) return unchanged;
+  const resolveTarget = (value: string) => {
+    const file = value.trim().replace(/[?#].*$/, "");
+    return file && !/^[a-z][a-z0-9+.-]*:\/\//i.test(file) ? path.resolve(input.root, file) : "";
+  };
+  const file = resolveTarget(input.captured);
+  if (!file || !input.requested || path.relative(file, resolveTarget(input.requested)) !== "") return unchanged;
+  const entry = entries.find((item) => item.status === "open" && item.openedBy === "visual" &&
+    item.visualArtifact && path.relative(item.visualArtifact.path, file) === "");
+  if (!entry?.visualArtifact || input.startedAt < Date.parse(entry.openedAt)) return unchanged;
+  const shotsRoot = path.join(input.root, ".clasp", "shots", input.runId);
+  if (!input.shots.some((shot) => currentRunShot(shotsRoot, shot, input.startedAt))) return unchanged;
+  try {
+    const hash = crypto.createHash("sha256");
+    for await (const chunk of fs.createReadStream(file)) hash.update(chunk);
+    if (hash.digest("hex") !== entry.visualArtifact.sha256) return unchanged;
+  } catch { return unchanged; }
+  const closed: SufficiencyEntry = {
+    ...entry, status: "closed", closedBy: input.evidenceId, closedAt: new Date().toISOString(),
+  };
+  return { entries: entries.map((item) => item === entry ? closed : item), closed: [closed] };
 }
 
 /**
@@ -212,7 +288,7 @@ export function resolveSufficiencyGaps(
   const resolved: SufficiencyEntry[] = [];
   const next = entries.map((entry) => {
     if (entry.status !== "open") return entry;
-    if (entry.openedBy !== input.openedBy) return entry;
+    if (entry.openedBy === "visual" || entry.openedBy !== input.openedBy) return entry;
     if (String(entry.closingTool || "").trim()) return entry;
     const updated: SufficiencyEntry = {
       ...entry,
@@ -255,7 +331,7 @@ export const PER_UNIT_EVIDENCE_BAR = "one result per unit, each quoting the evid
  * (`CLASP_FIX_DIRECTIVE.md` §D6; its two printed lines joined by one space, because this is one
  * ledger string).
  *
- * WHY IT IS THIS AND NOT THE PER-UNIT BAR. MEASURED (`run_mupvh8g8_7b4ep8`): all 14
+ * WHY IT IS THIS AND NOT THE PER-UNIT BAR. MEASURED (`run_example_748eca`): all 14
  * `sufficiency.opened` events asked "N unit(s) in this context have no per-unit result for C1;
  * reading a unit is not a result" with N rising monotonically 12 → 13 → … → 29, every one
  * `blocking:false` and advising `delegate_tasks`, which the host then refused five times while
@@ -314,7 +390,7 @@ export function sufficiencyEvidenceBar(kind?: SufficiencyBarKind): string {
  *
  * WHY THE OBSERVED FACTS DECIDE WHEN THE CONTRACT IS SILENT — MEASURED, and this was a real defect.
  * The first version treated only `workspaceDelivery: "required"` as a build and sent `unknown` to the
- * per-unit bar. Then a real run (`run_mur69b4c_a1i2z0`, 2026-10-02) arrived with the **fallback**
+ * per-unit bar. Then a real run (`run_example_1372ea`, 2026-10-02) arrived with the **fallback**
  * contract (`usedModel: false`, `workspaceDelivery: "unknown"`) for an ask that was redesigning a
  * live site it then edited: C1 was `deliverable`, the contract said `unknown`, so the run was
  * accounted PER FILE READ and the ledger filled with nine rising-debt entries —
@@ -373,7 +449,7 @@ export interface DelegatedChildUnitResult {
 /**
  * D6 — A CHILD THAT COVERED UNITS RESOLVES THE NEED FOR THEM. NEVER RE-OPENS IT LARGER.
  *
- * WHY THIS EXISTS. `delegate_tasks` was refused five times in `run_mupvh8g8_7b4ep8` while all nine
+ * WHY THIS EXISTS. `delegate_tasks` was refused five times in `run_example_748eca` while all nine
  * packages recorded `run.completed`, and the ledger's own count kept RISING over the very units
  * those packages had worked: a completed-but-unverified child resolved nothing, so the same need
  * was re-opened one unit larger every round. The units a child owned are decided work — either
@@ -447,7 +523,7 @@ export function resolveSufficiencyForDelegatedChild(
  *
  * WHY THIS EXISTS. `resolveSufficiencyForDelegatedChild` above answers a single child's coverage: it
  * has one `accepted` boolean, so it can only decide that an entry is RESOLVED or BLOCKED. A batch is
- * not a single child. MEASURED (live user run `run_muranob0_q2rz6x`, batch 1 of the NORDFIX
+ * not a single child. MEASURED (live user run `run_example_283da0`, batch 1 of the NORDFIX
  * redesign, 2026-10-02T18:28:48Z): `b1_pkg2` finished and was verified (113,481 tokens), `b1_pkg1`
  * stopped `incomplete` holding 148,658 of its 240,000 allowance — and `delegate_tasks` returned
  * `ok:false`, which gated the whole post-batch coverage block in `loop.ts` off. The parent was told

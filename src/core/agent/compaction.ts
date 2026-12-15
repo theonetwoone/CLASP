@@ -233,7 +233,7 @@ export interface ContextTierOptions {
    *
    * SPEC §2: "the Exact plane is never compressed". The sink set carries the run's BAR
    * (invariants/CORE/STANDARD/contract); it did not carry the run's WORKING MATERIAL, and
-   * the live children paid for it. Measured (run_mube5hqu_bn7wbl_pkg1): the package's own
+   * the live children paid for it. Measured (run_example_21eca7_pkg1): the package's own
    * units were dropped from its transcript — `msg:3 tool=read_files 2909 chars
    * reason="evicted-and-elided" anchorPaths=["modules/m01.js","tests/test.js"]`, then
    * `msg:8/10/11 tool=evidence_open 2911-2912 chars reason="elided-body"` — so the package
@@ -1471,7 +1471,7 @@ function collectRepairDrops(preRepair: ChatMessage[], postRepair: ChatMessage[])
  * pass for as long as ONE copy survives, and the other N-1 are replayed to the provider on every
  * subsequent call. That is not a display bug: it is repeated input the run pays for every turn.
  *
- * MEASURED (owner's run `run_mus2zgiw_kjzeyo`, child `_b1_pkg1`, the NORDFIX redesign). Its receipts:
+ * MEASURED (sample run `run_example_b4c545`, child `_b1_pkg1`, a redesign task). Its receipts:
  *
  *   pass 1 — 25 in / 27 kept, `dropped: 3 message(s), 4656 bytes`, with 5784b digest `8cf8291c550876f8`
  *            preserved at [2], [3] AND [4];
@@ -1761,7 +1761,7 @@ export async function maybeCompact(
     // EXACT PLANE (§2: "the Exact plane is never compressed"). The sink set carries the
     // run's BAR; this carries the run's WORKING MATERIAL — the files it is reporting on.
     //
-    // MEASURED (live child run_mube5hqu_bn7wbl_pkg1): the package's own unit reads were
+    // MEASURED (live child run_example_21eca7_pkg1): the package's own unit reads were
     // dropped or elided out of its transcript (`read_files` 2909 chars
     // reason="evicted-and-elided"; three `evidence_open` carriers reason="elided-body"), so
     // it re-opened the same evidence SIX times — a turn each, ~22k tokens — and each

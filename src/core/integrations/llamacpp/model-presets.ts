@@ -5,7 +5,7 @@
 
 import type { ToolMode } from "../../config";
 
-export type ThinkingFamily = "none" | "qwen3" | "deepseek_r1" | "qwq";
+export type ThinkingFamily = "none" | "qwen3" | "qwen4" | "deepseek_r1" | "qwq";
 
 export interface SamplingPreset {
   temperature: number;
@@ -100,6 +100,15 @@ const AGENT_DEFAULT: SamplingPreset = {
   top_k: 40,
   min_p: 0.05,
   repeat_penalty: 1.05,
+};
+
+// Keep the direct GGUF selector, setup auto-profile and per-turn sampler in
+// sync. Qwen4-35B-A3B has one thinking row, including tool-driving turns.
+export const QWEN4_THINK: SamplingPreset = {
+  temperature: 1.0, top_p: 0.95, top_k: 20, min_p: 0, presence_penalty: 0, repeat_penalty: 1.0,
+};
+export const QWEN4_NO_THINK: SamplingPreset = {
+  temperature: 0.7, top_p: 0.8, top_k: 20, min_p: 0, presence_penalty: 1.5, repeat_penalty: 1.0,
 };
 
 /** Qwen3 / Qwen3.5 / Qwen3.6 official llama.cpp recommendations. */
@@ -268,6 +277,16 @@ function plainInstruct(family: string, notes: string): ModelRunPreset {
  */
 export function inferModelRunPreset(filename: string): ModelRunPreset {
   const n = String(filename || "").toLowerCase();
+  const file = n.split(/[/\\]/).pop() || "";
+  if (!file.includes("mmproj") && /(?:^|[^a-z0-9])qwen4[-_. ]35b[-_. ]a3b(?:[-_. ]|$)/.test(file)) {
+    return {
+      family: "qwen4-35b-a3b", thinkingFamily: "qwen4",
+      supportsThinking: true, thinkingDefault: true, recommendedToolMode: "auto",
+      samplingThinking: QWEN4_THINK, samplingNoThink: QWEN4_NO_THINK,
+      server: { jinja: true, flashAttn: true },
+      notes: "Qwen4 35B-A3B · native tools with fallback and separate thinking / non-thinking sampling.",
+    };
+  }
 
   // Match both the full repository label and the author's shortened GGUF name.
   // Keep this specific: do not change unrelated Qwen models or inject the
@@ -600,7 +619,7 @@ export function resolveRunParams(
   if (sampling.repeat_penalty != null) {
     chatBody.repeat_penalty = sampling.repeat_penalty;
   }
-  if (preset.thinkingFamily === "qwen3") {
+  if (preset.thinkingFamily === "qwen3" || preset.thinkingFamily === "qwen4") {
     chatBody.chat_template_kwargs = {
       enable_thinking: thinking,
       ...(preset.preserveThinking ? { preserve_thinking: true } : {}),

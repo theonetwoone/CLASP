@@ -31,7 +31,7 @@ reproduced (see “Corrections to the previous revision” at the end).
 | fact | value |
 |---|---|
 | OS | Microsoft Windows 11 Home, 10.0.26300, 64-bit |
-| repo | `C:\Users\fotog\Desktop\0010\clasp - Kopi (2)` |
+| repo | `C:\Users\example-user\Desktop\0010\clasp - Kopi (2)` |
 | host toolchain | node v25.2.1, npm 9.8.1, git 2.54.0.windows.1 |
 | Electron harness runtime | Electron 31.7.7, embedded Node 20.18.0, Chrome 126.0.6478.234 |
 | integrated terminal | `powershell.exe` (Windows PowerShell), `TERM=dumb`, line-oriented (no PTY) |
@@ -270,7 +270,7 @@ Fixed and re-verified (all by the Lead; the verifier did not patch product code)
 |---|---|
 | **P3** | Paper-theme diff additions used `var(--ide-sel)` as the line background, so they read violet (paper selection tint) with green text/bar. **FIXED 2026-11-16**: added `--ide-add-bg` / `--ide-del-bg` theme tokens (ink `#132417`/`#2a1414`, paper `#e2f0e4`/`#f7e3e3`) in `ide/ide.css`; `editor.css` now uses them. Per-line add/del signalling and colors unchanged. The fix is **source-verified** (tokens + usage present); screenshot `03` verifies the ink per-line colors, but no paper-theme diff screenshot was captured (`07` shows the reasoning document in paper), so the paper tint itself is not screenshot-verified. |
 | **P3** | **`npm run shots` (classic screenshot harness) still exits 1 — do not claim it passes.** The stale SETUP specialist-selector failure reported earlier is **fixed by the Lead** in `src/scripts/screenshot.ts`: it no longer requires per-specialist Base URL/API key inputs (the October UI change made specialists reuse the main provider connection), and the harness now advances through `setup-models`, `setup-tools` and both MCP setup screenshots. It then fails at its final MCP live full-control HUD assertion (`{"compact":false,"fullControl":false,"badgeVisible":false}`), which depends on the dev-only `--mcp-dev-full-control` launch state — pre-existing harness/environment coupling, unrelated to IDE. Classic RUN/MEMORY still render, and the classic UI is independently proven by screenshot `09` + `smoke:ui`. |
-| **P3** | In this DSH automation shell the Electron main process is denied writes to `C:\Users\fotog\.clasp` (`EPERM`), so the real `~/.clasp/desktop.json` is untouched by the harness regardless of restore logic; the harness still snapshots/restores it explicitly and logs `could not restore ~/.clasp/desktop.json: EPERM` on exit. The restore path is therefore **not proven with a writable profile** here (no fixture leak was observed: `projectRoot` still points at the user’s real project). |
+| **P3** | In this DSH automation shell the Electron main process is denied writes to `C:\Users\example-user\.clasp` (`EPERM`), so the real `~/.clasp/desktop.json` is untouched by the harness regardless of restore logic; the harness still snapshots/restores it explicitly and logs `could not restore ~/.clasp/desktop.json: EPERM` on exit. The restore path is therefore **not proven with a writable profile** here (no fixture leak was observed: `projectRoot` still points at the user’s real project). |
 
 ## Corrections to the previous revision of this document
 

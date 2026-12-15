@@ -2,7 +2,7 @@
 //
 // WHY THIS EXISTS
 //
-// MEASURED (`run_mupvh8g8_7b4ep8`, and again in this workdir): `wide.png` and `narrow.png` were
+// MEASURED (`run_example_748eca`, and again in this workdir): `wide.png` and `narrow.png` were
 // written at 18:48:03, eight `verify-vision/vision_*.jpg` files already existed, and
 // `inspect_artifact` had succeeded four times. The craft verdict ran at 18:48:25 and still
 // reported:
@@ -26,7 +26,7 @@
 //   .clasp/shots/<runId>/narrow.png                    current render
 //   .clasp/shots/<runId>/<locator>/wide-default.png    current render, per inspected locator
 //   .clasp/shots/<runId>/before/<name>/*.png           the pre-edit reference capture
-//   .clasp/runs/<runId>/verify-vision/vision_*.jpg     the bounded 512px copies the judge itself reads
+//   .clasp/runs/<runId>/verify-vision/vision_*.jpg     the bounded copies the judge itself reads
 //   .clasp/runs/<runId>/verify-vision-before/vision_*  the same for the pre-edit capture
 //   .clasp/runs/<runId>/evidence/*.meta.json           evidence BODIES whose kind is `render`
 //   .clasp/runs/<runId>/browse/<ts>/<viewport>.png     a `browse_page` capture of a LOCAL page — read
@@ -63,7 +63,7 @@ export interface RenderEvidenceRef {
    */
   viewport: "desktop" | "tablet" | "phone" | "wide" | "narrow" | "unknown";
   source: RenderEvidenceSource;
-  /** True for a bounded derivative of another ref (the 512px vision copies). */
+  /** True for a bounded derivative of another ref (the scaled vision copies). */
   derived: boolean;
 }
 
@@ -92,11 +92,11 @@ const RASTER_EXTS = new Set([".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp"]);
 const DERIVED_DIRS = new Set(["craft-vision", "delta-vision-before", "delta-vision-after"]);
 
 /**
- * The 512px copies the judge reads are real pixels, so they are included — but marked
+ * The scaled copies the judge reads are real pixels, so they are included — but marked
  * `derived` when the original they were scaled from is also present in the list.
  */
 function isVisionDerivative(name: string): boolean {
-  return /^vision_[0-9a-f]+_\d+\.(jpg|jpeg|png)$/i.test(name);
+  return /^vision_[0-9a-f]+_(?:\d+|p\d+e\d+g?)\.(jpg|jpeg|png)$/i.test(name);
 }
 
 function isRaster(name: string): boolean {
@@ -265,7 +265,7 @@ function readRenderEvidenceBodies(
   /**
    * THE SECOND BODY KIND, AND WHY IT IS READ HERE.
    *
-   * MEASURED (`run_mus608uu_ilkoj9`, 2026-10-03): the run took NINE `browse_page` screenshots of its
+   * MEASURED (`run_example_7c0b7c`, 2026-10-03): the run took NINE `browse_page` screenshots of its
    * own delivery at `http://localhost:4323/`, each stored with `kind: "browser-state"` — the kernel
    * kind every `browse_page` result records (see `evidenceKindForTool`), whatever the capture mode.
    * The craft verdict at that run's terminus reported `supplied: false` and told the model "No rendered
@@ -460,7 +460,7 @@ export function primaryRenderEvidencePaths(
    * LATEST STATE FIRST, within a preference class. A run's captures are not one page but a sequence:
    * an early frame can hold a mid-edit skeleton, a clipped hero, or the loading overlay, and the
    * settled state the delivery ended in is the newest capture. The previous tie-break was the
-   * evidence-file name, i.e. arbitrary with respect to time — MEASURED (`run_mvqh02s8_ns1enm`): the
+   * evidence-file name, i.e. arbitrary with respect to time — MEASURED (`run_example_fc2f75`): the
    * five local captures were 09:29:26, :37, 10:30:30, :51 and 10:31:04, and the arbitrary order
    * dropped the LAST (interaction-working) frame while handing the judge the 8 MB mid-edit one.
    */
@@ -482,7 +482,7 @@ export function primaryRenderEvidencePaths(
 /**
  * WHAT A JUDGE WITHOUT PIXELS SAYS — the exact sentence this work exists to stop being true.
  *
- * `run_mupvh8g8_7b4ep8` wrote "No render evidence supplied …" 22 seconds after the shots landed.
+ * `run_example_748eca` wrote "No render evidence supplied …" 22 seconds after the shots landed.
  * The pattern is kept here, in one place, so a check can assert the HONEST PAIR: a delivery with
  * pixels must not produce this, and the same delivery without them must.
  */
@@ -561,6 +561,8 @@ export function renderEvidenceForJudge(input: {
   recordedShots?: string[];
   /** `DeliveryEvidence.uiBeforeShotPaths` — the pre-edit side, if the run captured one. */
   recordedBeforeShots?: string[];
+  /** Bound live audits to captures observed since the last workspace change. */
+  restrictToRecordedCurrent?: boolean;
   /** How many current paths the judge may be given. */
   limit?: number;
 }): JudgeRenderEvidence {
@@ -583,10 +585,12 @@ export function renderEvidenceForJudge(input: {
     ...(input.recordedBeforeShots?.length ? { beforeShots: input.recordedBeforeShots } : {}),
   });
   // Only REAL files, current side first, and never a derived copy while its original is present:
-  // the judge is shown pixels, and a 512px re-encode of a shot it already has is not a second
+  // the judge is shown pixels, and a bounded re-encode of a shot it already has is not a second
   // viewport.
   const originals = resolution.refs.filter((ref) => !ref.derived);
-  const source = originals.length ? originals : resolution.refs;
+  const allowed = new Set((input.recordedShots || []).map(p=>path.resolve(input.root,p)));
+  const usable = (ref: RenderEvidenceRef) => ref.label !== "current" || !input.restrictToRecordedCurrent || allowed.has(ref.path);
+  const source = (originals.length ? originals : resolution.refs).filter(usable);
   const currentPaths = primaryRenderEvidencePaths(
     { refs: source.filter((ref) => ref.label === "current") },
     limit,

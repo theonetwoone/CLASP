@@ -1,6 +1,6 @@
 // Tool-contract narrowing against the current lease policy.
 // Research remains initially available so fallback-contract runs can satisfy
-// research gates; baseline and standards are deferred. These checks measure
+// research gates. Baseline, reports and standards are deferred. These checks measure
 // the actual before/after schemas, verify exact tool sets and exercise the
 // advertised recovery route through real registry and loop dispatch.
 
@@ -23,7 +23,7 @@ import { renderToolsPrompt } from "../core/providers/toolparse";
 type CheckFn = (name: string, ok?: boolean, detail?: string) => void;
 
 /**
- * Exactly the lease every run served before narrowing. This is the pin the revert
+ * Exact wide profile for the current catalogue. This is the pin the revert
  * flag has to reproduce: if a future change widens or narrows the wide profile,
  * the before/after comparison stops being a measurement.
  */
@@ -32,16 +32,15 @@ const PRE_NARROWING_LEASE = [
   "base",
   "baseline",
   "memory",
+  "reports",
   "research",
   "skills",
   "standards",
   "workspace",
 ] as const;
 
-/** Capabilities this change moved out of the unconditional lease. */
-// Research stays initially available: explicit research gates must not demand
-// tools a fallback-contract run cannot see. Baseline/standards remain deferred.
-const NARROWED_TO_ON_DEMAND = ["baseline", "standards"] as const;
+/** Independent pin for each deferred capability, including native reports. */
+const NARROWED_TO_ON_DEMAND = ["baseline", "standards", "reports"] as const;
 
 /**
  * The four tools that used to be registered by no capability manifest at all.
@@ -145,6 +144,7 @@ async function buildCatalogue(root: string): Promise<{
       (m.registerProcessedTools as (r: Registry, s: unknown) => void)(registry, store)],
     ["../core/tools/skills", "skills", (m) => (m.registerSkillTools as (r: Registry) => void)(registry)],
     ["../core/tools/baseline", "baseline", (m) => (m.registerBaselineTools as (r: Registry) => void)(registry)],
+    ["../core/tools/reports", "reports", (m) => (m.registerReportTools as (r: Registry) => void)(registry)],
     ["../core/tools/standards", "standards", (m) => (m.registerStandardTools as (r: Registry) => void)(registry)],
     ["../core/tools/windows-desktop", "windows-desktop", (m) =>
       (m.registerWindowsDesktopTools as (r: Registry) => void)(registry)],
@@ -302,7 +302,8 @@ export async function runToolLeaseNarrowingCheck(
     const wideOnly = wide.served.filter((name) => !narrow.served.includes(name));
     check(
       "the restored wide run serves exactly the narrow set plus the narrowed capabilities' own tools",
-      wideOnly.length >= 8 && sameSet(wideOnly, expectedWideOnly),
+      wideOnly.length >= 12 && sameSet(wideOnly, expectedWideOnly) &&
+        ["present_report", "report_export", "report_schema", "report_validate"].every(name => wideOnly.includes(name)),
       JSON.stringify({ wideOnly, expectedWideOnly }),
     );
 
@@ -427,7 +428,7 @@ export async function runToolLeaseNarrowingCheck(
 
     // ------------------------------------- declared delivery, unit (the write surface)
     /**
-     * MEASURED (`run_mwvvrv8w_yaxh0p`, 2026-11-25): the contract said
+     * MEASURED (`run_example_05f243`, 2026-11-25): the contract said
      * workspaceDelivery "required", but `declaredCapabilityIds` did not read that
      * field, so `workspace` stayed optional. `fitCapabilityLease` then dropped it
      * (largest optional) against the 13,312-token ceiling while keeping the cheap
@@ -642,7 +643,7 @@ export async function runToolLeaseNarrowingCheck(
 
     // ------------------------- delivery contract, live (the failing run's exact shape)
     /**
-     * The live pin for `run_mwvvrv8w_yaxh0p`: a window too small to carry the whole
+     * The live pin for `run_example_05f243`: a window too small to carry the whole
      * intent lease used to drop `workspace` (the largest optional capability) while
      * the finish gate kept demanding a write, so the model looped read/todo/notes and
      * the run checkpointed. The window override below makes that squeeze real; a

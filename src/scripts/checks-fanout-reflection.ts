@@ -5,7 +5,7 @@
  *
  * M5 measures the prompt-token share of progress reflection against a ≤5% target, and the
  * recorded corpus names the branch that spends it. Measured on the live evidence run
- * (`latest result semi failed run/newest/.clasp/runs/run_mupe9lwo_pie3eh/ledger.jsonl`,
+ * (`example-project/.clasp/runs/run_example_630726/ledger.jsonl`,
  * 13 progress reflections of **36 calls** — the ledger writes two `model.requested` rows per
  * agent turn, so counting rows gives 59 and halves every share):
  *

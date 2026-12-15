@@ -125,6 +125,18 @@ export function writeCorpus(
   return file;
 }
 
+// Retain the extracted text beside its chunk index so source-grounded memory can reopen and verify
+// its original evidence.
+export function writeCorpusText(
+  projectRoot: string,
+  corpusHash: string,
+  text: string,
+): string {
+  const file = path.join(corpusDir(projectRoot), `${corpusHash}.txt`);
+  fs.writeFileSync(file, text, "utf8");
+  return file;
+}
+
 export function readCorpus(projectRoot: string, hashOrPrefix: string): StoredCorpus | null {
   const dir = corpusDir(projectRoot);
   const prefix = hashOrPrefix.replace(/[^a-f0-9]/gi, "").toLowerCase().slice(0, 16);

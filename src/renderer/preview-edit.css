@@ -1,0 +1,76 @@
+/* Live editor chrome is outside the guest. The selected site's CSS never styles it. */
+#stagePane.editing {grid-template-columns:minmax(0,1fr) clamp(274px,28vw,330px)}
+#editDock {grid-row:1;grid-column:2;min-height:0;min-width:0;background:#131510;
+  color:#e7e9de;border-left:1px solid #494d42;display:flex;flex-direction:column;overflow:auto;
+  font:12px/1.35 "Cascadia Mono",Consolas,monospace;--lime:#caff00;--fade:#a8af9e;--line:#393f33;
+  scrollbar-color:#505745 #191c16;scrollbar-width:thin;overscroll-behavior:contain}
+#editDock * {box-sizing:border-box}
+#editDock :is(button,input,select,textarea) {font:inherit;border:1px solid #454c3d;background:#20251d;
+  color:inherit;border-radius:2px;box-shadow:none;padding:6px;min-width:0;max-width:100%;margin:0}
+#editDock button {font-weight:600;cursor:pointer;min-height:28px;white-space:nowrap;letter-spacing:0}
+#editDock :is(input,textarea,select){background:#0d0f0b;color:#f5f6ef}
+#editDock textarea {display:block;width:100%;font:13px/1.42 "Segoe UI",sans-serif;resize:vertical;min-height:46px;max-height:184px}
+#editDock :is(input,textarea)::placeholder{color:#969f90}
+#editDock :focus-visible {outline:1px solid var(--lime);outline-offset:1px}
+#editDock button[aria-pressed=true],#editDock .ed-main{background:var(--lime);color:#10110e;border-color:var(--lime)}
+#editDock button:hover:not(:disabled) {border-color:var(--lime);filter:brightness(1.13)}
+#editDock button:active:not(:disabled) {transform:translateY(1px)}
+#editDock button:disabled {opacity:.44;cursor:default}
+#editDock .ed-hd,#editDock .ed-tools,#editDock .ed-row {display:flex;gap:5px;align-items:center}
+#editDock .ed-hd {padding:8px 10px 6px;justify-content:space-between}
+#editDock .ed-hd strong {letter-spacing:.08em;font-size:12px;flex:1}
+#editDock .ed-hd strong:before{content:"";display:inline-block;width:6px;height:6px;margin:0 7px 2px 0;background:var(--lime)}
+#editDock .ed-hd button {font-size:16px;line-height:1;width:29px;padding:3px}
+#editDock .ed-tools {padding:3px 10px 9px;border-bottom:1px solid var(--line)}
+#editDock .ed-tools button{flex:1;font-size:11px}
+#editDock .ed-grow {flex:1;min-width:0}
+#editDock .ed-middle {flex:1 0 125px;overflow:auto;scrollbar-width:thin;scrollbar-color:#555d4b #171a13;overscroll-behavior:contain}
+#editDock section {padding:10px}
+#editDock .ed-meta {font-size:10px;letter-spacing:.07em;color:var(--fade);text-transform:uppercase}
+#editDock [data-id=measure] {color:var(--lime)}
+#editDock .ed-help {font:13px/1.5 "Segoe UI",sans-serif;color:#c5cabf;margin:6px 0}
+#editDock .ed-badges {display:flex;gap:4px;flex-wrap:wrap;margin:7px 0 0;max-height:100px;overflow:auto}
+#editDock .ed-badges button{background:#242c18;color:#dcf69b;text-overflow:ellipsis;overflow:hidden;
+  font-size:11px;border-color:#48562c;max-width:100%;text-align:left}
+#editDock details {border-top:1px solid var(--line)}
+#editDock summary {cursor:pointer;padding:9px 10px;color:#e3e7d8;font-weight:600}
+#editDock summary:hover {color:var(--lime)}
+#editDock .ed-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:7px;padding:0 10px 12px}
+#editDock label{display:grid;gap:4px;min-width:0;color:#afb9a5;font-size:11px}
+#editDock input[type=number]{width:100%;font-size:12px}
+#editDock .ed-span{grid-column:1/-1}
+#editDock .ed-drag{cursor:ew-resize;user-select:none;touch-action:none}
+#editDock .ed-drag:hover{color:var(--lime)}
+#editDock .ed-drag:after{content:"↔";float:right;color:#7e8874}
+#editDock .ed-paint {position:relative}
+#editDock input[type=color] {width:100%;height:28px;cursor:pointer;padding:2px}
+#editDock .ed-paint small {font-size:10px;position:absolute;bottom:6px;right:5px;padding:0 3px;background:#121410;color:#fff;pointer-events:none}
+#editDock .ed-footer{padding:9px 10px;border-top:1px solid #525949;background:#181b15}
+#editDock .ed-footer .ed-row{margin-bottom:6px}
+#editDock .ed-footer .ed-row:last-child{margin:6px 0 0}
+#editDock .ed-footer [data-id=reset]{font-size:11px;background:transparent;border:none;min-height:16px;text-decoration:underline;padding:1px 3px}
+#editDock .ed-footer .ed-main{flex:1}
+#editDock [data-id=status]{font:12px/1.4 "Segoe UI",sans-serif;color:#c0c8b7;max-height:65px;overflow:auto;overflow-wrap:anywhere}
+#editDock [data-id=status][data-kind=error]{color:#ffb897}
+#editDock [data-id=status][data-kind=ok]{color:var(--lime)}
+#editDock [data-id=changes]{overflow-wrap:anywhere;color:#b9c9ae;font-size:11px;white-space:pre-wrap;max-height:170px;overflow:auto;margin:0 10px 9px}
+#editDock [data-id=ask]{margin-bottom:5px}
+#editDock [data-id=stage]{font-size:11px}
+#editDock .ed-status-row {gap:3px}
+@media (max-width:740px){
+ #stagePane.editing {grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(0,1fr) min(51%,338px)}
+ #editDock {grid-row:2;grid-column:1;border-left:none;border-top:1px solid #59634a;display:grid;grid-template-columns:1fr minmax(175px,45%);grid-template-rows:auto auto 1fr}
+ #editDock .ed-hd,#editDock .ed-tools {grid-column:1/-1}
+ #editDock .ed-hd{padding:4px 8px}
+ #editDock .ed-tools{padding:0 8px 5px}
+ #editDock .ed-middle,#editDock .ed-footer{overflow:auto;min-height:0}
+ #editDock .ed-footer {border-top:none;border-left:1px solid var(--line);padding:7px}
+ #editDock .ed-footer button {font-size:11px;padding:5px}
+ #editDock .ed-grid {gap:5px}
+ #editDock [data-id=measure]{font-size:9px}
+}
+@media (max-width:450px),(max-height:530px) {
+ #editDock{display:flex}
+ #editDock .ed-middle,#editDock .ed-footer{flex:none;overflow:visible}
+ #editDock .ed-footer{border-left:none;border-top:1px solid var(--line)}
+}

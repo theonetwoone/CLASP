@@ -223,6 +223,7 @@ export async function* postSse(
   body: unknown,
   signal?: AbortSignal,
   timeoutMs: number = DEFAULT_TIMEOUT_MS,
+  onDone?: () => void,
 ): AsyncGenerator<unknown> {
   const linked = linkTimeout(signal, timeoutMs, { idle: true });
   try {
@@ -243,31 +244,68 @@ export async function* postSse(
     }
     linked.poke();
     const reader = res.body.getReader();
-    const decoder = new TextDecoder();
+    const decoder = new TextDecoder("utf-8", { fatal: true });
     let buffer = "";
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      if (value && value.byteLength > 0) linked.poke();
-      buffer += decoder.decode(value, { stream: true });
-      // SSE events are separated by blank lines; process whole lines only.
-      let nl: number;
-      while ((nl = buffer.indexOf("\n")) >= 0) {
-        const line = buffer.slice(0, nl).trim();
-        buffer = buffer.slice(nl + 1);
-        if (line.startsWith(":")) {
-          yield { __sseComment: line.slice(1).trim() };
-          continue;
-        }
-        if (!line.startsWith("data:")) continue;
-        const payload = line.slice(5).trim();
-        if (payload === "[DONE]") return;
+    let pending = "";
+    let ended = false;
+    const broken = (cause?: unknown) => Object.assign(
+      new Error("Incomplete or malformed provider stream. Discarding partial tool arguments.", { cause }),
+      { code: "CLASP_INCOMPLETE_STREAM" },
+    );
+    try {
+      for (;;) {
+        let done: boolean;
         try {
-          yield JSON.parse(payload);
-        } catch {
-          // Ignore keep-alives / partial frames that aren't JSON.
+          const next = await reader.read();
+          done = next.done;
+          if (done) ended = true;
+          if (next.value?.byteLength) linked.poke();
+          buffer += decoder.decode(next.value, { stream: !done });
+        } catch (cause) {
+          if (linked.signal.aborted) throw abortTransportError(linked.signal.reason);
+          if (cause instanceof Error && (cause.name === "AbortError" || cause.name === "TimeoutError")) throw cause;
+          throw broken(cause);
+        }
+        if (done && buffer.length) buffer += "\n";
+        // Some local servers emit consecutive JSON lines. Join incomplete
+        // multiline SSE data only inside a single event and fail on corruption.
+        let nl: number;
+        while ((nl = buffer.search(/[\r\n]/)) >= 0) {
+          if (!done && nl === buffer.length - 1 && buffer[nl] === "\r") break;
+          const line = buffer.slice(0, nl).trim();
+          buffer = buffer.slice(nl + (buffer[nl] === "\r" && buffer[nl + 1] === "\n" ? 2 : 1));
+          if (!line && pending) throw broken();
+          if (line.startsWith(":")) {
+            yield { __sseComment: line.slice(1).trim() };
+            continue;
+          }
+          if (!line.startsWith("data:")) continue;
+          const payload = line.slice(5).trim();
+          if (payload === "[DONE]") {
+            if (pending) throw broken();
+            onDone?.();
+            return;
+          }
+          if (!pending && (!payload || payload === "ping")) continue;
+          pending = pending ? pending + "\n" + payload : payload;
+          let frame: unknown;
+          try {
+            frame = JSON.parse(pending);
+          } catch {
+            if (pending.length > 1024 * 1024) throw broken();
+            continue;
+          }
+          pending = "";
+          yield frame;
+        }
+        if (done) {
+          if (pending) throw broken();
+          return;
         }
       }
+    } finally {
+      if (!ended) void reader.cancel().catch(() => undefined);
+      reader.releaseLock();
     }
   } finally {
     linked.dispose();

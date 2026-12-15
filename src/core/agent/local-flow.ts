@@ -71,7 +71,7 @@ export class LocalStallRecovery {
    * episode already counted: prune its replay history but do not spend another
    * attempt on it.
    *
-   * MEASURED (`run_mwvxkcpc_py4lrm`, 2026-11-25): the 27B emitted eight identical
+   * MEASURED (`run_example_de845f`, 2026-11-25): the 27B emitted eight identical
    * `run_notes` calls in ONE assistant message. The per-call observe() incremented
    * once per call, so one degenerate turn reached the checkpoint threshold and
    * ended the run at iteration 2 — the model never got a turn to respond to the

@@ -7,6 +7,11 @@ import {
   buildDesignResearchPlan,
   formatDesignResearchPlanForPrompt,
 } from "../research/design-research-brain";
+import {
+  effectiveResearchStance,
+  researchBreadthFloor,
+  type ResearchTaskNeed,
+} from "../research/research-intent";
 
 export type ResearchStance = "auto" | "eager" | "deep" | "off";
 
@@ -28,6 +33,21 @@ export function extractTaskUrls(task: string, limit = 6): string[] {
   return out;
 }
 
+// Align the served guidance with the requested survey breadth.
+function researchBreadthSection(floor: number): string {
+  const n = Math.max(2, Math.floor(floor));
+  return [
+    "",
+    "## RESEARCH BREADTH",
+    `This ask explicitly invited research, so the bar is a SURVEY, not one settling source. Open at least ${n} of the candidate sites this run is shown (the discovery step names them).`,
+    `- Use browse_page mode=both for each one (rendered view + page state); a SERP hit, a gallery index or a round-up is a route, never one of the ${n}.`,
+    "- One source is a starting point, not a survey.",
+    "- For each source, record one concrete relationship you are TAKING: source domain → observed relationship (composition, type, motion or media) → how it is adapted to THIS brief. Raw CSS/DOM facts recorded after the concept is chosen are not transfer.",
+    `- Do not start composing until ${n} sources are observed, or until you state in run_notes why fewer are unavailable (blocked, empty shell, paywall).`,
+    "- The finish assessment must name the source domain(s) you took something from and what you adapted.",
+  ].join("\n");
+}
+
 /**
  * Optional ## RESEARCH JUDGMENT block. Empty when stance is off.
  * Eager biases toward more probing; auto is criterion-based. Source choice and
@@ -40,6 +60,8 @@ export function renderResearchBlock(
     task?: string;
     attachmentCount?: number;
     effort?: ModelDose;
+    /** Contract judgment about research need; a "required" look ask sets a two-source floor. */
+    taskResearchNeed?: ResearchTaskNeed;
   },
 ): string {
   if (stance === "off") return "";
@@ -63,18 +85,34 @@ export function renderResearchBlock(
           "Prefer primary docs; use research_query before re-fetching known topics.",
         ];
 
+  const designPlan = buildDesignResearchPlan(task, { attachmentCount: opts?.attachmentCount });
+  // Resolve the effective research stance against the task and explicit policy.
+  const effectiveStance = effectiveResearchStance(stance, {
+    task,
+    taskResearchNeed: opts?.taskResearchNeed,
+  });
+  // Breadth applies to the design/look asks this plan recognizes: 3 for an explicit invitation,
+  // 2 when the contract says research is required, 0 for every ordinary ask (research-intent.ts).
+  const breadthFloor = researchBreadthFloor({
+    task,
+    openUi: designPlan.active,
+    taskResearchNeed: opts?.taskResearchNeed,
+  });
+
   const eagerExtra =
-    stance === "deep"
+    effectiveStance === "deep"
       ? [
           "",
           `Stance: DEEP — use deep_research with ${opts?.effort ?? "standard"} effort when the contract needs broad or contested external evidence.`,
           "Preserve contradictions, uncertainty, and unresolved gaps.",
         ]
-      : stance === "eager"
+      : effectiveStance === "eager"
       ? [
           "",
           "Stance: EAGER — prefer an evidence action when an external fact, current state, or source-grounded technique could change the result.",
-          "Choose source count and depth from the criterion and uncertainty; there is no fixed page quota.",
+          breadthFloor > 0
+            ? "The ask itself invited research; the breadth floor under ## RESEARCH BREADTH below is part of the ask — one good source does not close it."
+            : "Choose source count and depth from the criterion and uncertainty; there is no fixed page quota.",
         ]
       : [
           "",
@@ -108,8 +146,13 @@ export function renderResearchBlock(
    * catalog brain stays unserved on purpose: its catalog-first ordering and its gallery-index seed
    * URLs would pull a run back toward the index pages this change exists to demote.
    */
-  const designPlan = buildDesignResearchPlan(task, { attachmentCount: opts?.attachmentCount });
-  const brainBlocks = [formatDesignResearchPlanForPrompt(designPlan)].filter(Boolean);
+  const brainBlocks = [
+    formatDesignResearchPlanForPrompt(designPlan, {
+      breadthAware: breadthFloor > 0,
+      breadthFloor,
+    }),
+  ].filter(Boolean);
+  const breadthBlock = breadthFloor > 0 ? researchBreadthSection(breadthFloor) : "";
 
   return [
     "## RESEARCH JUDGMENT",
@@ -130,9 +173,15 @@ export function renderResearchBlock(
     "Prefer primary/authoritative sources when the claim has one. Multiple sources are useful for contested or comparative claims, not a universal quota.",
     userUrlPolicy,
     ...brainBlocks,
+    ...(breadthBlock ? [breadthBlock] : []),
     ...gateLines,
     "",
-    "Skip extra research when current evidence already supports the criterion.",
+    // The generic stop line is REPLACED for a breadth ask rather than left standing against the
+    // floor: "skip extra research when current evidence already supports the criterion" is precisely
+    // the sentence the measured run followed after one source (see researchBreadthSection).
+    breadthFloor > 0
+      ? "The breadth floor under ## RESEARCH BREADTH is the stopping rule for this run: stop once those sources are observed (or the gap is stated), not after the first useful page."
+      : "Skip extra research when current evidence already supports the criterion.",
     ...eagerExtra,
   ].join("\n");
 }

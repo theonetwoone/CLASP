@@ -4,7 +4,20 @@
 // scanning (fences optional), tool-name-as-key, top-level-args coercion, and
 // a lenient JSON repair pass for weak local models.
 
-import { ParsedToolCall, TextToolParseInfo, ToolSpec } from "./types";
+import { type ChatMessage, ParsedToolCall, TextToolParseInfo, ToolSpec } from "./types";
+
+/** Leave original parts intact for resuming the source provider. Only
+ * Chat Completions extensions can be replayed as Chat Completions fields. */
+export function foreignChatMetadata(m: ChatMessage): boolean {
+  const data = m.providerMeta as Record<string, unknown> | undefined;
+  const reasoning = m.reasoningMeta as Record<string, unknown> | undefined;
+  return m.role === "assistant" && (
+    Array.isArray(reasoning) || typeof reasoning?.responsesModel === "string" ||
+    Array.isArray((data?.content as {parts?: unknown} | undefined)?.parts) ||
+    data?.stop_reason !== undefined || data?.finishReason !== undefined ||
+    !!m.toolCalls?.some(call => call.meta?.provider === "anthropic" || call.meta?.provider === "gemini")
+  );
+}
 
 export interface ToolParseResult {
   calls: ParsedToolCall[];
@@ -89,7 +102,8 @@ export function parseNativeToolArguments(input: {
   }
   const rawText = String(input.raw);
   try {
-    const value = JSON.parse(rawText) as unknown;
+    if (typeof input.raw !== "string") throw new Error("arguments must be a JSON object");
+    const value = parseUniqueJson(rawText);
     if (!value || typeof value !== "object" || Array.isArray(value)) {
       throw new Error("arguments must be a JSON object");
     }
@@ -221,6 +235,8 @@ const XML_PARAM_ATTR_RE = /<parameter\s+name\s*=\s*["']([a-zA-Z0-9_.\-]+)["']\s*
 const XML_PARAM_SPLIT_RE = /<parameter\s*>\s*([a-zA-Z0-9_.\-]+)\s*>([\s\S]*?)<\/parameter\s*>/g;
 
 function coerceScalar(s: string, parameter = ""): unknown {
+  // File and patch bodies can themselves look exactly like JSON or scalars.
+  if (/^(content|oldText|newText)$/i.test(parameter)) return s.replace(/^\r?\n/, "").replace(/\r?\n$/, "");
   const t = s.trim();
   const low = t.toLowerCase();
   if (low === "true" || low === "false") return low === "true";
@@ -251,11 +267,13 @@ function parseXmlCalls(text: string): { text: string; calls: ParsedToolCall[] } 
         while ((pm = pre.exec(body)) !== null) {
           const key = pm[1].trim();
           if (Object.prototype.hasOwnProperty.call(args, key)) duplicate = true;
-          args[key] = coerceScalar(pm[2], key);
+          Object.defineProperty(args, key, {
+            value: coerceScalar(pm[2], key), enumerable: true, configurable: true, writable: true,
+          });
           spans.push([pm.index, pm.index + pm[0].length]);
         }
       }
-      const invalid = duplicate || /<\/?parameter\b/i.test(stripSpans(body, spans));
+      const invalid = duplicate || /<\/?(?:function|parameter)\b/i.test(stripSpans(body, spans));
       calls.push({ id: nextCallId(), name: name.trim(), arguments: args,
         ...(invalid ? { argumentError: {
           message: `XML tool call for ${JSON.stringify(name.trim())} has ${duplicate ? "duplicate" : "unparsed"} parameters; resend complete named arguments`, raw: body,
@@ -265,11 +283,19 @@ function parseXmlCalls(text: string): { text: string; calls: ParsedToolCall[] } 
     });
   let out = consume(XML_FUNC_RE, text);
   out = consume(XML_FUNC_ATTR_RE, out);
+  const openWrappers = out.match(/<tool_call\s*>/gi)?.length ?? 0;
+  const closeWrappers = out.match(/<\/tool_call\s*>/gi)?.length ?? 0;
+  if (openWrappers !== closeWrappers || /<function\b/i.test(out)) {
+    for (const call of calls) call.argumentError ??= {
+      message: "Incomplete XML tool batch. Nothing executed. Resend complete calls with closing tags.",
+      raw: JSON.stringify(call.arguments),
+    };
+  }
   out = out.replace(/<\/?tool_call\s*>/g, "");
 
-  // Truncated local-model XML: <function=write_file><parameter=path>…</parameter>
-  // without a closing </function> — recover if we got at least one named arg.
-  if (!calls.length) {
+  // Keep partial fields for diagnostics only. A complete sibling in a cut
+  // batch is also uncommitted, even if the relay lost its stop reason.
+  {
     const trunc =
       /<function\s*=\s*([a-zA-Z0-9_.\-]+)\s*>([\s\S]*)$/i.exec(out) ||
       /<function\s+name\s*=\s*["']([a-zA-Z0-9_.\-]+)["']\s*>([\s\S]*)$/i.exec(out);
@@ -302,14 +328,12 @@ function parseXmlCalls(text: string): { text: string; calls: ParsedToolCall[] } 
       if (openParam && !(openParam[1] in args)) {
         args[openParam[1].trim()] = coerceScalar(openParam[2], openParam[1].trim());
       }
-      if (Object.keys(args).length > 0) {
-        calls.push({
-          id: nextCallId(),
-          name: trunc[1].trim(),
-          arguments: args,
-        });
-        out = out.slice(0, trunc.index ?? 0);
-      }
+      calls.push({ id: nextCallId(), name: trunc[1].trim(), arguments: args });
+      calls[calls.length - 1].argumentError = {
+        message: "Incomplete XML tool call. Nothing executed. Resend a complete call with closing tags.",
+        raw: trunc[0],
+      };
+      out = out.slice(0, trunc.index ?? 0);
     }
   }
   return { text: out, calls };
@@ -358,89 +382,81 @@ function* iterBalancedObjects(text: string): Generator<[number, number, string]>
 // Lenient JSON
 // ---------------------------------------------------------------------------
 
-/** Escape raw control characters (literal newlines/tabs) inside strings so
- *  multi-line shell scripts embedded in JSON string values still parse —
- *  the TS equivalent of Python's json.loads(strict=False). */
-function escapeRawControlInStrings(blob: string): string {
-  let out = "";
-  let quote: string | null = null;
-  let escaped = false;
-  for (const c of blob) {
-    if (quote !== null) {
-      if (escaped) {
-        out += c;
-        escaped = false;
-      } else if (c === "\\") {
-        out += c;
-        escaped = true;
-      } else if (c === quote) {
-        out += c;
-        quote = null;
-      } else if (c === "\n") {
-        out += "\\n";
-      } else if (c === "\r") {
-        out += "\\r";
-      } else if (c === "\t") {
-        out += "\\t";
-      } else {
-        out += c;
+/** Index immediately past a closed literal. Skip escapes in pairs so even
+ * long file bodies, escaped backslashes and unicode escapes are unambiguous. */
+function quotedEnd(text: string, start: number): number {
+  for (let i = start + 1; i < text.length; i++) {
+    if (text[i] === "\\") i++;
+    else if (text[i] === text[start]) return i + 1;
+  }
+  throw new SyntaxError("Unterminated string");
+}
+
+/** JSON.parse keeps just the last occurrence of a key. Check the original
+ * spelling as well as escaped aliases before accepting the decoded object.
+ * Arrays don't need their own scope because only objects have named keys. */
+function parseUniqueJson(text: string): unknown {
+  const value: unknown = JSON.parse(text);
+  if (!text.includes(",")) return value;
+  const stack: Set<string>[] = [];
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (c === "{") stack.push(new Set());
+    else if (c === "}") stack.pop();
+    else if (c === '"') {
+      const end = quotedEnd(text, i);
+      let next = end;
+      while (next < text.length && /\s/.test(text[next])) next++;
+      if (text[next] === ":") {
+        const keys = stack[stack.length - 1];
+        const key: string = JSON.parse(text.slice(i, end));
+        if (keys.has(key)) throw new SyntaxError("Duplicate JSON object key in tool payload");
+        keys.add(key);
       }
-    } else {
-      out += c;
-      if (c === '"' || c === "'") quote = c;
+      i = end - 1;
     }
   }
-  return out;
+  return value;
 }
 
-function tryParse(s: string): unknown {
-  try {
-    return JSON.parse(s);
-  } catch {
-    return undefined;
+/** Repair structural tokens only. Never run punctuation or keyword
+ * substitutions over a quoted key, command, file body or nested JSON string. */
+function repairJson(blob: string): string {
+  const parts: string[] = [];
+  for (let i = 0; i < blob.length;) {
+    const start = i;
+    const quote = blob[i];
+    if (quote !== '"' && quote !== "'") {
+      while (i < blob.length && blob[i] !== '"' && blob[i] !== "'") i++;
+      parts.push(blob.slice(start, i)
+        .replace(/,\s*([}\]])/g, "$1")
+        .replace(/\bTrue\b/g, "true").replace(/\bFalse\b/g, "false").replace(/\bNone\b/g, "null"));
+      continue;
+    }
+    i = quotedEnd(blob, start);
+    // Convert Python-style delimiters and raw control bytes. Keep existing
+    // JSON escapes intact, including escaped quotes and pairs of backslashes.
+    const body = blob.slice(start + 1, i - 1).replace(/\\[\s\S]|["\u0000-\u001f]/g, token => {
+      if (token[0] === "\\") return quote === "'" && token === "\\'" ? "'" : token;
+      return JSON.stringify(token).slice(1, -1);
+    });
+    parts.push('"', body, '"');
   }
+  // Existing compatibility shorthands, anchored to the outer call header.
+  return parts.join("")
+    .replace(/^(\s*\{\s*"(?:tool|name|tool_name|function)"\s*:\s*"[a-zA-Z0-9_.-]+"\s*,\s*)\{/, '$1"arguments": {')
+    .replace(/^\s*\{\s*"([a-zA-Z0-9_.-]+)"\s*,\s*("(?:arguments|args|parameters|params|input)"\s*:)/,
+      '{"tool": "$1", $2');
 }
 
-/** Parse JSON, repairing the mistakes weak models commonly make.
- *  Returns undefined (not null) on failure so `null` payloads stay distinct. */
+/** Undefined distinguishes malformed input from a deliberate null value. */
 export function loadsLenient(blob: string): unknown {
-  let r = tryParse(blob);
-  if (r !== undefined) return r;
-  // Literal newlines inside string values.
-  r = tryParse(escapeRawControlInStrings(blob));
-  if (r !== undefined) return r;
-  // 1) strip trailing commas: {"a": 1,} / [1, 2,]
-  let repaired = blob.replace(/,\s*([}\]])/g, "$1");
-  r = tryParse(repaired);
-  if (r !== undefined) return r;
-  // 1b) name field followed by a BARE object:
-  //     {"tool":"run_command", {"command":"..."}} → add the "arguments" key.
-  repaired = repaired.replace(
-    /("(?:tool|name|tool_name|function)"\s*:\s*"[^"]+"\s*,\s*)\{/,
-    '$1"arguments": {',
-  );
-  r = tryParse(repaired);
-  if (r !== undefined) return r;
-  // 1c) set-like call: {"edit_file", "arguments": {...}}
-  //     → {"tool":"edit_file", "arguments": {...}}
-  const repaired2 = repaired.replace(
-    /^\s*\{\s*"([a-zA-Z0-9_.\-]+)"\s*,\s*("(?:arguments|args|parameters|params|input)"\s*:)/,
-    '{"tool": "$1", $2',
-  );
-  if (repaired2 !== repaired) {
-    r = tryParse(repaired2);
-    if (r !== undefined) return r;
+  try {
+    return parseUniqueJson(blob);
+  } catch {
+    try { return parseUniqueJson(repairJson(blob)); }
+    catch { return undefined; }
   }
-  // 2) Python-literal fallback: single-quoted strings, True/False/None.
-  let py = escapeRawControlInStrings(repaired2)
-    .replace(/\bTrue\b/g, "true")
-    .replace(/\bFalse\b/g, "false")
-    .replace(/\bNone\b/g, "null");
-  // Single → double quotes only where the string contains no double quote.
-  py = py.replace(/'([^'"\n]*)'/g, '"$1"');
-  r = tryParse(py);
-  if (r !== undefined) return r;
-  return undefined;
 }
 
 // ---------------------------------------------------------------------------
@@ -480,8 +496,8 @@ function coerce(data: unknown, toolNames: Set<string>): ParsedToolCall | null {
   if (!name && toolNames.size && Object.keys(lifted).length === 1) {
     const onlyKey = Object.keys(lifted)[0];
     if (toolNames.has(onlyKey)) {
-      const val = lifted[onlyKey];
-      return { id: nextCallId(), name: onlyKey, arguments: isDict(val) ? val : {} };
+      name = onlyKey;
+      lifted = { arguments: lifted[onlyKey] };
     }
   }
   if (!name) return null;
@@ -489,42 +505,16 @@ function coerce(data: unknown, toolNames: Set<string>): ParsedToolCall | null {
   // call. Source documents frequently contain {"tool":"TypeScript"}; only
   // the schemas exposed for this request are callable.
   if (!toolNames.has(name)) return null;
-  let args: Record<string, unknown> = {};
-  let found = false;
-  /** A payload the call DID carry, kept so a parse failure can name it instead of vanishing. */
-  let unparsedArgs = "";
-  for (const k of ARG_KEYS) {
-    const v = lifted[k];
-    if (isDict(v)) {
-      args = v;
-      found = true;
-      break;
-    }
-    if (typeof v === "string") {
-      if (v.length > unparsedArgs.length) unparsedArgs = v;
-      const parsed = loadsLenient(v);
-      if (isDict(parsed)) {
-        args = parsed;
-        found = true;
-        break;
-      }
-    }
-  }
-  if (!found) {
-    // Args as TOP-LEVEL keys: {"tool":"read_file","path":"x.py"} — treat the
-    // leftovers as the arguments.
-    const leftovers: Record<string, unknown> = {};
-    for (const [k, v] of Object.entries(lifted)) {
-      if (!NAME_KEYS.includes(k) && !ARG_KEYS.includes(k) && k !== "type") {
-        leftovers[k] = v;
-      }
-    }
-    if (Object.keys(leftovers).length) args = leftovers;
-    else if (unparsedArgs) {
+  const keys = ARG_KEYS.filter(k => Object.hasOwn(lifted, k));
+  if (keys.length) {
+    const raw = lifted[keys[0]];
+    const args = typeof raw === "string" ? loadsLenient(raw) : raw;
+    if (keys.length > 1 || !isDict(args)) {
+      const unparsedArgs = typeof raw === "string" ? raw : JSON.stringify(raw);
       // The call named a real tool AND carried an arguments payload that did not
       // survive parsing — a truncated `write_file` body is the common case.
       // Returning `{}` here is indistinguishable from a deliberate empty call:
-      // MEASURED (`run_muyfwgk2_ikzmx1`, 2026-10-07) two consecutive `write_file`
+      // MEASURED (`run_example_1683f8`, 2026-10-07) two consecutive `write_file`
       // turns reached the registry as `{}`, and the model was told "the call
       // arrived with NO arguments at all", so it retried the same oversized
       // payload. Carry the payload instead so the loop refuses it precisely and
@@ -534,15 +524,18 @@ function coerce(data: unknown, toolNames: Set<string>): ParsedToolCall | null {
         name,
         arguments: {},
         argumentError: {
-          message:
+          message: keys.length > 1 ? "Ambiguous tool arguments. Send one arguments object." :
             `text tool call for ${JSON.stringify(name)} carried an arguments payload that is not ` +
             `parseable JSON (${unparsedArgs.length} chars received)`,
           raw: unparsedArgs,
         },
       };
     }
+    return { id: nextCallId(), name, arguments: args };
   }
-  return { id: nextCallId(), name, arguments: args };
+  // Only a call that omitted the arguments envelope can use top-level keys.
+  const leftovers = Object.fromEntries(Object.entries(lifted).filter(([k]) => !NAME_KEYS.includes(k) && k !== "type"));
+  return { id: nextCallId(), name, arguments: leftovers };
 }
 
 // ---------------------------------------------------------------------------
@@ -551,7 +544,17 @@ function coerce(data: unknown, toolNames: Set<string>): ParsedToolCall | null {
 
 /** A tool_calls wrapper is a batch, not a request to execute only its first item. */
 function coerceMany(data: unknown, names: Set<string>): ParsedToolCall[] {
-  if (Array.isArray(data)) return data.flatMap(item => coerceMany(item, names));
+  if (Array.isArray(data)) {
+    const groups = data.map(item => coerceMany(item, names));
+    const calls = groups.flat();
+    if (groups.some(group => !group.length)) {
+      for (const call of calls) call.argumentError ??= {
+        message: "Incomplete tool array. One or more entries had no recognizable action.",
+        raw: JSON.stringify(call.arguments),
+      };
+    }
+    return calls;
+  }
   if (isDict(data) && !NAME_KEYS.some(key => typeof data[key] === "string" || isDict(data[key]))) {
     for (const key of WRAPPER_KEYS) {
       if (Array.isArray(data[key]) || isDict(data[key])) return coerceMany(data[key], names);
@@ -577,8 +580,12 @@ export function parseToolCalls(text: string, toolNames: string[] = []): ToolPars
   const spans: Array<[number, number]> = [];
   let parseFailures = 0;
 
-  // 1) XML / Hermes function blocks.
-  const xml = parseXmlCalls(text);
+  // Avoid interpreting example XML inside a JSON file body as another call.
+  // Only strip a Hermes wrapper when the closing delimiter is present.
+  const wrapped = /^\s*<tool_call\s*>\s*([\[{][\s\S]*?)\s*<\/tool_call\s*>\s*$/.exec(text);
+  const jsonEnvelope = /^\s*(?:<tool_call\s*>\s*)?[\[{]/.test(text) ||
+    (!/^\s*(?:<tool_call\s*>\s*)?<function\b/.test(text) && /```(?:tool|json)?\s*[\[{]/.test(text));
+  const xml = jsonEnvelope ? { text: wrapped?.[1] ?? text, calls: [] } : parseXmlCalls(text);
   calls.push(...xml.calls.filter((call) => names.has(call.name)));
 
   // A whole-response array or fenced batch is explicit transport. Do not scan
@@ -592,6 +599,7 @@ export function parseToolCalls(text: string, toolNames: string[] = []): ToolPars
   }
 
   // 2) JSON objects over the XML-stripped text (no double counting).
+  const lastInFence = new Map<number, number>();
   for (const [start, end, blob] of iterBalancedObjects(xml.text)) {
     const trimmed = xml.text.trim();
     const wholeResponse = trimmed === blob.trim();
@@ -619,10 +627,30 @@ export function parseToolCalls(text: string, toolNames: string[] = []): ToolPars
     if (recovered.length) {
       calls.push(...recovered);
       spans.push([start, end]);
+      if (explicitFence) lastInFence.set(fenceStart, end);
+    }
+  }
+
+  // A cut second object inside a closed fence must not commit the first.
+  for (const end of lastInFence.values()) {
+    if (!/^\s*```/.test(xml.text.slice(end))) {
+      parseFailures++;
+      for (const call of calls) call.argumentError ??= {
+        message: "Incomplete tool batch. Retry with a complete fenced payload.",
+        raw: JSON.stringify(call.arguments),
+      };
+      break;
     }
   }
 
   const residual = stripSpans(xml.text, spans);
+  if (calls.length && /```tool\s*[\[{]/.test(stripSpans(xml.text, spans, true))) {
+    parseFailures++;
+    for (const call of calls) call.argumentError ??= {
+      message: "An additional tool fence was unreadable. Retry with a complete batch.",
+      raw: JSON.stringify(call.arguments),
+    };
+  }
   const attempted =
     calls.length === 0 &&
     (parseFailures > 0 || ATTEMPT_MARKERS.some((m) => text.includes(m)));
@@ -718,7 +746,73 @@ export class ThinkTagStreamSplitter {
   }
 }
 
+/** Native tools should only be disabled after an explicit capability error.
+ * A schema error, unmatched call ID, quota refusal or missing thinking state
+ * says nothing about whether native transport works. */
+export function rejectsNativeToolTransport(status: number, body: string): boolean {
+  if (![400, 422].includes(status)) return false;
+  const reason = body.slice(0, 4096);
+  if (/reasoning_content|tool_call_id|tool_choice|parallel_tool_calls|schema|parameters|arguments|strict/i.test(reason)) return false;
+  return /\b(?:tools?|tool[ _-]calls?|tool[ _-]calling|function[ _-]calling|functions?)\b["'` ]*(?:(?:is|are)\s+)?(?:unsupported|not supported|not available|not implemented|disabled|not allowed)\b/i.test(reason) ||
+    /\b(?:does not support|doesn't support|unsupported|unknown (?:parameter|field)|unrecognized request argument supplied)\b[:\s"'`]*(?:native\s+)?(?:tools|tool[ _-]calls?|tool[ _-]calling|function[ _-]calling|functions)\b/i.test(reason);
+}
+
+export type ToolSlot = { id: string; name: string; arguments: string };
+
+/** Some compatible relays stream decoded objects and repeat the function
+ * header. Missing parallel indexes are usable only if the ID or order is
+ * unambiguous. Never concatenate two unrelated calls into one action. */
+export function collectToolDelta(
+  slots: Map<number, ToolSlot>, delta: Record<string, unknown>, position: number, batch: number,
+): { index: number; slot: ToolSlot } {
+  const id = typeof delta.id === "string" ? delta.id : "";
+  const existing = id ? [...slots].find(([, v]) => v.id === id)?.[0] : undefined;
+  let index = delta.index == null ? existing ?? position : Number(delta.index);
+  if (delta.index == null && existing == null) {
+    if (batch === 1 && !id && slots.size > 1) throw new Error("Ambiguous tool delta without index or ID.");
+    if (batch === 1 && slots.size === 1 && !id) index = slots.keys().next().value!;
+    if (id && slots.get(index)?.id) index = Math.max(...slots.keys()) + 1;
+  }
+  if (!Number.isSafeInteger(index) || index < 0 || existing != null && existing !== index) {
+    throw new Error("Inconsistent tool index or duplicate tool ID.");
+  }
+  const slot = slots.get(index) ?? { id: "", name: "", arguments: "" };
+  if (id && slot.id && slot.id !== id) throw new Error("Tool call ID changed during generation.");
+  if (id) slot.id = id;
+  const fn = (delta.function || {}) as Record<string, unknown>;
+  if (typeof fn.name === "string" && fn.name !== slot.name) slot.name += fn.name;
+  if (typeof fn.arguments === "string") slot.arguments += fn.arguments;
+  else if (fn.arguments != null) {
+    if (typeof fn.arguments !== "object" || Array.isArray(fn.arguments)) throw new Error("Invalid tool argument delta.");
+    slot.arguments += JSON.stringify(fn.arguments);
+  }
+  slots.set(index, slot);
+  return { index, slot };
+}
+
+/** A capped batch can end directly after one syntactically complete call.
+ * Treat the entire batch as incomplete and let the existing retry path
+ * supply feedback without dispatching any of its actions. */
+export function guardToolBatch(calls: ParsedToolCall[], finish: unknown): ParsedToolCall[] {
+  // Length limits can strike mid-header. Keep the provider's metadata for
+  // recovery and never dispatch even a syntactically complete prefix.
+  if (["length", "max_tokens", "max_output_tokens", "incomplete"].includes(String(finish))) {
+    return calls.map(c => ({
+      ...c, arguments: {}, argumentError: c.argumentError ?? {
+        raw: JSON.stringify(c.arguments),
+        message: "Output limit reached before the full tool batch was committed. Nothing executed. Retry a smaller batch.",
+      },
+    }));
+  }
+  if (calls.some(c => !c.id.trim() || !c.name.trim())) throw new Error("Provider returned an empty tool ID or name. No calls were dispatched.");
+  const ids = new Set(calls.map(c => c.id.trim()));
+  if (ids.size !== calls.length) throw new Error("Provider returned duplicate tool IDs. No calls were dispatched.");
+  return calls;
+}
+
 export interface ResolveToolCallsInput {
+  /** Reasoning channels contain proposals and may include examples of actions. */
+  allowReasoningCalls?: boolean;
   content: string;
   reasoningText?: string;
   nativeCalls?: ParsedToolCall[];
@@ -776,7 +870,7 @@ export function resolveToolCallsFromResponse(
         },
       };
     }
-    if (reasoningText) {
+    if (reasoningText && input.allowReasoningCalls !== false) {
       const fromReasoning = parseToolCalls(reasoningText, toolNames);
       if (fromReasoning.calls.length) {
         return {
@@ -805,7 +899,7 @@ export function resolveToolCallsFromResponse(
   return { text: content, toolCalls: [], reasoningText };
 }
 
-function stripSpans(text: string, spans: Array<[number, number]>): string {
+function stripSpans(text: string, spans: Array<[number, number]>, keepFences = false): string {
   if (!spans.length) return text.trim();
   const parts: string[] = [];
   let last = 0;
@@ -814,6 +908,7 @@ function stripSpans(text: string, spans: Array<[number, number]>): string {
     last = end;
   }
   parts.push(text.slice(last));
+  if (keepFences) return parts.join("");
   return parts
     .join("")
     .replace(/```(?:tool|tool_call|json)?\s*```/g, "")

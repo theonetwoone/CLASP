@@ -59,7 +59,7 @@ export type ColdEvictionReason =
   /**
    * An EXACT byte-identical repeat of a message the window already carries.
    *
-   * MEASURED (owner's run `run_mus2zgiw_kjzeyo`, child `_b1_pkg1`, the NORDFIX redesign): its own
+   * MEASURED (sample run `run_example_b4c545`, child `_b1_pkg1`, a redesign task): its own
    * compaction receipts show the same 5,784-byte user message preserved SIX times in one window
    * (digest `8cf8291c550876f8`, at positions 2, 3, 4 in pass 1 and 2, 3, 4 in pass 2), because the
    * repeat-aware drop test is a MULTISET count — a duplicate that still has a surviving copy is

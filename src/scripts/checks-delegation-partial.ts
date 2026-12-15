@@ -1,8 +1,8 @@
-// DELEGATION-PARTIAL — the two coordinated fixes for the live `run_muranob0_q2rz6x` failure,
+// DELEGATION-PARTIAL — the two coordinated fixes for the live `run_example_283da0` failure,
 // driven by REAL `runAgent` runs against a scripted MockProvider.
 //
-// MEASURED FAILURE THIS GROUP EXISTS FOR (live user session `Ny mappe (16)\Ny mappe\nordfix-1`,
-// run `run_muranob0_q2rz6x`, batch 1, 2026-10-02T18:28:48Z):
+// MEASURED FAILURE THIS GROUP EXISTS FOR (live user session `sample-project`,
+// run `run_example_283da0`, batch 1, 2026-10-02T18:28:48Z):
 //
 //   · `…_b1_pkg2` FINISHED and was verified — 113,481 tokens of real work.
 //   · `…_b1_pkg1` asked to finish, its own completion audit answered "not yet" (C1 unmet: "no
@@ -160,7 +160,7 @@ const LIVE_BATCH: {
         "gsap, lenis, or @supabase/supabase-js actually used in the project.",
       workspaceMutated: false,
       auditStatus: "unverified",
-      handle: "child:run_muranob0_q2rz6x_b1_pkg1",
+      handle: "child:run_fixture1_sample_b1_pkg1",
       iterations: 6,
       usage: { prompt: 77_322, completion: 14_020 },
     },
@@ -175,7 +175,7 @@ const LIVE_BATCH: {
         "and quoting observed text verbatim.",
       workspaceMutated: false,
       auditStatus: "verified",
-      handle: "child:run_muranob0_q2rz6x_b1_pkg2",
+      handle: "child:run_fixture1_sample_b1_pkg2",
       iterations: 8,
       usage: { prompt: 98_955, completion: 14_526 },
     },
@@ -837,7 +837,7 @@ export async function runDelegationPartialCheck(checkFn: CheckFn): Promise<void>
   /**
    * (C) A TARGET THAT IS NOT ONE OF THE UNITS IS NOT A UNIT PACKET.
    *
-   * MEASURED — live user run `run_murejt47_hbk8i1`, 2026-10-02T20:15:46Z: the record chose `delegate` with
+   * MEASURED — live user run `run_example_1355cf`, 2026-10-02T20:15:46Z: the record chose `delegate` with
    * `target = portfolio-inspiration-research` and an evidence requirement about award-winning EXTERNAL
    * sites, and the host bought two `analyze` packets over the five units the run had INSPECTED
    * (`src/app/page.tsx, package.json` and `src/components/HomePage.tsx, http://localhost:4323/,
@@ -918,7 +918,7 @@ export async function runDelegationPartialCheck(checkFn: CheckFn): Promise<void>
   /**
    * (E) THE PACKET'S BAR AND THE AUDIT MUST AGREE ON WHAT A RESULT IS.
    *
-   * MEASURED — live `run_murejt47_hbk8i1` batch 2: five packets, **792,732 child tokens, zero usable**.
+   * MEASURED — live `run_example_1355cf` batch 2: five packets, **792,732 child tokens, zero usable**.
    * Every one stopped `incomplete` on `source claim without verified quoted support for semantic
    * anchor(s) …` — the completion audit (`task-controller.ts`) verifies each claim against a VERBATIM QUOTE
    * carrying the claim's own semantic anchors. The bar asked only for "citing its own observed evidence",
@@ -961,7 +961,7 @@ export async function runDelegationPartialCheck(checkFn: CheckFn): Promise<void>
   /**
    * (D) THE BREAKER'S REFUSAL IS A NAMED OUTCOME, NOT AN ERROR.
    *
-   * MEASURED (live `run_murejt47_hbk8i1` batch 3): the delegation circuit breaker fired correctly on all
+   * MEASURED (live `run_example_1355cf` batch 3): the delegation circuit breaker fired correctly on all
    * five packages — "the last 2 delegated batches added no unit that was not already covered" — and every
    * result carried `stopReason: "error"`. The parent read `stopped error (stopReason error)` five times,
    * indistinguishable from five crashed children, and narrated "Delegation is dead (3 attempts, no

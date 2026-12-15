@@ -1,48 +1,4 @@
-/**
- * THE MATRIX FINALLY REACHES THE JUDGE — coverage-first, budget-bounded shot selection.
- *
- * WHY THIS EXISTS
- *
- * MEASURED BY READING in this tree before the change: `verify_states` CAPTURES a full coverage matrix
- * (three device classes × named sections × interaction-reachable states, `core/tools/verify-states.ts`)
- * and `verify_ui` captures two orientations × two states — while every quality judgment still read a
- * hardcoded two images a side: `selectPrimaryViewportShots(paths, 2)` in `craft-judge.judgeVisualDelta`,
- * `loadVisionAttachments(paths, …, 2)` in the two craft vision calls, `primaryRenderEvidencePaths(…, 2)`
- * in `judge-artifact`, `(…).slice(0, 2)` in the render-proof turn. In the matrix directory order the
- * two files those rules picked were two states of the SAME viewport, so "desktop, tablet and phone
- * view, different sections" was judged from one device class twice. The user's words from the round
- * that built the matrix: *"cannot be judged solely on one image, it should of course be desktop, tablet
- * and phone view, different sections and stuff, so it's a real judgment when it is."*
- *
- * WHAT IT ASSERTS — against the AMBIENT rule, with today's rule called explicitly for comparison
- *
- *   (a)  the full matrix: the ambient selection covers every viewport and more than one section, and
- *        the pre-change rule (`legacyPrimaryViewportShots`, called explicitly) covers one viewport
- *        twice — BOTH arms measured in one run;
- *   (a2) what that costs: images, attached base64 characters, chars/4 (`estimateTokens`) and the
- *        envelope charge the request budget actually makes (2 048 tokens per image), on realistic
- *        512px captures;
- *   (b)  a legacy wide/narrow run (the pre-matrix shape) selects EXACTLY what it selected before —
- *        measured against the old rule itself — and (b2) the coverage rule agrees on that input;
- *   (c)  the DECISION for an asymmetric before/after fixture, asserted by name: the pair is RESTRICTED
- *        to the viewports BOTH sides prove and the dropped viewport is NAMED, so no before/after claim
- *        can compare a phone shot against a desktop one;
- *   (c2) the negative control — a symmetric pair is not restricted;
- *   (c3) the sharpest control — a pair with NO shared viewport yields NO pair at all (one per side is
- *        what today's rule returns, and `judgeVisualDelta` would compare them position by position);
- *   (d)  a run with fewer shots than the bound is unchanged, order included;
- *   (e)  the character bound is real — it drops shots, NAMES the shortfall, and can never empty the
- *        selection — and the loader is the thing that enforces it;
- *   (f)  `CLASP_REVERT_JUDGE_COVERAGE` is read INSIDE the production functions (`vision-feed.ts`),
- *        exactly twice, so a switch at a call site cannot silently pass this group.
- *
- * REVERT PROOF: `CLASP_REVERT_JUDGE_COVERAGE=1` restores today's two-shot rule (the RULE and the
- * COUNT: `selectVisionAttachmentFiles` clamps a widened call site's limit back to two), so **4 of 10**
- * go red — (a) the coverage guarantee, (a2) the cost the wider selection adds, (c) the asymmetric-pair
- * restriction, (c3) the no-shared-viewport case — while (b), (b2), (c2), (d), (e) and (f) stay green,
- * because those are claims about legacy behaviour, the symmetric control, the small-run identity, the
- * cost bound and where the switch is READ, all of which must hold in both worlds.
- */
+// Test whether the judge receives viewport and section coverage within a bounded image budget.
 export type CheckFn = (name: string, ok: boolean, detail?: string) => void;
 
 export async function runJudgeCoverageCheck(checkFn: CheckFn): Promise<void> {

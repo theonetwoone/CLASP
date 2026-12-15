@@ -111,7 +111,7 @@ export const BUILTIN_SKILLS_ADDED: ReadonlyArray<{
 }> = [
   {
     name: "readability-and-ux-bar",
-    description: "Readability bar: measure, contrast, tap targets, states",
+    description: "Assess reading and use",
     markers: [
       "4.5:1",
       "44×44",
@@ -126,20 +126,23 @@ export const BUILTIN_SKILLS_ADDED: ReadonlyArray<{
   },
   {
     name: "what-impressive-means",
-    description: "What makes a deliverable impressive vs interchangeable",
+    description: "Judge originality and fidelity",
     markers: [
       "Template collage",
       "Effect theater",
       "Fake telemetry",
-      "Stock gradients",
+      "Forced novelty",
       "Animation with no purpose",
       "signature detail",
       "Tells a reviewer can check",
+      "genuinely different interpretation",
+      "compare with it disabled",
+      "fidelity",
     ],
   },
   {
     name: "research-candidate-quality",
-    description: "Judge a research candidate before it becomes evidence",
+    description: "Test source relevance",
     markers: [
       "rendered/interactive check",
       "text fetch cannot",
@@ -152,7 +155,7 @@ export const BUILTIN_SKILLS_ADDED: ReadonlyArray<{
   },
   {
     name: "multi-viewport-judgment",
-    description: "One build judged across desktop, tablet and phone widths",
+    description: "Test reflow and input",
     markers: [
       "1440",
       "768",
@@ -165,7 +168,7 @@ export const BUILTIN_SKILLS_ADDED: ReadonlyArray<{
   },
   {
     name: "reverse-engineering",
-    description: "Reverse engineer any artifact: triage, decompile, prove",
+    description: "Study authorized artifacts",
     markers: [
       "read the real artifact",
       "unified MCP",
@@ -181,19 +184,26 @@ export const BUILTIN_SKILLS_ADDED: ReadonlyArray<{
 
 /** The shipped skills, in directive order: folder name → the exact `description:` line. */
 export const BUILTIN_SKILLS: ReadonlyArray<{ name: string; description: string }> = [
-  { name: "verify-before-finish", description: "Establish the project's real check and baseline it" },
-  { name: "node-typescript-checks", description: "Ordered tsc/eslint/build/test chain for node projects" },
-  { name: "python-project-checks", description: "compileall → pytest chain and venv pitfalls" },
-  { name: "rust-project-checks", description: "cargo check → clippy → test, and target dir pitfall" },
-  { name: "go-project-checks", description: "go build → vet → test chain" },
-  { name: "state-sequence-evidence", description: "Prove interaction claims with a labelled state sequence" },
-  { name: "research-when-search-is-blocked", description: "What to do when every search backend fails" },
-  { name: "asset-sourcing", description: "Get the fonts, models and media a build needs, lawfully" },
-  { name: "candidate-discovery", description: "Find the right candidates for any ask, in any domain" },
+  { name: "verify-before-finish", description: "Confirm delivery against intent" },
+  { name: "node-typescript-checks", description: "Package scripts and workspace" },
+  { name: "python-project-checks", description: "Interpreter, imports and tests" },
+  { name: "rust-project-checks", description: "Cargo targets and features" },
+  { name: "go-project-checks", description: "Go workspace and build tags" },
+  { name: "state-sequence-evidence", description: "Verify input outcomes" },
+  { name: "research-when-search-is-blocked", description: "Recover missing sources" },
+  { name: "asset-sourcing", description: "Find and license media" },
+  { name: "candidate-discovery", description: "Compare relevant sources" },
   { name: "find-and-read-references", description: "Find the best design references and read them as evidence" },
-  { name: "look-and-feel-transfer", description: "Reproduce a source's look and feel on a different subject" },
-  { name: "animata-components", description: "Animata charts, widgets, tabs and complex website components" },
-  { name: "motion-animation", description: "Motion: gestures, layout, exits, scroll and SVG animation" },
+  { name: "look-and-feel-transfer", description: "Translate visual relationships" },
+  { name: "animata-components", description: "Use Animata where chosen" },
+  { name: "motion-animation", description: "Timing, gestures and SVG" },
+  { name: "software-change", description: "Trace bugs and test changes" },
+  { name: "research-synthesis", description: "Weigh conflicting evidence" },
+  { name: "document-production", description: "Documents, slides and print" },
+  { name: "media-production", description: "Images, audio, video and 3D" },
+  { name: "data-analysis", description: "Reconcile data and conclusions" },
+  { name: "native-application-work", description: "Windows applications and MCP" },
+  { name: "capsule-distillation", description: "Preserve methods and evidence" },
   ...BUILTIN_SKILLS_ADDED.map((row) => ({ name: row.name, description: row.description })),
 ];
 
@@ -210,7 +220,7 @@ const FIXTURE_SHADOWED_BUILTINS = 3;
  * The bound is a tripwire against unchecked index growth, not a claim about the ceiling: the next
  * skill must re-measure and justify the number here.
  */
-// All 17 shipped entries plus the measured discovery sentence fit below 450
+// All 25 shipped entries plus the measured discovery sentence fit below 450
 // estimated tokens. Bodies and references remain on demand.
 const INDEX_TOKEN_BUDGET = 450;
 
@@ -586,7 +596,7 @@ export async function runSkillsBuiltinCheck(checkFn: CheckFn): Promise<void> {
     check(
       "(a) a shipped name that no project or global skill claims still resolves to the built-in copy",
       builtinOnly?.location === "builtin" &&
-        builtinOnly.description === "What to do when every search backend fails" &&
+        builtinOnly.description === "Recover missing sources" &&
         path.resolve(builtinOnly.path).startsWith(path.resolve(builtinDir)),
       JSON.stringify({ resolved: builtinOnly?.location ?? "missing", description: builtinOnly?.description ?? "" }),
     );

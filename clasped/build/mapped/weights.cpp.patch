@@ -1,0 +1,86 @@
+--- a/src/model/weights.cpp
++++ b/src/model/weights.cpp
+@@ -1,3 +1,4 @@
++// Modified for Clasped Lab checkpoint experiments, 2026-12-15.
+ #include "model/weights.h"
+ 
+ #include "core/device.h"
+@@ -278,7 +279,15 @@
+     if (options.dense_bf16 && b.bf16_cur > 0) {
+         w.bf16_ = DeviceBuffer(align_up_u64(b.bf16_cur));
+     }
+-    const std::uint64_t total_expert_layers = std::uint64_t(kLayers) + (has_mtp ? 1u : 0u);
++    if (options.load_mtp_experts || has_mtp) {
++        throw std::invalid_argument("Lab mapped experts require DFlash2 without MTP");
++    }
++    constexpr int kMapped = 4;
++    constexpr int kLocal = kLayers - kMapped;
++    constexpr std::size_t kEmbedBytes = std::size_t(kVocab) * kHidden * sizeof(__nv_bfloat16);
++    constexpr std::size_t kHostExperts = std::size_t(kMapped) * ExpertLayerBytes::kTotal;
++    static_assert(kLocal == 36 && kEmbedBytes % 256 == 0 && ExpertLayerBytes::kTotal % 256 == 0);
++    constexpr std::uint64_t total_expert_layers = kLocal;
+     w.experts_ = DeviceBuffer(total_expert_layers * ExpertLayerBytes::kTotal);
+ 
+     auto* d_base   = static_cast<std::uint8_t*>(w.dense_.p);
+@@ -399,7 +408,9 @@
+             (force_embed_vram != 0 &&
+              (cudaMemGetInfo(&free_vram, &total_vram) == cudaSuccess) &&
+              (free_vram >= expect_bytes + options.embed_vram_reserve));
+-        if (can_vram) {
++        // Always keep the embedding and mapped experts in the same pinned region.
++        if (force_embed_vram == 1) throw std::invalid_argument("Lab requires a host embedding");
++        if (false && can_vram) {
+             w.embed_dev_ = DeviceBuffer(expect_bytes);
+             auto* d_emb  = static_cast<std::uint8_t*>(w.embed_dev_.p);
+             const std::size_t chunk_bytes = kStageElems * sizeof(__nv_bfloat16);
+@@ -414,7 +425,7 @@
+             w.embedding_.host   = nullptr;
+             w.embedding_.device = static_cast<const __nv_bfloat16*>(w.embed_dev_.p);
+         } else {
+-            w.embed_ = HostRegion(expect_bytes);
++            w.embed_ = HostRegion(kEmbedBytes + kHostExperts);
+             ref.file->read(*ref.tensor, w.embed_.data());
+             if (!w.embed_.register_with_cuda()) {
+                 throw std::runtime_error("failed to register host embedding table with CUDA");
+@@ -506,6 +517,21 @@
+             for (auto& th : pool) th.join();
+             if (err) std::rethrow_exception(err);
+ 
++            if (l >= kLocal) {
++                // Source bytes are already in the loader's final interleaved layout.
++                const std::size_t off = kEmbedBytes + std::size_t(l - kLocal) * ExpertLayerBytes::kTotal;
++                if (!w.embed_.registered() || !w.embed_.device_ptr() ||
++                    off + ExpertLayerBytes::kTotal > w.embed_.size()) {
++                    throw std::runtime_error("invalid mapped expert extent");
++                }
++                std::memcpy(w.embed_.data() + off, h_layer, ExpertLayerBytes::kTotal);
++                auto* alias = static_cast<std::uint8_t*>(w.embed_.device_ptr()) + off;
++                if (reinterpret_cast<std::uintptr_t>(alias) % 256 != 0)
++                    throw std::runtime_error("unaligned mapped expert extent");
++                w.layers_[std::size_t(l)].experts = bind_experts(alias);
++                bytes_read += layer_read.load();
++                continue;
++            }
+             std::uint8_t* d_layer = d_exps + std::uint64_t(l) * ExpertLayerBytes::kTotal;
+             CUDA_CHECK(cudaMemcpyAsync(d_layer, h_layer, ExpertLayerBytes::kTotal,
+                                        cudaMemcpyHostToDevice, stream));
+@@ -682,7 +708,9 @@
+     w.stats_.bytes_read   = bytes_read;
+     w.stats_.h2d_bytes    = h2d_bytes;
+     w.stats_.dense_vram   = w.dense_.bytes + w.bf16_.bytes;
+-    w.stats_.experts_vram = std::uint64_t(kLayers) * ExpertLayerBytes::kTotal;
++    w.stats_.experts_vram = w.experts_.bytes;
++    spdlog::info("LABOFFLOAD device_layers={} mapped_layers={} mapped_bytes={} embedding_bytes={}",
++                 kLocal, kMapped, kHostExperts, kEmbedBytes);
+     w.stats_.mtp_vram     = has_mtp ? ExpertLayerBytes::kTotal : 0;
+ 
+     spdlog::info("loaded Qwen4-35B-A3B in {:.2f}s: dense {:.2f} GiB, experts {:.2f} GiB, mtp {:.2f} GiB, embed {:.2f} GiB ({})",
+@@ -690,7 +718,7 @@
+                  double(w.stats_.dense_vram) / double(1ull << 30),
+                  double(w.stats_.experts_vram) / double(1ull << 30),
+                  double(w.stats_.mtp_vram) / double(1ull << 30),
+-                 double(w.embed_dev_.bytes ? w.embed_dev_.bytes : w.embed_.size()) / double(1ull << 30),
++                 double(kEmbedBytes) / double(1ull << 30),
+                  w.embed_dev_.bytes ? "vram" : "host");
+     return w;
+ }

@@ -59,6 +59,8 @@
 // on. The switch now covers the absence record and nothing else.
 
 import * as fs from "fs";
+import { randomUUID } from "crypto";
+import { interactionEvidence, type InteractionPair } from "./registry";
 import * as path from "path";
 import { pathToFileURL } from "url";
 import { resolveWithin } from "./fs";
@@ -99,6 +101,9 @@ function withGapRecord<T>(record: () => T, fallback: T): T {
 
 /** `{viewport, section, state, path}` — what a judge needs to tell two shots apart. */
 export interface VerifyStateShot {
+  phase?: CaptureShot["phase"];
+  /** State names are request IDs. False marks a failed or unattributed attempt. */
+  submitted?: boolean;
   viewport: string;
   section: string;
   state: string;
@@ -295,6 +300,7 @@ export interface VerifyStatesCaptureOptions {
   sessionId: string;
 }
 export interface VerifyStatesBrowseOptions {
+  captureShots?: boolean;
   url: string;
   outDir: string;
   viewports: string[];
@@ -307,11 +313,13 @@ export interface VerifyStatesBrowseOptions {
 export interface VerifyStatesOptions {
   isAvailable?: () => boolean;
   /** Injected capture for the LOCAL branch; defaults to `ctx.capturePage`. */
-  capturePage?: (opts: VerifyStatesCaptureOptions) => Promise<CaptureShot[] | { shots: CaptureShot[]; actionTrace?: CaptureActionEvidence[]; session?: { note?: string } }>;
+  capturePage?: (opts: VerifyStatesCaptureOptions) => Promise<CaptureShot[] | { shots: CaptureShot[]; actionTrace?: CaptureActionEvidence[]; actionPairs?: InteractionPair[]; session?: { note?: string } }>;
   /** Injected browse for the REMOTE branch; defaults to `ctx.browsePage`. */
   browsePage?: (opts: VerifyStatesBrowseOptions) => Promise<{
     shots: CaptureShot[];
     actionTrace?: CaptureActionEvidence[];
+    actionPairs?: InteractionPair[];
+    statusCode?: number;
     refusedActions?: string[];
     focusHit?: boolean;
     documentSections?: Array<{ id: string; heading: string; kind: string; chars: number }>;
@@ -321,6 +329,7 @@ export interface VerifyStatesOptions {
 
 /** What the local and remote branches actually do, behind one call shape. */
 interface PassResult {
+  pairs: InteractionPair[];
   shots: CaptureShot[];
   trace: CaptureActionEvidence[];
   refused: string[];
@@ -331,9 +340,10 @@ interface PassResult {
   documentSections?: string[];
 }
 
-function normalizeCapture(raw: CaptureShot[] | { shots: CaptureShot[]; actionTrace?: CaptureActionEvidence[]; session?: { note?: string } }): PassResult {
-  if (Array.isArray(raw)) return { shots: raw, trace: [], refused: [] };
+function normalizeCapture(raw: CaptureShot[] | { shots: CaptureShot[]; actionTrace?: CaptureActionEvidence[]; actionPairs?: InteractionPair[]; session?: { note?: string } }): PassResult {
+  if (Array.isArray(raw)) return { shots: raw, trace: [], refused: [], pairs: [] };
   return {
+    pairs: raw?.actionPairs || [],
     shots: Array.isArray(raw?.shots) ? raw.shots : [],
     trace: Array.isArray(raw?.actionTrace) ? raw.actionTrace : [],
     refused: [],
@@ -514,7 +524,11 @@ export async function runVerifyStates(
     ? Math.max(0, Math.min(30_000, args.settleMs))
     : DEFAULT_SETTLE_MS;
 
-  const outBase = path.join(ctx.root, ".clasp", "shots", ctx.runId, "states");
+  const outBase = path.join(ctx.root, ".clasp", "shots", ctx.runId, "states", randomUUID());
+  // Keep the frame within the render evidence resolver's depth limit, even for long labels.
+  let passNumber = 0;
+  const passDir = () => path.join(outBase, String(++passNumber).padStart(4, "0"));
+  const effects = interactionEvidence([], [], interactionRejects.map(r => r.reason));
 
   /**
    * One capture pass.
@@ -533,7 +547,7 @@ export async function runVerifyStates(
     focus: string,
     probe = false,
   ): Promise<PassResult> => {
-    const dir = path.join(outBase, viewport, section.slug, stateName);
+    const dir = passDir();
     fs.mkdirSync(dir, { recursive: true });
     // `focus` is the local arm's unused parameter: the local renderer reaches a section with a
     // declared `scroll` action (declared by the caller), while `browsePage` takes a locator.
@@ -571,7 +585,7 @@ export async function runVerifyStates(
     focus: string,
     probe = false,
   ): Promise<PassResult> => {
-    const dir = path.join(outBase, viewport, section.slug, stateName);
+    const dir = passDir();
     fs.mkdirSync(dir, { recursive: true });
     // A declared `waitFor` accompanies every remote pass so the browser seam can tell this call
     // CONTINUES the run's live page from a bare re-read — without it the session layer reloads.
@@ -581,11 +595,14 @@ export async function runVerifyStates(
       outDir: dir,
       viewports: [viewport],
       actions: declared,
+      captureShots: !probe,
       settleMs,
       sessionId: ctx.runId,
       focus,
     });
+    if (result.statusCode && result.statusCode >= 400) throw new Error("HTTP " + result.statusCode);
     const pass: PassResult = {
+      pairs: result?.actionPairs || [],
       shots: Array.isArray(result?.shots) ? result.shots : [],
       trace: Array.isArray(result?.actionTrace) ? result.actionTrace : [],
       refused: Array.isArray(result?.refusedActions) ? result.refusedActions.map(String) : [],
@@ -616,6 +633,7 @@ export async function runVerifyStates(
     for (const section of listedSections) {
       const selectors = selectorsFor(section);
       let sectionReached = false;
+      let reachSelector = "";
 
       if (!selectors.length && section.name !== "page") {
         // No selector and no heading: nothing addresses this section. NAMED, not skipped.
@@ -649,8 +667,8 @@ export async function runVerifyStates(
         }
         const scrollTrace = probe?.trace.find((entry) => entry.type === "scroll");
         const reachOk = via === "remote"
-          ? probe !== null && probe.focusHit !== false
-          : !selector || scrollTrace?.ok === true;
+          ? probe !== null && (!selector || probe.focusHit === true)
+          : !selector || (scrollTrace?.ok === true && scrollTrace.state?.inViewport !== false);
 
         if (!reachOk && selectors.length > 1) continue; // try the next locator for this heading
         // The named gap for an unreachable section is reported ONCE, after the loop, with every
@@ -661,21 +679,21 @@ export async function runVerifyStates(
         // ── the UNTOUCHED state of this section, captured with NO declared action ─────────────
         let base: PassResult;
         try {
-          base = await runPass(viewport, section, "default", [], selector);
+          // Local captures reset the window to the top, even after a reach probe.
+          const reach: CaptureAction[] = via === "local" && selector ? [{ type: "scroll", selector }] : [];
+          base = await runPass(viewport, section, "default", reach, selector);
+          if (reach.length && (!base.trace[0]?.ok || base.trace[0].state?.inViewport === false)) continue;
+          if (via === "remote" && selector && base.focusHit !== true) continue;
         } catch (error) {
           state.gaps.push(
             `section "${section.name}" at ${viewport} could not be captured: ${error instanceof Error ? error.message : String(error)}`,
           );
           continue;
         }
-        const rendered = base.documentSections || [];
-        if (via === "remote" && rendered.length && selector) {
-          // A rendered section list is better evidence than a hit-test when the page exposes one.
-          const wanted = slugify(section.heading || section.name, "");
-          if (wanted && rendered.some((heading) => slugify(heading, "").includes(wanted))) sectionReached = true;
-        }
-        sectionReached = true;
         for (const shot of base.shots) {
+          if (shot.phase === "before-actions" || !shot.path || !fs.existsSync(shot.path)) continue;
+          sectionReached = true;
+          reachSelector = selector;
           const labelled = labelShotOnDisk(shot, path.dirname(shot.path || path.join(outBase, "x")), viewport, section.slug, "default");
           shots.push({
             viewport,
@@ -703,7 +721,6 @@ export async function runVerifyStates(
       state.reachedSections.add(section.name);
 
       // ── (c) one state per declared interaction, in declaration order ────────────────────────
-      const reachSelector = selectors[0] || "";
       for (const entry of sectionInteractions) {
         const id = `${viewport}/${section.name}/${entry.id}`;
         state.attempted.push(id);
@@ -715,16 +732,35 @@ export async function runVerifyStates(
           pass = await runPass(viewport, section, entry.state, actions, reachSelector);
         } catch (error) {
           const reason = error instanceof Error ? error.message : String(error);
+          if (entry.action.type !== "waitFor") { effects.requested++; effects.missing++; }
           state.refused.push({ id, reason });
           state.gaps.push(`interaction "${id}" was declared, attempted, and FAILED: ${reason}`);
           continue;
         }
-        const own = pass.trace[pass.trace.length - 1];
+        const expected = via === "remote" ? [{type: "waitFor", selector: reachSelector || "body"}, ...actions] : actions;
+        const aligned = pass.trace.length === expected.length && pass.trace.every((step, index) =>
+          step.type === expected[index].type && String(step.selector || "").trim() === String(expected[index].selector || "").trim());
+        const own = aligned ? pass.trace.at(-1) : undefined;
+        const ready = aligned && pass.trace.slice(0, -1).every(t => t.ok && t.state?.inViewport !== false);
+        const submitted = ready && !!own?.ok && !pass.refused.length && own.state?.outcome !== "refused" &&
+          (entry.action.type === "waitFor" || own.state?.actionSubmitted !== false);
+        if (entry.action.type !== "waitFor") {
+          effects.requested++;
+          if (!aligned) {
+            if (pass.trace.length < expected.length) effects.missing++;
+            else effects.unaligned++;
+          } else if (submitted) {
+            effects.submitted++;
+            effects.observedChanges += interactionEvidence([entry.action], [own!]).observedChanges;
+          } else if (own?.ok !== true) effects.failed++;
+          else effects.unaligned++;
+        }
+        effects.refused += pass.refused.length;
         // `runActions` emits exactly one trace entry per submitted action; a trace that came back
         // shorter is itself a fact, not something to paper over.
-        if (pass.trace.length !== actions.length) {
+        if (!aligned) {
           state.gaps.push(
-            `interaction "${id}" was submitted as ${actions.length} action(s) and the executor traced ${pass.trace.length}`,
+            `interaction "${id}" has an incomplete or mismatched trace (${pass.trace.length} / ${expected.length})`,
           );
         }
         for (const trace of pass.trace) {
@@ -746,15 +782,24 @@ export async function runVerifyStates(
           const refusedNote = (own.state || {}) as { refused?: unknown };
           const detail = own.error || String(refusedNote.refused || "the executor reported it did not run");
           state.refused.push({ id, reason: detail });
-        } else if (own) {
+        } else if (submitted) {
           state.succeeded.push(id);
+        } else if (!pass.refused.length) {
+          state.gaps.push(`interaction "${id}" could not be attributed to the requested control`);
         }
+        const renamed = new Map<string,string>();
         for (const shot of pass.shots) {
-          const labelled = labelShotOnDisk(shot, path.dirname(shot.path || path.join(outBase, "x")), viewport, section.slug, entry.state);
+          if (!shot.path || !fs.existsSync(shot.path)) continue;
+          const label = shot.phase === "before-actions" ? "before-" + entry.state :
+            !submitted ? "attempt-" + entry.state : entry.state;
+          const labelled = labelShotOnDisk(shot, path.dirname(shot.path), viewport, section.slug, label);
+          renamed.set(shot.path, labelled.path);
           shots.push({
             viewport,
             section: section.name,
-            state: entry.state,
+            state: shot.phase === "before-actions" ? label : entry.state,
+            ...(shot.phase !== "before-actions" ? {submitted} : {}),
+            phase: shot.phase,
             path: labelled.path,
             width: shot.width,
             height: shot.height,
@@ -763,6 +808,11 @@ export async function runVerifyStates(
           });
           capturedThisViewport = true;
         }
+        if (!pass.shots.some(s => s.phase !== "before-actions" && renamed.has(s.path)))
+          state.gaps.push(`interaction "${id}" has no post-action frame`);
+        for (const pair of pass.pairs) effects.pairs.push({...pair,
+          beforePath: renamed.get(pair.beforePath) || pair.beforePath,
+          afterPath: renamed.get(pair.afterPath) || pair.afterPath});
         if (pass.sessionNote && !sessionNotes.includes(pass.sessionNote)) sessionNotes.push(pass.sessionNote);
       }
     }
@@ -800,6 +850,8 @@ export async function runVerifyStates(
   const matrix = buildMatrix(state);
   const gaps: Array<{ reason: string }> = matrix.gaps || [];
   const data: VerifyStatesResult = {
+    interactionEvidence: effects,
+    renderCaptured: shots.length > 0,
     target: rawTarget,
     via,
     shots,
@@ -867,7 +919,7 @@ function renderVerifyStatesOutput(input: {
     `STATE MATRIX: ${shots.length} labelled shot(s) of ${target} via ${via === "remote" ? "the live browser (ctx.browsePage)" : "the artifact renderer (ctx.capturePage)"}, ` +
     `${input.settleMs}ms settle after each load.`;
   const lines = shots.map(
-    (shot) => `- ${shot.viewport} / ${shot.section} / ${shot.state}: ${shot.path} (${shot.width}×${shot.height})`,
+    (shot) => `- ${shot.viewport} / ${shot.section} / ${shot.state}${shot.submitted === false ? " (attempt only, submission unconfirmed)" : ""}: ${shot.path} (${shot.width}×${shot.height})`,
   );
   const matrixBlock = [
     "MATRIX:",
@@ -875,7 +927,7 @@ function renderVerifyStatesOutput(input: {
       `MISSING ${(matrix.viewports.missing || []).join(", ") || "none"}`,
     `  sections: requested ${matrix.sections.requested.join(", ") || "none"}; reached ${matrix.sections.reached.join(", ") || "none"}; ` +
       `UNREACHABLE ${(matrix.sections.unreachable || []).join(", ") || "none"}`,
-    `  interactions: attempted ${matrix.interactions.attempted.length}; succeeded ${matrix.interactions.succeeded.length}; ` +
+    `  interactions: attempted ${matrix.interactions.attempted.length}; submitted ${matrix.interactions.succeeded.length} (effect unassessed); ` +
       `refused ${matrix.interactions.refused.length}`,
   ].join("\n");
   const refusedBlock = matrix.interactions.refused.length
@@ -897,9 +949,8 @@ function renderVerifyStatesOutput(input: {
     notAttemptedBlock,
     gapsBlock,
     sessionBlock,
-    "Every shot is labelled with the viewport, section and state it shows, so two states of the same " +
-      "page are distinguishable evidence. A screenshot proves visible state, not interaction; the " +
-      "actionTrace in this result is what a claim about an interaction must rest on.",
+    "State names identify the requested interactions. Check the trace for submission and inspect " +
+      "the frames for the intended effect. A change alone cannot establish that an interaction worked.",
   ]
     .filter(Boolean)
     .join("\n\n");

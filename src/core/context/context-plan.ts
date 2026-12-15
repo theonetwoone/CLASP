@@ -1,38 +1,6 @@
-/**
- * THE CONTEXT PLAN — half the served budget for the overall source, half for direct detail,
- * with SPECIFIED keys that are REUSED across turns.
- *
- * WHY THIS EXISTS (the owner's requirement, verbatim): *"the clasp model architecture way of handling
- * context and sorting through it with the kinda compacts bigger look with specified and reused keys.
- * you make half the context budget in charge of the overall context source and the other is the more
- * direct and fine detail … this was in my mind what was the actual solution to big codebases and larger
- * projects especially for local model use!"*
- *
- * WHAT WAS ALREADY THERE (`docs/clasp-deepseek-analogue.md` §1–§2, §4): sparse activation routing over
- * capsules' declared B0 keys, with a hard cap and anti-triggers; banded compression (B0–B3 + the E
- * plane); and per-section token caps (`memoryTokenBudget`, repomap budget, research peel). The summary
- * table's last row calls the long-context economics "implemented" — but it was only *capped*: there was
- * no declared split of the served budget into a stable macro half and a volatile detail half, and keys
- * existed only INSIDE one turn (a capsule's own cue), never as a reuse ledger across turns.
- *
- * WHAT THIS MODULE ADDS:
- *   · ONE declared key table — every served block has a stable key, a half, and whether it is
- *     reusable. Nothing is classified by keyword at runtime ("specified keys", not guessed ones).
- *   · A two-half budget: `macro` = the overall source (the map, the invariants, the environment, the
- *     indexes that name what exists and how to reach it); `micro` = direct detail (the task contract,
- *     the current ask, the remembered/observed detail actually in play). Macro is served first, in
- *     declared order, so the cacheable prefix is as long and as stable as possible.
- *   · Cross-turn REUSE: each block's key + content hash is compared with the previous plan for the same
- *     run. An unchanged key is marked `reused`, and the leading run of reused blocks is reported as
- *     `stablePrefixTokens` — the length the provider's own prefix cache can actually hit.
- *   · LOCAL-MODEL SAFETY: a micro floor. When the window is small, MACRO is trimmed first (tail blocks
- *     of the half, reported as elided), because the immediate task + evidence must always fit. A half
- *     that cannot fit its floor says so in the receipt instead of silently squeezing the other.
- *
- * HONEST BOUNDARY: this plans what CLASP puts in front of the model. It does not touch the model's own
- * attention, its KV cache or its sparse-attention kernels — the analogue is in the served context, and
- * every claim here is about served blocks, measured in tokens.
- */
+// Split the served context budget between shared source information and the active task.
+
+import { createHash } from "node:crypto";
 
 export type ContextHalf = "macro" | "micro";
 
@@ -122,6 +90,15 @@ export const CONTEXT_BLOCK_KEYS: Record<string, ContextBlockKeySpec> = {
   task: { half: "micro", required: true, reusable: false },
   /** The agent's own working notebook for this run. */
   "runtime.current-notebook": { half: "micro", reusable: false },
+  "runtime.design-observations": { half: "micro", reusable: false },
+  "runtime.design-methods": { half: "micro", reusable: false },
+  "runtime.visual-comparison": { half: "micro", reusable: false },
+  "runtime.reference-comparison": { half: "micro", reusable: false },
+  "host.local-step-budget": { half: "micro", reusable: false },
+  /** The DIRECTION requirement served once a design source observation exists (design-direction.ts). */
+  "runtime.design-direction": { half: "micro", reusable: false },
+  "runtime.capsule-recall": { half: "micro", reusable: false },
+  "runtime.durable-scratchpad": { half: "micro", reusable: false },
   "runtime.output-budget": { half: "micro", reusable: false },
   /** A system message the run controller pushed for this turn only. */
   "runtime.system": { half: "micro", reusable: false },
@@ -134,10 +111,24 @@ export const CONTEXT_BLOCK_KEYS: Record<string, ContextBlockKeySpec> = {
   /** Prior-run pointers and repeat-task history. */
   continuationTask: { half: "micro", reusable: true },
   repeatTask: { half: "micro", reusable: true },
+  /** Current project state is evidence that can be retired or replaced while a run is active. */
+  "session.continuity": { half: "micro", reusable: false },
+  "artifact.live-sandbox": { half: "micro", reusable: false },
+  "artifact.workdir": { half: "micro", reusable: false },
+  "artifact.prior-run": { half: "micro", reusable: false },
+  /** Structural fingerprint of the prior delivery on a fresh-build ask (never its source). */
+  "artifact.prior-delivery": { half: "micro", reusable: false },
+  "artifact.disk-snapshot": { half: "micro", reusable: false },
+  "legacy.existing-project": { half: "micro", reusable: false },
   /** The live todo list. */
   todo: { half: "micro", reusable: false },
   /** The loop's own host notes: delegation pointers, reflection packets, injected hosts. */
   "host.delegation-indicated": { half: "micro", reusable: true },
+  "host.steer": { half: "micro", reusable: false },
+  "host.live-view": { half: "micro", reusable: false },
+  "host.render-proof-required": { half: "micro", reusable: false },
+  "host.context-checkpoint": { half: "micro", reusable: false },
+  "host.empty-reply-recovery": { half: "micro", reusable: false },
   "progress-reflection.core": { half: "micro", reusable: false },
   /** Standing notes the user pinned. */
   stickyNotes: { half: "micro", reusable: false },
@@ -396,8 +387,10 @@ export interface ContextPlanReport {
 }
 
 export interface ContextPlanState {
-  /** key → hash, from the previous compile of the same run. */
+  /** Unique block name → text digest, from the previous plan of the same run. */
   hashes: Record<string, string>;
+  /** Earlier receipts only recorded membership. They cannot establish a leading run. */
+  order?: Array<{ name: string; key: string }>;
 }
 
 export interface ContextPlanResult {
@@ -435,14 +428,27 @@ export function planKeyForSectionId(id: string): string {
   return base.replace(/^(?:context|run)\./, "");
 }
 
-function hashText(text: string): string {  // FNV-1a over the text: cheap, deterministic, and only ever compared with another hash of the same
-  // block on the same machine. (Not a security primitive.)
-  let hash = 0x811c9dc5;
-  for (let i = 0; i < text.length; i += 1) {
-    hash ^= text.charCodeAt(i);
-    hash = Math.imul(hash, 0x01000193) >>> 0;
-  }
-  return hash.toString(16).padStart(8, "0");
+/**
+ * Explicit local-only split for transient observations, accounting and reminders.
+ * User steering, task contracts, constraints and enforcement stay authoritative
+ * in the system prompt. Unknown sections stay there too.
+ */
+export function isCurrentRunTailSection(id: string): boolean {
+  return id === "runtime.current-notebook" || id === "runtime.design-observations" || id === "runtime.design-methods" ||
+    id === "runtime.capsule-recall" || id === "runtime.visual-comparison" || id === "contextPlan" ||
+    id === "runtime.reference-comparison" || id === "host.local-step-budget" ||
+    id === "host.live-view" || id === "host.context-checkpoint";
+}
+
+function hashText(text: string): string {
+  return createHash("sha256").update(text, "utf16le").digest("hex");
+}
+
+function servedState(blocks: PlannedContextBlock[]): ContextPlanState {
+  return {
+    hashes: Object.fromEntries(blocks.map(block => [block.name, block.hash])),
+    order: blocks.map(({ name, key }) => ({ name, key })),
+  };
 }
 
 /** Several served blocks may share one declared key; the plan talks about keys, so it de-duplicates. */
@@ -497,6 +503,7 @@ export function planContext(input: {
       : CONTEXT_MACRO_SHARE;
   const totalBudget = Math.max(0, Math.floor(input.systemBudgetTokens));
   const previous = input.previous?.hashes ?? {};
+  const previousKeys = input.previous?.order && new Map(input.previous.order.map(({ name, key }) => [name, key]));
 
   /**
    * No budget known → plan NOTHING and elide NOTHING. A planner that treats "unknown" as "zero" would
@@ -542,7 +549,7 @@ export function planContext(input: {
         reallocatedToMacro: 0,
         fits: true,
       },
-      state: { hashes: Object.fromEntries(ordered.map((b) => [b.name, b.hash])) },
+      state: servedState(ordered),
     };
   }
 
@@ -561,7 +568,7 @@ export function planContext(input: {
       reusable,
       tokens: Math.max(0, Math.floor(block.tokens)),
       hash,
-      reused: reusable && previous[block.name] === hash,
+      reused: reusable && previous[block.name] === hash && (!previousKeys || previousKeys.get(block.name) === key),
       declared,
     };
   });
@@ -630,8 +637,9 @@ export function planContext(input: {
     reusedKeys: unique(keep.filter((block) => block.reused).map((block) => block.key)),
     stablePrefixTokens: (() => {
       let tokens = 0;
-      for (const block of keep) {
-        if (!block.reused) break;
+      for (const [index, block] of keep.entries()) {
+        const prior = input.previous?.order?.[index];
+        if (!block.reused || prior?.name !== block.name || prior.key !== block.key) break;
         tokens += block.tokens;
       }
       return tokens;
@@ -643,9 +651,7 @@ export function planContext(input: {
     ...(input.budgetDerivation ? { budgetDerivation: input.budgetDerivation } : {}),
   };
 
-  const state: ContextPlanState = {
-    hashes: Object.fromEntries(keep.map((block) => [block.name, block.hash])),
-  };
+  const state = servedState(keep);
   // `blocks` is the SERVE ORDER (macro first) and contains exactly what is served.
   return { blocks: keep, report, state };
 }

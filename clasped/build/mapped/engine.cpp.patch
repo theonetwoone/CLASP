@@ -1,0 +1,37 @@
+--- a/src/engine/engine.cpp
++++ b/src/engine/engine.cpp
+@@ -1,3 +1,4 @@
++// Modified for Clasped Lab checkpoint experiments, 2026-12-15.
+ // qwengine::Engine: public API over ModelRuntime + StepRunner + text::Frontend.
+ //
+ // Threading: one engine thread constructs and owns the runtime and performs every runtime call.
+@@ -631,7 +632,9 @@
+         hooks.min_snapshot_position = min_snap_pos;
+         hooks.after_chunk = [&](std::int32_t position) {
+             if (position < n && position >= min_snap_pos &&
+-                position % engine::kSnapshotInterval == 0) {
++                (position % engine::kSnapshotInterval == 0 ||
++                 (std::getenv("LAB_ALIGNED") && !rt_->options().mtp && rt_->has_dflash() &&
++                  n >= 4096 && snap_slots >= 3 && n - position <= int(rt_->options().prefill_chunk) && (position / engine::kSnapshotInterval == (n - 1) / engine::kSnapshotInterval)))) {
+                 sessions_->take(*rt_);
+             }
+             push_progress(position);
+@@ -810,6 +813,18 @@
+         throw;
+     }
+ 
++    if (std::getenv("LAB_OBSERVE")) {
++        // Token fingerprints are diagnostics for disposable public fixtures only.
++        auto hash_ids = [](const auto& ids) {
++            std::uint64_t v = 14695981039346656037ULL;
++            for (auto id : ids) v = (v ^ std::uint32_t(id)) * 1099511628211ULL;
++            return v;
++        };
++        spdlog::info("LABTRACE {} {} {} {} {} {} {} {} {} {} {}", n, reused,
++            hash_ids(prompt), hash_ids(generated), generated.size(), result.speculative.drafted_tokens,
++            result.speculative.accepted_tokens, sessions_->pinned_bytes(), rt_->snapshot_bytes(),
++            result.timings.prefill_seconds, result.timings.decode_seconds);
++    }
+     result.generated_token_ids = std::move(generated);
+     result.finish_reason       = decision.finish_reason;
+     result.matched_stop_string = session.matched_stop_string();

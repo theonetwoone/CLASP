@@ -1,0 +1,11 @@
+# Pinned Windows x64 wheels for the sm_89 worker. See README.md.
+nvidia-cuda-nvcc==13.4.92 --hash=sha256:4e0f5af276baf0abb9f8305e3d4cf2c70eb0202f80b33be5e8fcefedf7226234
+nvidia-cuda-crt==13.4.92 --hash=sha256:12df5a6cae984e5fea929f20e26ac9d652720258673bb8c7d9b26d931b4d4554
+nvidia-nvvm==13.4.92 --hash=sha256:ce766bd2e45b085cd181a0917a8df3174868acf95c621ae2c6c3828ae91c41f2
+nvidia-cuda-runtime==13.4.92 --hash=sha256:08dca5e4aba480c2fd5b55075c0fa71b84ef9dcf0521f2d58baa14a803a7311c
+nvidia-cuda-cccl==13.3.4.3.1 --hash=sha256:d7879f58820f863c4db4237200a764d5cb992dbf99089d31aee6f2998750b002
+nvidia-nvtx==13.4.92 --hash=sha256:950ac7ef505bf98de96667baa22ce5780ed6448bc503fd4d775df8177fb90e0f
+nvidia-cublas==13.8.0.4 --hash=sha256:8c5494423bb8a46822cb6b0cb95d7fa4be2d7b96a31155dff083839ec8297910
+nvidia-cuda-nvrtc==13.5.79 --hash=sha256:2c0103d6359b7e4cc772545e61cc0e0c7eb2cc5c20065bd6439293f20eea969f
+cmake==4.4.4 --hash=sha256:ad8e0a38b5707e27882701146bdfffecacd80e7703fa0fc36c77528518d545af
+ninja==1.13.2 --hash=sha256:1293f4078278b70d0ee4b6cc8f3a9e030656c9b2f59909970343c4fe76070118

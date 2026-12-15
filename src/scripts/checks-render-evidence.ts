@@ -1,7 +1,7 @@
 /**
  * Render evidence plumbing for inspect_artifact.
  *
- * MEASURED (run_mxdqahzh_2yo4ao, 2026-12-07): the Qwen4 run wrote and rendered
+ * MEASURED (run_example_1c7b33, 2026-12-07): the Qwen4 run wrote and rendered
  * index.html, inspected it twice with screenshots and scene actions, and then
  * finish was still refused with "visual outcome changed after the last artifact
  * observation". Root cause: inspect_artifact carried no `semantics` declaration,

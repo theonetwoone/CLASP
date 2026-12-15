@@ -1,34 +1,20 @@
 # SKILL: state-sequence-evidence
-description: Prove interaction claims with a labelled state sequence
+description: Verify input outcomes
 
-A claim about interaction, motion or a state change is unproven from a single frame. Capture each
-named state the criterion names, with the interaction that reaches it, and judge the sequence.
+A claim about interaction, motion or a state change is unproven from a single frame.
 
-## Do
-1. List the named states from the ask, in order (e.g. FIELD → BREAK → LATTICE → STRUCTURE → LINE).
-   One shot per named state, labelled with that state's name.
-2. Reach each state with `inspect_artifact` `actions` — ordered real interactions: `click`, `scroll`,
-   `hover`, `type`, `press`, `select`, `waitFor`. Every step carries a `why`; `waitFor` takes a
-   selector or `untilText`. Do not coerce `hover` into `click`.
-3. Set `settleMs` from the known animation duration before capture (default 2600ms), and capture the
-   viewports the criterion names (wide and/or narrow).
-4. Save one shot per state as `<n>-<state>-<viewport>.png` so the order lives in the filename, and
-   keep the returned action trace next to it.
-5. Judge the sequence: what changed between frames, and which interaction caused it.
+## Procedure
+1. Identify the observable result that matters to the user. Predict what an apparently successful but ineffective input would leave unchanged. Select a control observation that could distinguish those outcomes.
+2. Capture the initial state, including the subject, target, viewport and relevant application data. Reach the outcome by the intended interaction. Use inspect_artifact actions and verify_states where supported. Preserve session continuity for a sequence and reload deliberately for persistence. Record failed, refused and missing actions.
+3. Compare the affected subject with the expected result. Distinguish input submission, changed focus, navigation, rendered state, data mutation and durable save. A wait observes a condition. A changed pixel count can come from focus, cursor, scroll or unrelated animation. Inspect the state that would falsify the claim.
+4. For a temporal claim, observe intermediate frames at meaningful times, interruption or reversal where relevant. Check the role of timing, input and content by varying one at a time. Compare matched sizes and record what was not sampled.
+5. If the result is wrong, locate where the actual behavior first diverges. Correct that cause and repeat from a known starting point. Verify adjacent working behavior and describe any remaining uncertainty.
 
-## What the sequence proves
-Each labelled frame proves the rendered state at that step; the trace proves which interaction
-produced it.
+## What success proves
+The observed steps reached the documented outcome in this environment.
 
 ## What it does NOT prove
-One frame cannot prove motion, transition, or that a user can reach the state; two frames prove the
-endpoints, not the path between them. A step reported `pointer: "dom-fallback"` is weaker than a real
-pointer step — read that field before claiming an interaction.
+Endpoints alone cannot establish continuous motion or causality. A DOM fallback does not verify physical pointer delivery.
 
 ## Failures that happen
-- Judging a scroll-0 shot against a five-state criterion: unfalsifiable — say the states were not
-  captured instead of passing it.
-- Reaching a state by editing the DOM or the URL rather than the interaction the user performs: the
-  evidence then describes a different artifact.
-- A `waitFor` with no condition times out, and the shot captures the PREVIOUS state under the new
-  state's label.
+An inspection reports a requested state label after an action failed. A screenshot is overwritten on the next step. A test goes directly to the target URL and bypasses the broken control.

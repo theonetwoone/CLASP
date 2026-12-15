@@ -13,6 +13,8 @@ import { Database } from "sql.js";
 import { claspHome } from "../paths";
 import { getSqlJsSync, isSqlJsReady } from "../sqljs";
 import { appendArchiveLineage } from "./archive";
+import { eligibleGold, receiptSupport } from "./reconstruction-receipt";
+import { assessCapsuleApprovalClaims, stampClaimOrigins } from "./claim-integrity";
 import type { CapsuleRef, SourceRelation } from "../kernel/contracts";
 import { capsuleEndpointHash, capsulePlaneContent } from "./capsule-planes";
 import {
@@ -806,9 +808,16 @@ export class CapsuleStore {
     id: string,
     status: CapsuleStatus,
     reconstructionReceipt?: Capsule["reconstructionReceipt"],
+    reviewRoot = this.root,
   ): boolean {
     const c = this.capsules.get(id);
     if (!c) return false;
+    // Re-check the actual surviving text after any asynchronous reconstruction probe.
+    // Rejected approval must not leave the supplied receipt on a pending capsule.
+    if (status === "approved" && !assessCapsuleApprovalClaims(reviewRoot, c).ok) return false;
+    const proof = reconstructionReceipt || c.reconstructionReceipt;
+    if (status === "approved" && (receiptSupport(proof) === "deficient" ||
+        (c.sourceHash && proof?.sourceBasis === "capsule-consistency-only"))) return false;
     if (reconstructionReceipt) c.reconstructionReceipt = reconstructionReceipt;
     // Legacy approved rows remain readable, but no new approval transition may
     // activate untested memory. Supplying a fresh receipt and the status in this
@@ -828,8 +837,9 @@ export class CapsuleStore {
         prior.updatedAt = c.updatedAt;
       }
     }
-    if (status === "approved" && String(c.sourceHash || "").trim()) {
-      c.trainingEligibility = "approved_gold";
+    if (String(c.sourceHash || "").trim()) {
+      if (status === "approved") c.trainingEligibility = eligibleGold(c.reconstructionReceipt) ? "approved_gold" : "candidate";
+      else if (c.trainingEligibility === "approved_gold") c.trainingEligibility = "candidate";
     }
     this.save();
     appendArchiveLineage(this.root, id, {
@@ -906,11 +916,13 @@ export class CapsuleStore {
         | "essence"
         | "procedure"
         | "experience"
+        | "exemplars"
         | "evidence"
         | "kind"
         | "capsuleHint"
       >
     >,
+    runId?: string,
   ): Capsule | null {
     const current = this.capsules.get(id);
     if (!current) return null;
@@ -935,11 +947,13 @@ export class CapsuleStore {
     if (patch.essence !== undefined) c.essence = String(patch.essence);
     if (patch.procedure !== undefined) c.procedure = String(patch.procedure);
     if (patch.experience !== undefined) c.experience = String(patch.experience);
+    if (patch.exemplars !== undefined) c.exemplars = String(patch.exemplars) || undefined;
     if (patch.evidence !== undefined) c.evidence = String(patch.evidence);
     if (patch.kind !== undefined) c.kind = patch.kind;
     if (patch.capsuleHint !== undefined) c.capsuleHint = patch.capsuleHint;
     c.updatedAt = Date.now();
     const normalized = normalizeCapsule(c);
+    stampClaimOrigins(normalized, runId, current, c.updatedAt);
     this.capsules.set(normalized.id, normalized);
     this.save();
     return normalized;
@@ -1330,11 +1344,11 @@ export class MergedCapsuleStore {
     scope?: MemoryScope,
   ): boolean {
     const changed = scope
-      ? this.storeFor(scope).setStatus(id, status, reconstructionReceipt)
+      ? this.storeFor(scope).setStatus(id, status, reconstructionReceipt, this.root)
       : this.project.get(id)
-        ? this.project.setStatus(id, status, reconstructionReceipt)
+        ? this.project.setStatus(id, status, reconstructionReceipt, this.root)
         : this.global.get(id)
-          ? this.global.setStatus(id, status, reconstructionReceipt)
+          ? this.global.setStatus(id, status, reconstructionReceipt, this.root)
           : false;
     if (changed) this.reconcileCoalitions({ apply: true });
     return changed;
@@ -1377,11 +1391,12 @@ export class MergedCapsuleStore {
   update(
     id: string,
     patch: Parameters<CapsuleStore["update"]>[1],
+    runId?: string,
   ): Capsule | null {
     const updated = this.project.get(id)
-      ? this.project.update(id, patch)
+      ? this.project.update(id, patch, runId)
       : this.global.get(id)
-        ? this.global.update(id, patch)
+        ? this.global.update(id, patch, runId)
         : null;
     if (updated) this.reconcileCoalitions({ apply: true });
     return updated;

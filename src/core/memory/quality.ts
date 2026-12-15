@@ -2,6 +2,7 @@
 // fresh receiver + separate judge; fixed lengths, word choices, and counts do
 // not decide whether a capsule is good.
 
+import { receiptSupport } from "./reconstruction-receipt";
 import { assessLessonSpecificity } from "../context/lesson";
 import { Capsule, CapsuleKind, tokenize } from "./capsule";
 import { runReconstructionProbes } from "./contract";
@@ -38,6 +39,7 @@ export interface QualityReport {
 export interface ReconstructionBypass {
   /** The receipt may downgrade the recoverability errors. */
   softens: boolean;
+  incompleteDemonstration?: boolean;
   /** The receipt names a source it could not consult, on a capsule built from a source. */
   ingestOriginWithoutSource: boolean;
   reason: string;
@@ -82,6 +84,18 @@ export function reconstructionBypass(
       reason: "capsule-consistency-only on an ingest-origin capsule: the source was unavailable",
     };
   }
+  // A receiver can explain a method while its required execution is still
+  // unverified. Keep the receipt and its limitations, but it cannot waive defects.
+  const unsupported = receipt.demonstrations?.find(item => item.status !== "supported" ||
+    (item.probe.executionRequired && (item.execution !== "executed" || !item.executionLaneAuthorized || !item.artifacts?.length)));
+  // A v2 assessment without a demonstration remains valid for the older
+  // prose checks. Training eligibility always requires a positive demonstration.
+  if (!unsupported && receipt.demonstrations?.length && receiptSupport(receipt) !== "supported") return {
+    softens:false, ingestOriginWithoutSource, incompleteDemonstration:true,
+    reason:"No complete demonstrated reconstruction is available."
+  };
+  if (unsupported) return { softens: false, ingestOriginWithoutSource, incompleteDemonstration: true,
+    reason: "Reconstruction includes a deficient or unverified demonstration (" + unsupported.probe.id + ")." };
   return {
     softens: true,
     ingestOriginWithoutSource,
@@ -664,6 +678,12 @@ export function assessCapsuleQuality(
         ]
       : [];
   const allIssues = [...resolvedIssues, ...sourceFidelityIssues];
+  if (receiptSupport(opts.reconstructionReceipt) === "deficient") allIssues.push({
+    severity: "error", code: "reconstruction_deficient", message: "A reconstruction test failed. Repair the claim or supply new evidence before approval.",
+  });
+  else if (reconstruction.incompleteDemonstration) allIssues.push({
+    severity: "warn", code: "reconstruction_unverified", message: reconstruction.reason,
+  });
   const ok = !allIssues.some((i) => i.severity === "error");
   return { ok, issues: allIssues, reconstruction };
 }

@@ -142,9 +142,8 @@ export function shouldClarifyIntent(
 }
 
 /**
- * Capsule-ingest isolation. Memory-section UI is explicit. Chat isolation
- * needs a model ingest receipt AND instruction-span nomination — quoted
- * ingest briefs must not lock the workspace.
+ * The Memory UI explicitly requests isolation. Otherwise, a confirmed creation request
+ * can proceed even without a routing model. Quoted/supplied briefs never qualify.
  */
 export function resolvedCapsuleIngestAsk(opts: {
   directCapsuleIngest?: boolean;
@@ -154,8 +153,8 @@ export function resolvedCapsuleIngestAsk(opts: {
   task: string;
 }): boolean {
   if (opts.directCapsuleIngest === true) return true;
-  if (!opts.usedModel || opts.kind !== "ingest" || opts.needsFollowUp) return false;
-  return isIngestAsk(opts.task);
+  if (opts.needsFollowUp) return false;
+  return isIngestAsk(opts.task) && (!opts.usedModel || opts.kind === "ingest");
 }
 
 function emptyFlags(): IntentFlags {
@@ -403,7 +402,13 @@ export async function clarifyIntent(opts: {
       }
     }
     if (flags.attachmentCompose && kind === "open_ui") kind = "compose";
-    // Model-resolved intent must not be overridden by source keywords.
+    // Model-resolved intent must not be overridden by source keywords. An explicit imperative
+    // ingest/capsule ask is not a source keyword: it is the instruction span itself, and the
+    // capsule-creation phrasing ("make a high quality global capsule of this …") belongs on the
+    // compound capsule-ingest route even if the routing model called it open_ui/other.
+    const forcedIngest = forceIngestIntent(flags, kind, instructionText(raw));
+    kind = forcedIngest.kind;
+    flags = forcedIngest.flags;
     const needsFollowUp = asBool(parsed.needsFollowUp);
     const followUpQuestion = String(parsed.followUpQuestion || "").trim();
     return {

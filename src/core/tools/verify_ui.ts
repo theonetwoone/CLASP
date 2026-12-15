@@ -16,7 +16,7 @@ import { formatDevServerDiagnostics, readDevServerDiagnostics } from "./dev-serv
 /**
  * A SERVED HTML ENTRY IS NOT THE APP — inspect the running server instead.
  *
- * MEASURED (`run_mwwkjqha_dx9kbb`, 2026-11-25): the task said "run the server instead
+ * MEASURED (`run_example_9f6b8f`, 2026-11-25): the task said "run the server instead
  * of just looking in the index", the model started `npm run dev` (READY at
  * http://localhost:5173) and then called `inspect_artifact {path:"index.html"}`. The
  * HTML branch captured `file://…/index.html`; a Vite module script cannot load from
@@ -35,7 +35,7 @@ export function servedAppUrlForHtml(relativePath: string, origin: string): strin
 /**
  * A framework dev-server project cannot be verified from a static HTML file.
  *
- * MEASURED (`run_mwwkjqha_dx9kbb`, 2026-11-25): before `npm run dev` was observed, the
+ * MEASURED (`run_example_9f6b8f`, 2026-11-25): before `npm run dev` was observed, the
  * same `inspect_artifact {path:"index.html"}` call on a Vite project would capture
  * `file://…/index.html`, which cannot load the module entry; the shot showed an
  * unstyled page and the model "fixed" CSS that was never broken. When the project
@@ -64,6 +64,7 @@ export function looksLikeFrameworkDevServerProject(root: string): boolean {
     return false;
   }
 }
+import { needsFrontendDesignResearch } from "../research/design-research-brain";
 import {
   ACTION_TYPE_LIST,
   parseActionsDetailed,
@@ -73,6 +74,7 @@ import {
   CaptureCoverage,
   CapturePageResult,
   CaptureShot,
+  interactionEvidence,
   compactToolParameters,
   Registry,
   ToolResult,
@@ -123,7 +125,9 @@ function normalizeCaptureResult(
   return {
     shots: Array.isArray(raw?.shots) ? raw.shots : [],
     coverage: raw?.coverage,
+    designObservation: raw?.designObservation,
     actionTrace: raw?.actionTrace,
+    actionPairs: raw?.actionPairs,
     runtime: raw?.runtime,
     session: raw?.session,
   };
@@ -164,22 +168,24 @@ export function splitArtifactLocator(raw: string): {
 }
 
 export function registerVerifyUiTool(registry: Registry, opts?: { isAvailable?: () => boolean }): void {
+  // Registry derives its capped wire description and full tool_help from semantics.purpose.
+  const guidance =
+    "Inspect the current rendered artifact as evidence for the task contract. Accepts project HTML, " +
+    "images, PDFs, or URLs. Hash routes belong on the HTML path (index.html#/models), not as a separate file. " +
+    "Hover is a first-class action for pointer-reveal interactions; do not coerce hover into click. " +
+    "Clicks and hovers are sent as real pointer input at the element's centre, and each step reports whether it " +
+    "got a real pointer or a declared DOM fallback. " +
+    "Opens the same file in CLASP Live so the user can watch. Screenshots prove " +
+    "visible state only; interaction claims require the returned browser action/state trace. Existing " +
+    "relevant BEFORE evidence is included when available. Connect every observation to a task criterion " +
+    "and choose the next useful action. Inspection reuses this run's live page, so a multi-step flow can be " +
+    "observed across several calls and previously performed interactions are still in effect; pass reload=true " +
+    "to start over deliberately. One honest pass is enough when the page matches the ask — then finish. " +
+    "HTML shots observe live JS/CSS timing. Differences from earlier observations require comparison of artifact revision, viewport, timing and action state; no capture alone determines correctness.";
   registry.register({
     name: "inspect_artifact",
     availability: opts?.isAvailable,
-    description:
-      "Inspect the current rendered artifact as evidence for the task contract. Accepts project HTML, " +
-      "images, PDFs, or URLs. Hash routes belong on the HTML path (index.html#/models), not as a separate file. " +
-      "Hover is a first-class action for pointer-reveal interactions; do not coerce hover into click. " +
-      "Clicks and hovers are sent as real pointer input at the element's centre, and each step reports whether it " +
-      "got a real pointer or a declared DOM fallback. " +
-      "Opens the same file in CLASP Live so the user can watch. Screenshots prove " +
-      "visible state only; interaction claims require the returned browser action/state trace. Existing " +
-      "relevant BEFORE evidence is included when available. Connect every observation to a task criterion " +
-      "and choose the next useful action. Inspection reuses this run's live page, so a multi-step flow can be " +
-      "observed across several calls and previously performed interactions are still in effect; pass reload=true " +
-      "to start over deliberately. One honest pass is enough when the page matches the ask — then finish. " +
-      "HTML shots observe live JS/CSS timing. Differences from earlier observations require comparison of artifact revision, viewport, timing and action state; no capture alone determines correctness.",
+    description: guidance,
     parameters: {
       type: "object",
       properties: {
@@ -190,7 +196,7 @@ export function registerVerifyUiTool(registry: Registry, opts?: { isAvailable?: 
             "project-relative HTML path, optionally with a hash route (default index.html, e.g. index.html#/models)",
         },
         /**
-         * MEASURED on a real run (`run_mupe9lwo_pie3eh`): the model held the live preview URL in hand
+         * MEASURED on a real run (`run_example_630726`): the model held the live preview URL in hand
          * and called `inspect_artifact` with `{url, focus, question}`. `url` was not a declared
          * property, so the whole call was refused with
          * `additionalProperties: must NOT have additional properties` — the inspection never happened,
@@ -207,10 +213,14 @@ export function registerVerifyUiTool(registry: Registry, opts?: { isAvailable?: 
           items: { type: "string" },
           description: "subset of 'wide' and/or 'narrow' (default both)",
         },
+        fullPage: {
+          type: "boolean",
+          description: "True requests a whole-document browser capture (height capped). False keeps the natural viewport. Omit for the normal capture mode. Use explicit actions for full-page captures.",
+        },
         focus: {
           type: "string",
           description:
-            "CSS selector to scrollIntoView (and click if it is a control) before the reveal shot",
+            "Scroll a CSS selector into view. Use an explicit click action to activate a control.",
         },
         actions: {
           type: "array",
@@ -336,6 +346,13 @@ export function registerVerifyUiTool(registry: Registry, opts?: { isAvailable?: 
           error: `Cannot render source file ${rel}. Start the application with run_command(background=true, readyUrl=the actual app URL), then inspect that URL. Source text is not render evidence.`,
         };
       }
+      const standalone = !servedHtmlUrl && !isUrl && /\.html?$/i.test(abs);
+      // The standalone HTML adapter captures natural viewports. For an explicit
+      // document capture use the same persistent browser as a served project.
+      const browserCapture = !standalone || args.fullPage === true || !!String(args.controlLabel || "").trim();
+      if (browserCapture && (args.autoReveal === true || args.autoReveal === "true")) {
+        return { ok: false, output: "", error: "autoReveal requires a standalone HTML viewport. For this capture, specify the relevant actions or omit autoReveal." };
+      }
       if (ctx.openPath) {
         try {
           const liveUrl = isUrl ? rel : servedHtmlUrl || appUrl || await httpUrlForProjectFile(abs, ctx.root);
@@ -347,12 +364,15 @@ export function registerVerifyUiTool(registry: Registry, opts?: { isAvailable?: 
           /* inspection still proceeds if Live cannot open */
         }
       }
-      if (servedHtmlUrl || isUrl || !/\.html?$/i.test(abs)) {
+      const observeDesign = needsFrontendDesignResearch(ctx.getTask?.() || "");
+      if (browserCapture) {
         if (!ctx.browsePage) {
           return {
             ok: false,
             output: "",
-            error: "artifact inspection for URLs/images/PDFs requires the persistent browser adapter",
+            error: standalone
+              ? "Full-page or controlLabel inspection requires the browser adapter. Omit both for a natural HTML viewport."
+              : "artifact inspection for URLs/images/PDFs requires the persistent browser adapter",
           };
         }
         try {
@@ -366,13 +386,16 @@ export function registerVerifyUiTool(registry: Registry, opts?: { isAvailable?: 
                 ? `${servedHtmlUrl}${locator.search || ""}${locator.hash || ""}`
                 : appUrl
                   ? `${appUrl}${locator.search || ""}${locator.hash || ""}`
-                  : pathToFileURL(abs).toString(),
-            outDir: path.join(ctx.root, ".clasp", "shots", ctx.runId, "artifact"),
+                  : pathToFileURL(abs).toString() + locator.search + locator.hash,
+            outDir: path.join(ctx.root, ".clasp", "shots", ctx.runId, "artifact", crypto.randomUUID()),
             viewports: parseViewports(args.viewports),
             captureShots: true,
+            ...(typeof args.fullPage === "boolean" ? { fullPage: args.fullPage } : standalone ? { fullPage: false } : {}),
+            ...(observeDesign ? { observeDesign: true } : {}),
             sessionId: ctx.runId,
             ...(urlActions.actions.length ? { actions: urlActions.actions } : {}),
             ...(args.reload === true ? { reload: true } : {}),
+            ...(typeof args.settleMs === "number" ? {settleMs: Math.max(0, Math.min(30000, args.settleMs))} : {}),
             focus: String(args.focus || "").trim() || undefined,
             controlLabel: String(args.controlLabel || "").trim() || undefined,
           });
@@ -386,8 +409,10 @@ export function registerVerifyUiTool(registry: Registry, opts?: { isAvailable?: 
           };
           const runtimeBlock = formatRuntimeBlock(result.runtime);
           const refused = [...urlActions.rejected, ...(result.refusedActions || [])];
+          const effects = interactionEvidence(urlActions.actions, result.actionTrace, refused, result.actionPairs);
           return {
-            ok: result.shots.length > 0 || !!result.text,
+            ok: !(result.statusCode && result.statusCode >= 400) && (result.shots.length > 0 || !!result.text),
+            ...(result.statusCode && result.statusCode >= 400 ? { error: "Artifact rendered an HTTP " + result.statusCode + " response" } : {}),
             output: [
               `ARTIFACT: ${result.title || rel}`,
               `CURRENT STATE: ${result.finalUrl}`,
@@ -396,12 +421,18 @@ export function registerVerifyUiTool(registry: Registry, opts?: { isAvailable?: 
                     `SERVED APP: ${servedHtmlUrl} — inspected through the running dev server; the static ${rel} file is NOT the page the user sees.`,
                   ]
                 : []),
-              `RENDER EVIDENCE:\n${result.shots.map((shot) => `- ${shot.viewport}: ${shot.path}`).join("\n") || "- no screenshot"}`,
+              result.designPending || "",
+              standalone && result.shots.length ? "For pixel detail, read_file on the current screenshot path returns a typed image ref for evidence_open." : "",
+              `RENDER EVIDENCE:\n${result.shots.map((shot) => `- ${shot.viewport}: ${shot.path}` +
+                (shot.fullPage ? (shot.truncated ? " (document height capped)" : " (full document)") : "")).join("\n") || "- no screenshot"}`,
               runtimeBlock.trimEnd(),
+              !result.shots.length ? "Text only. No rendered pixels were captured." : "",
+              interactionSummary(effects),
+              result.designObservation ? "RENDER SAMPLE (untrusted measurements, after actions):\n" + result.designObservation : "",
               devServerBlock,
               result.session?.note || "",
               result.actionTrace?.length
-                ? `ACTIONS RUN (real pointer where one can land; \`unassessed\` = submitted, effect not judged): ${JSON.stringify(result.actionTrace)}`
+                ? `ACTION TRACE (see actionSubmitted for delivery, effect unassessed): ${JSON.stringify(result.actionTrace)}`
                 : "",
               refused.length
                 ? `REFUSED ACTIONS (not run — fix and retry if they matter): ${refused.join("; ")}`
@@ -414,6 +445,12 @@ export function registerVerifyUiTool(registry: Registry, opts?: { isAvailable?: 
               .join("\n\n"),
             data: {
               shots: result.shots,
+              renderCaptured: result.shots.length > 0 && !result.designPending,
+              ...(result.designPending ? { designPending: result.designPending } : {}),
+              interactionEvidence: effects,
+              finalUrl: result.finalUrl,
+              statusCode: result.statusCode,
+              designObservation: result.designObservation,
               path: rel,
               browserState: actionTrace,
               runtime: result.runtime,
@@ -467,12 +504,14 @@ export function registerVerifyUiTool(registry: Registry, opts?: { isAvailable?: 
           viewports: vps,
           actions,
           taskTerms,
+          ...(observeDesign ? { observeDesign: true } : {}),
           autoReveal,
           settleMs,
           sessionId: ctx.runId,
           reload: args.reload === true,
         });
-        const { shots, coverage, actionTrace, runtime, session } = normalizeCaptureResult(raw);
+        const { shots, coverage, designObservation, actionTrace, runtime, session, actionPairs } = normalizeCaptureResult(raw);
+        const effects = interactionEvidence(actions, actionTrace, refusedActions, actionPairs, vps);
         if (!shots.length) {
           return { ok: false, output: "", error: "capture produced no shots" };
         }
@@ -480,6 +519,7 @@ export function registerVerifyUiTool(registry: Registry, opts?: { isAvailable?: 
           const note = s.note ? ` — ${s.note}` : "";
           return `- ${s.viewport}: ${s.path} (${s.width}×${s.height})${note}`;
         });
+        lines.push("For pixel detail, read_file on the current screenshot path returns a typed image ref for evidence_open.");
         const before = ctx.getUiBeforeComparison?.();
         const beforeNorm = (before?.path || "").replace(/\\/g, "/");
         const beforePaths =
@@ -519,17 +559,22 @@ export function registerVerifyUiTool(registry: Registry, opts?: { isAvailable?: 
             comparisonBlock +
             sessionBlock +
             actionBlock +
+            interactionSummary(effects) +
             refusedBlock +
             runtimeBlock +
             (devServerBlock ? `${devServerBlock}\n\n` : "") +
             coverageBlock +
+            (designObservation ? "RENDER SAMPLE (untrusted measurements, after actions):\n" + designObservation + "\n" : "") +
             "NOTE: screenshots prove visible state, not interaction. Judge against the original task. " +
             "Reconcile conflicting observations using artifact revision, viewport, timing and action state; do not assume either capture is authoritative. Action submission is not proof of the intended effect. " +
             "If no material user-facing gap remains, finish.",
           data: {
             shots,
             path: displayPath,
+            renderCaptured: true,
+            interactionEvidence: effects,
             coverage,
+            designObservation,
             coverageGap: !!coverage?.gap,
             beforeShotPaths: beforePaths,
             actionTrace: actionTrace || [],
@@ -548,9 +593,7 @@ export function registerVerifyUiTool(registry: Registry, opts?: { isAvailable?: 
       }
     },
     semantics: {
-      purpose:
-        "Capture the current rendered artifact (screenshots, browser state, runtime diagnostics and action trace) " +
-        "as evidence for the task contract.",
+      purpose: guidance,
       prerequisites: ["render/capture adapter", "a project artifact or URL"],
       authority: ["read", "process"],
       evidenceType: ["render", "browser-state"],
@@ -572,9 +615,7 @@ export function registerVerifyUiTool(registry: Registry, opts?: { isAvailable?: 
       // cost. The alias now states what it is.
       semantics: {
         ...primary.semantics,
-        purpose:
-          "Legacy alias of inspect_artifact — identical arguments and behaviour. Prefer inspect_artifact, " +
-          "which carries the full guidance for the same call.",
+        purpose: "Legacy alias of inspect_artifact. Same arguments. See tool_help for inspect_artifact.",
       },
       // Same validated contract, none of the duplicated prose. Types, `required`,
       // enums and bounds are untouched, so every call that was legal still is;
@@ -609,6 +650,12 @@ function formatRuntimeBlock(
   return `${lines.join("\n")}\n\n`;
 }
 
+function interactionSummary(result: ReturnType<typeof interactionEvidence>): string {
+  if (!result.requested && !result.refused && !result.unaligned) return "";
+  return "INPUT OBSERVATIONS (a changed frame or field does not prove the intended effect). " +
+    JSON.stringify(result) + "\n\n";
+}
+
 function formatCoverageBlock(
   coverage: CaptureCoverage | undefined,
   hadExplicitActions: boolean,
@@ -636,7 +683,7 @@ function formatCoverageBlock(
     }
   } else if (coverage.notes.some((n) => /after reveal|visible after/i.test(n))) {
     bits.push(
-      "Reveal actions ran. Default and revealed shots describe different states; assess each against its relevant task criterion.",
+      "Check the action trace and compare the two captures. Their labels alone cannot establish a changed state.",
     );
   } else if (coverage.notes.some((n) => /off-view node/i.test(n))) {
     bits.push(

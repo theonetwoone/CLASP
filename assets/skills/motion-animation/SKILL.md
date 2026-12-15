@@ -3,10 +3,10 @@ name: motion-animation
 description: Use when website work requires Motion animation, React transitions, spring interactions, shared layouts, entry/exit sequences, scroll effects or animated SVG. Plan animation state, integrate with the existing stack, and verify accessibility and runtime performance.
 ---
 # SKILL: motion-animation
-description: Motion: gestures, layout, exits, scroll and SVG animation
+description: Timing, gestures and SVG
 
 ## When
-Website work involving coordinated transitions, spring interaction, shared layout, scroll-linked effects, animated SVG or Motion by name. Use animata-components when selecting a ready-made component; use this skill to implement its animation mechanics or compose custom ones.
+Use for timing, inertia, gesture response, shared layout, animated SVG or scroll behavior. Recover the desired behavior and interruption rules first. Consult library-specific notes only for the chosen implementation.
 
 ## Do
 1. Inspect the framework and existing animation dependencies. Use CSS for simple effects that it handles well. Preserve the installed stack unless a missing capability justifies a dependency. For a new Motion React integration the package is motion and the entry point is motion/react; consult the version actually installed.

@@ -175,7 +175,7 @@ const HOSTED_LOOP: RuntimeLoopPolicy = {
   runtimeBrokenSteer: false,
   renderProofDenySteer: false,
   localObservationReviews: false,
-  designResearchSteer: false,
+  designResearchSteer: true,
 };
 
 const GUARDED_VERIFICATION: RuntimeVerificationPolicy = {
@@ -232,7 +232,7 @@ const HOSTED_PROFILE: RuntimeProfile = {
  */
 export function runtimeProfileFor(providerName: string): RuntimeProfile {
   const name = String(providerName || "").toLowerCase();
-  if (name === "llamacpp" || name === "ninfer") return { ...LOCAL_PROFILE, providerName: name };
+  if (name === "llamacpp" || name === "ninfer" || name === "clasp-runtime") return { ...LOCAL_PROFILE, providerName: name };
   return {
     ...HOSTED_PROFILE,
     providerName: name || HOSTED_PROFILE.providerName,

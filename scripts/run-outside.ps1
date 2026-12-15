@@ -4,7 +4,7 @@
 # Chromium/Electron cannot start when its files live under this dev workspace root: the same
 # bytes run from anywhere else. MEASURED 2026-11-12: electron.exe from
 # `%LOCALAPPDATA%\Programs\CLASP` prints v31.7.7 and opens the window; the identical binary under
-# `C:\Users\fotog\Desktop\0010\clasp - Kopi (2)` exits 0x80000003 during Chromium startup, and so did
+# `C:\Users\example-user\Desktop\0010\clasp - Kopi (2)` exits 0x80000003 during Chromium startup, and so did
 # every copy placed anywhere inside that folder. Node and other executables run fine there, so this
 # is Chromium-specific, not a general permission problem.
 #

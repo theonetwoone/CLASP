@@ -1,6 +1,6 @@
 import * as crypto from "crypto";
 import { hybridStructureChunks, renderHybridCorpus, selectCoveragePack } from "./chunk";
-import { readCorpus, writeCorpus } from "./pdf";
+import { readCorpus, writeCorpus, writeCorpusText } from "./pdf";
 import { mergeCarry, readCoverageState, renderCarryBriefSection, writeCoverageState } from "./ingest-coverage";
 
 /** Hierarchical, resumable coverage for large text/code/document sources. */
@@ -22,6 +22,8 @@ export function prepareTextIngest(
     version: 1, corpusHash, sourcePath: sourceLabel, pages: 0, chars: text.length,
     chunkCount: chunks.length, chunks, at: Date.now(),
   });
+  // The second retained half: exact-range addressing (`#chars=a-b`) needs the full text.
+  writeCorpusText(opts.projectRoot, corpusHash, text);
   const prior = readCoverageState(opts.projectRoot);
   const sameCorpusPrior = prior?.corpusHash === corpusHash ? prior : undefined;
   const last = coverage.selected[coverage.selected.length - 1];

@@ -22,6 +22,7 @@ import {
   persistAttachments,
   resolveTaskText,
   stageAttachmentsToWorkdir,
+  MAX_ATTACHMENTS,
   validateAttachments,
 } from "../core/agent/attachments";
 import {
@@ -6383,6 +6384,7 @@ export async function runPhase4Checks(checkFn: CheckFn): Promise<void> {
       }
     }],
     ["standards", runStandardsCheck],
+    ["standard quality + style-agnostic distill", () => runStandardQualityCheck(check)],
     ["skills", runSkillsCheck],
     ["research + skill capture", runResearchCaptureCheck],
     ["adaptive task + deep research", runAdaptiveTaskAndDeepResearchCheck],
@@ -6403,6 +6405,7 @@ export async function runPhase4Checks(checkFn: CheckFn): Promise<void> {
       const { runResearchDepthCheck } = await import("./checks-research-depth");
       await runResearchDepthCheck((name, ok, detail) => check(name, ok === true, detail));
     }],
+    ["research breadth + design-direction transfer", () => runResearchBreadthCheck(check)],
     ["long-run UI throughput", async () => {
       const { runUiThroughputCheck } = await import("./checks-ui-throughput");
       await runUiThroughputCheck((name, ok, detail) => check(name, ok === true, detail));
@@ -6498,6 +6501,13 @@ export async function runPhase4Checks(checkFn: CheckFn): Promise<void> {
     ["reachable memory (the semantic read head)", () => runMemoryReachabilityCheck(check)],
     ["proof integrity (what a receipt buys)", () => runProofIntegrityCheck(check)],
     ["distinctiveness (the positive verdict)", () => runDistinctivenessCheck(check)],
+    ["fresh artifact + reskin gate", () => runFreshArtifactCheck(check)],
+    ["git baseline source", () => runGitBaselineCheck(check)],
+    ["baseline sampling filter + visual notes", () => runBaselineSamplingCheck(check)],
+    ["distill sampling filter + visual evidence e2e", () => runDistillSamplingE2ECheck(check)],
+    ["focus tree builder", () => runFocusTreeCheck(check)],
+    ["reasoning-only / output-ceiling continuation (no false no-progress stop)", () => runReasoningContinuationCheck(check)],
+    ["capsule-ingest integrity (route, retention, auto source-link, claim approval guard)", () => runCapsuleIngestIntegrityCheck(check)],
     ["fan-out reflection cost (once per shape)", () => runFanoutReflectionCheck(check)],
     ["craft verdict on the finish receipt", () => runCraftVerdictCheck(check)],
     ["craft judgment while working (advice, with the pixels)", () => runJudgeArtifactCheck(check)],
@@ -6710,6 +6720,107 @@ export async function runProofIntegrityCheck(checkFn: CheckFn): Promise<void> {
 export async function runDistinctivenessCheck(checkFn: CheckFn): Promise<void> {
   check = checkFn;
   const { runDistinctivenessCheck: run } = await import("./checks-distinctiveness");
+  await run(checkFn);
+}
+
+/**
+ * Fresh-artifact mode + the reskin gate — see `checks-fresh-artifact.ts`.
+ *
+ * Exported so `prototype/run-single-group.cjs runFreshArtifactCheck` runs it alone.
+ */
+export async function runFreshArtifactCheck(checkFn: CheckFn): Promise<void> {
+  check = checkFn;
+  const { runFreshArtifactCheck: run } = await import("./checks-fresh-artifact");
+  await run(checkFn);
+}
+
+/**
+ * Git-repository baseline source (clone/fetch cache + status/resolve) — see `checks-git-baseline.ts`.
+ *
+ * Exported so `prototype/run-single-group.cjs runGitBaselineCheck` runs it alone.
+ */
+export async function runGitBaselineCheck(checkFn: CheckFn): Promise<void> {
+  check = checkFn;
+  const { runGitBaselineCheck: run } = await import("./checks-git-baseline");
+  await run(checkFn);
+}
+
+/**
+ * Baseline sampling filter + secret redaction + visual-evidence survey — see `checks-baseline-sampling.ts`.
+ *
+ * Exported so `prototype/run-single-group.cjs runBaselineSamplingCheck` runs it alone.
+ */
+export async function runBaselineSamplingCheck(checkFn: CheckFn): Promise<void> {
+  check = checkFn;
+  const { runBaselineSamplingCheck: run } = await import("./checks-baseline-sampling");
+  await run(checkFn);
+}
+
+/**
+ * End-to-end baseline sampling filter + secret redaction + visual evidence in the real distiller
+ * — see `checks-distill-sampling-e2e.ts`.
+ *
+ * Exported so `prototype/run-single-group.cjs runDistillSamplingE2ECheck` runs it alone.
+ */
+export async function runDistillSamplingE2ECheck(checkFn: CheckFn): Promise<void> {
+  check = checkFn;
+  const { runDistillSamplingE2ECheck: run } = await import("./checks-distill-sampling-e2e");
+  await run(checkFn);
+}
+
+/**
+ * Compact focus link tree for pass-A distillation (project-aware overview + fair detail) —
+ * see `checks-focus-tree.ts`.
+ *
+ * Exported so `prototype/run-single-group.cjs runFocusTreeCheck` runs it alone.
+ */
+export async function runFocusTreeCheck(checkFn: CheckFn): Promise<void> {
+  check = checkFn;
+  const { runFocusTreeCheck: run } = await import("./checks-focus-tree");
+  await run(checkFn);
+}
+
+/**
+ * Reasoning-only / output-ceiling continuation — see `checks-reasoning-continuation.ts`.
+ *
+ * Exported so `prototype/run-single-group.cjs runReasoningContinuationCheck` runs it alone.
+ */
+export async function runReasoningContinuationCheck(checkFn: CheckFn): Promise<void> {
+  check = checkFn;
+  const { runReasoningContinuationCheck: run } = await import("./checks-reasoning-continuation");
+  await run(checkFn);
+}
+
+/**
+ * Capsule-ingest integrity — see `checks-capsule-ingest-integrity.ts`.
+ *
+ * Exported so `prototype/run-single-group.cjs runCapsuleIngestIntegrityCheck` runs it alone.
+ */
+export async function runCapsuleIngestIntegrityCheck(checkFn: CheckFn): Promise<void> {
+  check = checkFn;
+  const { runCapsuleIngestIntegrityCheck: run } = await import("./checks-capsule-ingest-integrity");
+  await run(checkFn);
+}
+
+/**
+ * Style-agnostic standard quality + distill gates — see `checks-standard-quality.ts`.
+ *
+ * Exported so `prototype/run-single-group.cjs runStandardQualityCheck` runs it alone.
+ */
+export async function runStandardQualityCheck(checkFn: CheckFn): Promise<void> {
+  check = checkFn;
+  const { runStandardQualityCheck: run } = await import("./checks-standard-quality");
+  await run(checkFn);
+}
+
+/**
+ * Research breadth + design-direction transfer — see `checks-research-breadth.ts`.
+ *
+ * Exported so `prototype/run-single-group.cjs runResearchBreadthCheck` runs it alone.
+ */
+export async function runResearchBreadthCheck(checkFn: CheckFn): Promise<void> {
+  check = checkFn;
+  const { runResearchBreadthCheck: run } = await import("./checks-research-breadth");
   await run(checkFn);
 }
 
@@ -7157,12 +7268,12 @@ async function runMcpBenchmarkValidationCheck(): Promise<void> {
       },
       fsCtx,
     );
-    const oversizedBatch = await fsRegistry.dispatch(
+    const budgetedBatch = await fsRegistry.dispatch(
       "read_files",
       {
         files: Array.from({ length: 5 }, () => ({ path: "visible.txt" })),
       },
-      fsCtx,
+      { ...fsCtx, getPayloadBudget: () => ({ maxReadBytes: 4096, maxBatchBytes: 75, maxInlineChars: 8192, maxOutputTokens: 1024 }) },
     );
     const partialBatch = await fsRegistry.dispatch(
       "read_files",
@@ -7170,7 +7281,7 @@ async function runMcpBenchmarkValidationCheck(): Promise<void> {
       fsCtx,
     );
     check(
-      "read_files batches focused direct evidence, reports partial reads, and enforces the four-file ceiling",
+      "read_files preserves partial failures and shares the active byte allowance across all five files",
       batchRead.ok &&
         batchRead.output.includes("## READ 1/2: visible.txt") &&
         batchRead.output.includes("## READ 2/2: PROMPT.md") &&
@@ -7178,9 +7289,10 @@ async function runMcpBenchmarkValidationCheck(): Promise<void> {
         partialBatch.output.includes("visible benchmark fixture") &&
         partialBatch.output.includes("## READ 2/2: RUN.json") &&
         /unavailable/i.test(partialBatch.output) &&
-        !oversizedBatch.ok &&
-        /at most 4 files/i.test(String(oversizedBatch.error || "")),
-      JSON.stringify({ batchRead, partialBatch, oversizedBatch }),
+        budgetedBatch.ok && budgetedBatch.output.includes("## READ 5/5: visible.txt") &&
+        !budgetedBatch.output.includes("visible benchmark fixture") &&
+        (budgetedBatch.output.match(/CONTINUE: read_file/g) || []).length === 5,
+      JSON.stringify({ batchRead, partialBatch, budgetedBatch }),
     );
 
     fs.writeFileSync(
@@ -7192,12 +7304,15 @@ async function runMcpBenchmarkValidationCheck(): Promise<void> {
       { path: "near-complete.txt", startLine: 1, endLine: 6 },
       fsCtx,
     );
+    const remainder = await fsRegistry.dispatch("read_file", { path: "near-complete.txt", startLine: 7 }, fsCtx);
     check(
-      "read_file auto-expands a near-complete small-file range through EOF",
+      "read_file honors an exact range, describes the remainder and can resume through EOF",
       nearComplete.ok &&
-        nearComplete.output.includes("10\tline-10") &&
-        /auto-expanded near-complete small-file read/i.test(nearComplete.output),
-      JSON.stringify(nearComplete),
+        nearComplete.output.includes("6\tline-6") && !nearComplete.output.includes("7\tline-7") &&
+        nearComplete.output.includes("REQUESTED SECTION COMPLETE") && nearComplete.output.includes("through line 10") &&
+        remainder.ok && remainder.output.includes("7\tline-7") && remainder.output.includes("10\tline-10") &&
+        remainder.output.includes("READ COMPLETE") && !remainder.output.includes("6\tline-6"),
+      JSON.stringify({nearComplete,remainder}),
     );
 
     const spacedRun = path.join(root, "trial with spaces");
@@ -10144,9 +10259,11 @@ async function runStandardsCheck(): Promise<void> {
   const compiled = compileContext({ root, task: "ship the widget", store, config, modelDose: "standard" });
   check("standard block served", compiled.systemPrompt.includes("## STANDARD"));
   check(
-    "standard carries the measurement header",
-    /portable QUALITY \+ COMPLEXITY/i.test(compiled.systemPrompt) &&
-      /fresh instance/i.test(compiled.systemPrompt),
+    "standard carries the portable-quality header",
+    /portable QUALITY standard/i.test(compiled.systemPrompt) &&
+      /fresh instance/i.test(compiled.systemPrompt) &&
+      /judged on outcomes/i.test(compiled.systemPrompt) &&
+      !/QUALITY \+ COMPLEXITY/i.test(compiled.systemPrompt),
   );
   check("standard content served verbatim", compiled.systemPrompt.includes("STANDARD_MARKER end"));
   check(
@@ -11778,7 +11895,7 @@ async function runIngestCheck(): Promise<void> {
       hunt.reason,
     );
     const outsideDir = classifyCmd(
-      "dir /b C:\\Users\\fotog\\Desktop\\clasp\\Chappie\\benchmark_standard",
+      "dir /b C:\\Users\\example-user\\Desktop\\clasp\\Chappie\\benchmark_standard",
       root,
     );
     check(
@@ -13099,10 +13216,17 @@ async function runPlanValidatorBreakerCheck(): Promise<void> {
   // 3rd consecutive rejection of a materially complete plan → accepted with
   // warnings (vary the rejection message so the circuit breaker is not what fires).
   const missingRiskPlan = hollowRiskPlan.replace("\n## Risks\nNone.", "");
+  // Risks are optional. Exercise a different real soft rejection on the second attempt.
+  check("omitted optional risk section is valid", assessPlanMarkdownQuality(missingRiskPlan).ok);
+  const concise = "## Goal\nPersist the total across reloads.\n## Work\n1. Reuse the storage adapter.\n## Acceptance\nReload and compare the restored total.";
+  check("one ordered action and proof suffice", assessPlanMarkdownQuality(concise).ok);
+  check("retry cannot waive a hollow acceptance section",
+    !planMateriallyComplete(concise.replace("Reload and compare the restored total.", "None.")));
+  const hollowUnknownPlan = missingRiskPlan.replace(/## Unknowns[\s\S]*?## Research/, "## Unknowns\nNone.\n## Research");
   const hollowAgainPlan = hollowRiskPlan.replace("None.", "N/A.");
   const ctx3 = { ...toolCtxFor(root), runId: "smoke_tools_breaker3" };
   const t1 = await reg.dispatch("plan_write", { markdown: hollowRiskPlan }, ctx3);
-  const t2 = await reg.dispatch("plan_write", { markdown: missingRiskPlan }, ctx3);
+  const t2 = await reg.dispatch("plan_write", { markdown: hollowUnknownPlan }, ctx3);
   const t3 = await reg.dispatch("plan_write", { markdown: hollowAgainPlan }, ctx3);
   check("breaker probe: rejection 1 rejects", t1.ok === false, t1.error);
   check("breaker probe: rejection 2 rejects", t2.ok === false, t2.error);
@@ -15494,7 +15618,11 @@ export async function runBaselineVerifyCheck(checkFn?: CheckFn): Promise<void> {
     saveStandard(
       root,
       "standard",
-      "### Style families\n- when editorial: quiet type hierarchy\n### Cross-cutting craft\n- density and honest empty states\n### Anti-patterns\n- stock showcase slop\n",
+      "### Outcome bar\n- every delivery demonstrates the requested outcome end to end\n" +
+        "### Craft principles\n- hierarchy and honest empty/error states must serve the content\n" +
+        "### Verification & honesty\n- verify claims before finish and report limits honestly\n" +
+        "### Anti-patterns\n- stock showcase slop and unverified claims\n" +
+        "### Range & non-repetition\n- the bar is outcome-based; different briefs may choose different looks and stacks\n",
     );
     const withStd = compileContext({
       root,
@@ -16022,7 +16150,7 @@ export async function runBaselineVerifyCheck(checkFn?: CheckFn): Promise<void> {
   // capability-leased, so `write_file` was refused before its handler (`its capability
   // "workspace" is not leased`) — nothing was written, verify_ui refused
   // `file not found: index.html`, and the run ended on `budget` with assessment
-  // undefined. Measured: run_mukzppg6_9pfm66-style silence, not a delivery.
+  // undefined. Measured: run_example_75b74c-style silence, not a delivery.
   const deliverRoot = fs.mkdtempSync(path.join(os.tmpdir(), "clasp-smoke-deliver-"));
   const captureDirs: string[] = [];
   const run = await runAgent({
@@ -17961,7 +18089,7 @@ export async function runBaselineVerifyCheck(checkFn?: CheckFn): Promise<void> {
       correctiveDeltaConstraint,
     } = await import("../core/agent/delivery-gate");
     const foldAsk =
-      "see if you can improve the impressivness i want it to fold open as we scroll to next section";
+      "Improve the existing page so that the panel can fold open as we scroll to the next section";
     check("isDeltaRevisionAsk detects fold-on-scroll improve", isDeltaRevisionAsk(foldAsk));
     check(
       "isDeltaRevisionAsk does not mistake a WebGL spline product noun for scroll motion",
@@ -19463,11 +19591,12 @@ h1 { font-family: 'Orbitron', sans-serif; color:#39ff14; }
       "- Auth via `AuthContext` like the corpus\n";
     const stdHeur = await judgeStandardQuality({ mode: "off", content: stdBan });
     check(
-      "standard off records inventory as a warning, not a rejection",
-      // `heuristicStandard` now returns ok unless the standard is too short; an inventory
-      // is a `warn`-severity issue (quality-judge.ts:93-109). Assert the diagnostic the
-      // judge actually produces rather than a verdict it no longer issues.
-      stdHeur.ok === true && stdHeur.issues.some((issue) => issue.code === "inventory") === true,
+      "standard off rejects a file-inventory/style-locked draft as style_lock",
+      // The old heuristic recorded inventory as a warning only. The deterministic
+      // style-leak gate now makes corpus leakage an error on every path: files,
+      // identifiers and copied recipes are exactly the lock-in the check guards against.
+      stdHeur.ok === false &&
+        stdHeur.issues.some((issue) => issue.code === "style_lock" && issue.severity === "error"),
       JSON.stringify(stdHeur.issues),
     );
     const stdMock = new MockProvider([
@@ -19487,7 +19616,13 @@ h1 { font-family: 'Orbitron', sans-serif; color:#39ff14; }
       mode: "on",
       content: stdBan,
     });
-    check("model standard ok wins over inventory heuristic", stdOk.usedModel && stdOk.ok);
+    check(
+      "a model's ok cannot override deterministic style-lock leaks",
+      stdOk.usedModel === true &&
+        stdOk.ok === false &&
+        stdOk.issues.some((issue) => issue.code === "style_lock"),
+      JSON.stringify({ ok: stdOk.ok, issue: stdOk.issues[0]?.code }),
+    );
 
     const fieldRoot = fs.mkdtempSync(path.join(os.tmpdir(), "clasp-field-rr-"));
     const store = new CapsuleStore(fieldRoot);
@@ -19566,20 +19701,20 @@ h1 { font-family: 'Orbitron', sans-serif; color:#39ff14; }
       "- Follow `ai-design-engine.ts` and `layout-engine.ts`\n" +
       "- Auth via `AuthContext` like the corpus\n",
   );
-  check("standard quality rejects file inventory", !badStd.ok, badStd.reason);
+  check(
+    "standard quality rejects style-locked file inventory as leaks (not a warning)",
+    !badStd.ok && badStd.code === "style_leak" && /style-lock leak/i.test(String(badStd.reason)),
+    badStd.reason,
+  );
   const featureStd = assessStandardQuality(`
 - **AI Pipeline Validation, Quotas & Token Cost Governance**
   - Implement rigid structural validation schemas for all prompt inputs.
-  - Track generation token costs against explicit unit margins, enforcing strict ratios (e.g., minimum 3x markup).
+  - Track generation token costs against explicit unit margins and strict markup ratios.
   - Maintain an immutable history stack for AI operations supporting snapshot diffing.
+  - Expose explicit cancellation tokens on heavy streaming tasks.
 - **Streaming**
-  - Drive long-running generative processes via asynchronous hooks.
+  - Drive long-running generative processes through asynchronous hooks.
   - Wrap unstable remote provider handshakes in robust error boundaries.
-  - Expose explicit cancellation tokens (AbortSignal) on all heavy streaming tasks.
-- **Tactile Brutalism**
-  - Construct aggressive high-contrast layouts featuring box-shadow: 4px 4px 0 #000.
-  - Render dynamically switchable backgrounds via data-bg-style="dots|lines|solid".
-  - Bundle proprietary custom font stacks using @font-face.
 - **Dashboard**
   - Architect complex administrative consoles around multi-tab layouts for order fulfillment.
   - Synchronize data grids with subscription health and feature flags.
@@ -19587,38 +19722,52 @@ h1 { font-family: 'Orbitron', sans-serif; color:#39ff14; }
 `);
   check(
     "standard quality rejects feature checklist",
-    !featureStd.ok && /FEATURE checklist|capability|craft BAR/i.test(String(featureStd.reason)),
+    !featureStd.ok &&
+      featureStd.code === "feature_checklist" &&
+      /FEATURE checklist|capability|craft BAR/i.test(String(featureStd.reason)),
     featureStd.reason,
   );
   const goodStd = assessStandardQuality(`
-### Style families
-- When the ask is instrument/thermal HUD: meet shader edge density and interaction depth — not particle+caption theater.
-- When the ask is quiet editorial: do not bleed cyber HUD defaults; calm type hierarchy is the bar.
-### Cross-cutting craft
-- Prefer craft density, motion seriousness, and honest empty/error states over decorative chrome.
-- Original type/palette; do not clone sampled fonts/hex/components.
+### Outcome bar
+- Every delivery must make the requested outcome work end to end and state how it was verified.
+### Craft principles
+- Hierarchy, typography and interaction serve the brief; responsive and accessible behaviour is required at every width.
+- Motion must clarify state or feedback and respect reduced-motion preferences.
+### Verification & honesty
+- Run the strongest available check and report the command, result, errors and limits honestly.
 ### Anti-patterns
-- Reject stock CDN showcase labs and token-cloned Variated skins.
+- Reject template smell, effect-without-purpose, unverified claims and junk artifacts.
+### Range & non-repetition
+- The bar is judged on outcomes; different briefs may choose different visual languages, stacks and structures.
 `);
-  check("standard quality accepts style-conditional craft bar", goodStd.ok, goodStd.reason);
+  check("standard quality accepts outcome-based craft bar", goodStd.ok, goodStd.reason);
   const sloganStd = assessStandardQuality(`
-### Style families
+### Outcome bar
 - Be tasteful for any ask.
-### Cross-cutting craft
+### Craft principles
 - Be polished and modern.
+### Verification & honesty
+- Check things.
 ### Anti-patterns
 - Avoid bad design.
+### Range & non-repetition
+- Be original.
 `);
   check(
     "standard quality rejects slogan-only bar",
-    !sloganStd.ok && /QUALITY and COMPLEXITY|fresh instance|measurable/i.test(String(sloganStd.reason)),
+    !sloganStd.ok &&
+      sloganStd.code === "thin_bar" &&
+      /measurable|verifiable|OUTCOME|slogan/i.test(String(sloganStd.reason)),
     sloganStd.reason,
   );
   const { STANDARD_HEADER } = await import("../core/context/standards");
   check(
-    "STANDARD_HEADER is portable fresh-instance contract",
-    /portable QUALITY \+ COMPLEXITY/i.test(STANDARD_HEADER) &&
-      /fresh instance/i.test(STANDARD_HEADER),
+    "STANDARD_HEADER is the portable QUALITY fresh-instance contract (no complexity lock-in)",
+    /portable QUALITY standard/i.test(STANDARD_HEADER) &&
+      /fresh instance/i.test(STANDARD_HEADER) &&
+      /judged on outcomes/i.test(STANDARD_HEADER) &&
+      /never treat the corpus or this bar as a template/i.test(STANDARD_HEADER) &&
+      !/QUALITY \+ COMPLEXITY/i.test(STANDARD_HEADER),
   );
 
   const { sampleFamilyBucket, mapCorpus, requiredStandardSections } = await import(
@@ -19644,63 +19793,30 @@ h1 { font-family: 'Orbitron', sans-serif; color:#39ff14; }
     fs.rmSync(tinyBase, { recursive: true, force: true });
   }
   check(
-    "requiredStandardSections always includes core craft",
-    requiredStandardSections({
-      files: 100,
-      dirs: 10,
-      totalFiles: 100,
-      totalDirs: 10,
-      totalBytes: 1,
-      skippedFiles: 0,
-      skippedDirs: 0,
-      skippedBytes: 0,
-      textFiles: 80,
-      textBytes: 1,
-      imageFiles: 50,
-      videoFiles: 0,
-      pdfFiles: 2,
-      otherFiles: 0,
-      byExt: {},
-      topDirs: [],
-      largestText: [],
-      hasStartHere: false,
-      hasApps: true,
-      hasResearch: true,
-      domains: ["ui_craft", "imagery", "documents", "code_systems"],
-      projects: [],
-      sampleBudget: 40,
-      coverageBatches: 3,
-      walkMs: 1,
-      truncated: false,
-    }).some((s) => /Imagery/i.test(s)) &&
-      requiredStandardSections({
-        files: 100,
-        dirs: 10,
-        totalFiles: 100,
-        totalDirs: 10,
-        totalBytes: 1,
-        skippedFiles: 0,
-        skippedDirs: 0,
-        skippedBytes: 0,
-        textFiles: 80,
-        textBytes: 1,
-        imageFiles: 50,
-        videoFiles: 0,
-        pdfFiles: 2,
-        otherFiles: 0,
-        byExt: {},
-        topDirs: [],
-        largestText: [],
-        hasStartHere: false,
-        hasApps: true,
-        hasResearch: true,
-        domains: ["ui_craft", "imagery", "documents"],
-        projects: [],
-        sampleBudget: 40,
-        coverageBatches: 3,
-        walkMs: 1,
-        truncated: false,
-      }).some((s) => /Documents/i.test(s)),
+    "requiredStandardSections is the fixed style-agnostic five (no corpus-domain/style sections)",
+    (() => {
+      // The distiller's required shape no longer varies with corpus domains: the
+      // old Domains/Style-families/Systems/Imagery/Documents sections locked the
+      // baseline's structure and were replaced by outcome/craft/verification/
+      // anti-pattern/range sections (see checks-standard-quality.ts).
+      const shape = (domains: string[]) =>
+        requiredStandardSections({ domains } as unknown as Parameters<typeof requiredStandardSections>[0]);
+      const core = shape(["ui_craft", "imagery", "documents", "code_systems"]);
+      const other = shape([]);
+      const expected = [
+        "### Outcome bar",
+        "### Craft principles",
+        "### Verification & honesty",
+        "### Anti-patterns",
+        "### Range & non-repetition",
+      ];
+      return (
+        core.length === 5 &&
+        expected.every((heading) => core.includes(heading) && other.includes(heading)) &&
+        !core.some((heading) => /Style families|Domains|Systems|Cross-cutting|Imagery|Documents/i.test(heading))
+      );
+    })(),
+    JSON.stringify(requiredStandardSections({ domains: [] } as unknown as Parameters<typeof requiredStandardSections>[0])),
   );
 
   // Research hologram: propose source + write capsule.
@@ -20228,18 +20344,16 @@ async function runAttachmentsCheck(): Promise<void> {
   check("unsupported mime rejected", badMimeThrew);
 
   let tooManyThrew = false;
+  const atLimit = Array.from({ length: MAX_ATTACHMENTS }, (_, i) => ({
+    mime: "image/png", data: TINY_PNG_B64, name: "n" + i + ".png",
+  }));
+  validateAttachments(atLimit);
   try {
-    validateAttachments(
-      Array.from({ length: 7 }, (_, i) => ({
-        mime: "image/png",
-        data: TINY_PNG_B64,
-        name: `n${i}.png`,
-      })),
-    );
+    validateAttachments([...atLimit, atLimit[0]]);
   } catch {
     tooManyThrew = true;
   }
-  check("more than 6 images rejected", tooManyThrew);
+  check("attachment count accepted up to " + MAX_ATTACHMENTS + " and rejected above it", tooManyThrew);
 
   // --- provider mapping (no network) ----------------------------------------
   const userMsg: ChatMessage = {
@@ -20387,11 +20501,9 @@ async function runAttachmentsCheck(): Promise<void> {
     attachmentMeta: meta,
     intentClarify: "off",
   });
-  const { canDownscaleForVision } = await import("../core/media/image-resize");
-  const ffmpegVision = canDownscaleForVision();
   check(
     "image-only run finished",
-    ffmpegVision ? run.stopReason === "finished" : run.stopReason === "error",
+    run.stopReason === "finished",
     run.stopReason,
   );
   const runEv = events.find((e) => e.type === "run");
@@ -20408,33 +20520,24 @@ async function runAttachmentsCheck(): Promise<void> {
   ) || provider.calls[0];
   const sys = firstCall?.find((m) => m.role === "system");
   const user = firstCall?.find((m) => m.role === "user");
-  if (ffmpegVision) {
-    check(
-      "system prompt includes attachment preface",
-      !!sys?.content.includes(ATTACHMENT_PREFACE.slice(0, 40)),
-    );
-    check(
-      "user message has 512px-resized vision attachment",
-      !!user?.attachments?.length &&
-        user.attachments[0].mime === "image/jpeg" &&
-        user.attachments[0].data !== TINY_PNG_B64,
-    );
-    check(
-      "user task text is image-only fallback",
-      String(user?.content || "").startsWith(IMAGE_ONLY_TASK) &&
-        // The host appends attachment identities (names + hashes) after the fallback —
-        // that block is deliberate, so the check pins the fallback as the prefix.
-        /Host attachment identities/.test(String(user?.content || "")),
-      JSON.stringify(String(user?.content || "").slice(0, 200)),
-    );
-  } else {
-    // canDownscaleForVision() is false without ffmpeg, so the vision lane never
-    // ran. Report a loud SKIP per name instead of three unconditional passes.
-    const why = "canDownscaleForVision() is false (no ffmpeg), so the attachment/vision lane could not run";
-    check("SKIP (no vision lane): system prompt includes attachment preface", true, `SKIPPED — ${why}`);
-    check("SKIP (no vision lane): user message has 512px-resized vision attachment", true, `SKIPPED — ${why}`);
-    check("SKIP (no vision lane): user task text is image-only fallback", true, `SKIPPED — ${why}`);
-  }
+  check(
+    "system prompt includes attachment preface",
+    !!sys?.content.includes(ATTACHMENT_PREFACE.slice(0, 40)),
+  );
+  check(
+    "user message preserves the tiny PNG without a lossy conversion",
+    !!user?.attachments?.length &&
+      user.attachments[0].mime === "image/png" &&
+      user.attachments[0].data === TINY_PNG_B64,
+  );
+  check(
+    "user task text is image-only fallback",
+    String(user?.content || "").startsWith(IMAGE_ONLY_TASK) &&
+      // The host appends attachment identities (names + hashes) after the fallback —
+      // that block is deliberate, so the check pins the fallback as the prefix.
+      /Host attachment identities/.test(String(user?.content || "")),
+    JSON.stringify(String(user?.content || "").slice(0, 200)),
+  );
 
   // --- host: non-vision provider refuses attachments ------------------------
   const blindRoot = fs.mkdtempSync(path.join(os.tmpdir(), "clasp-smoke-novision-"));
@@ -20604,7 +20707,7 @@ async function runEssenceMemoryCheck(): Promise<void> {
       "4. Spot-check a non-supporting browser still receives the fallback layout.",
     experience: "",
     evidence:
-      "C:\\Users\\fotog\\Downloads\\capsule\\responsive-web-design-html5-css-techniques-5th\\responsive-web-design-html5-css-techniques-5th.pdf",
+      "C:\\Users\\example-user\\Downloads\\capsule\\responsive-web-design-html5-css-techniques-5th\\responsive-web-design-html5-css-techniques-5th.pdf",
     exactAtoms: [],
   });
   check(
@@ -20675,7 +20778,7 @@ async function runEssenceMemoryCheck(): Promise<void> {
   check(
     "local pdf path is local file locator",
     isLocalFileLocator(
-      "C:\\Users\\fotog\\Downloads\\capsule\\tests\\Spaghetti Bolognese - 6pm.dk.pdf",
+      "C:\\Users\\example-user\\Downloads\\capsule\\tests\\Spaghetti Bolognese - 6pm.dk.pdf",
     ),
   );
   check(
@@ -22650,16 +22753,39 @@ async function runStandardToolsCheck(): Promise<void> {
   );
   check("standard_save rejects short dump", tooShort.ok === false);
 
-  const content = `
+  const lockedDraft = `
 ### Style families
-- When the ask is interactive craft / showcase: meet intentional interaction depth — not template chrome.
-- When the ask is quiet content: calm hierarchy; do not bleed cyber HUD defaults.
+- When the ask is a HUD: mandate \`--ease: cubic-bezier(.4,0,.2,1)\`, \`sonner\` toasts and \`rgba(255,255,255,0.06)\` borders.
 ### Cross-cutting craft
-- Craft density and motion seriousness must serve hierarchy; no decorative noise.
-- Honest empty/error states; every claim verified by a tool result before finish.
-- No dead code or placeholder copy ships.
+- Layout density (Level 5) and \`AIDesignRequest\` payloads must match the baseline.
 ### Anti-patterns
-- Reject stock CDN showcase labs and slogan-only polish.
+- Reject stock CDN showcase labs.
+`.trim();
+  const locked = await registry.dispatch(
+    "standard_save",
+    { name: "locked", content: lockedDraft, sourceNote: "styles copied from baseline" },
+    ctx,
+  );
+  check(
+    "standard_save rejects a style-locked draft (deterministic leak gate, no model needed)",
+    locked.ok === false &&
+      /style-lock leak/i.test(String(locked.error)) &&
+      loadStandards(root).length === 0,
+    String(locked.error).slice(0, 160),
+  );
+
+  const content = `
+### Outcome bar
+- Every delivery must demonstrate the requested outcome end to end, verified against real inputs before finish.
+### Craft principles
+- Hierarchy, typography and interaction must serve the brief; motion explains state rather than decorating it.
+- Honest empty/error states; no decorative noise, dead code or placeholder copy ships.
+### Verification & honesty
+- Every claim is verified by a tool result before finish and the check is reported honestly.
+### Anti-patterns
+- Reject stock CDN showcase labs, slogan-only polish and unverified claims.
+### Range & non-repetition
+- Different briefs may choose different visual languages, stacks and structures; the bar is outcome-based, not a look to copy.
 `.trim();
   const saved = await registry.dispatch(
     "standard_save",
@@ -22673,7 +22799,7 @@ async function runStandardToolsCheck(): Promise<void> {
   check("standard_save from distill ok", saved.ok === true, String(saved.error || saved.output));
   check(
     "standard persisted on disk",
-    loadStandards(root).some((s) => s.name === "standard" && s.content.includes("interaction depth")),
+    loadStandards(root).some((s) => s.name === "standard" && s.content.includes("requested outcome")),
   );
 
   const listed = await registry.dispatch("standard_list", {}, ctx);
@@ -22766,6 +22892,30 @@ async function runLivedLessonCheck(): Promise<void> {
 
 /** SETUP-style one-shot distill — opt-in, not every RUN. */
 async function runOptInDistillCheck(): Promise<void> {
+  const {
+    assessStandardQuality,
+    standardBarBody,
+    standardStyleLeaks,
+    STANDARD_REQUIRED_SECTIONS,
+  } = await import("../core/context/standard-quality");
+  // A mock model standard in the style-agnostic shape (the old Style-families /
+  // Cross-cutting fixture is now rejected by the leak gate). Each mock process
+  // test here lets the generic `() => true` rule answer compile AND judge, so
+  // the judge falls back to the heuristic; the deterministic shape gate must
+  // still accept this draft, and it must carry no leaks.
+  const mockStandard =
+    "# Portable QUALITY Standard\n" +
+    "### Outcome bar\n" +
+    "- Every delivery must demonstrate the requested outcome end to end and say how it was verified.\n" +
+    "### Craft principles\n" +
+    "- Hierarchy, typography and interaction must serve the brief; responsive and accessible behaviour is required.\n" +
+    "- Motion must clarify state and feedback and respect reduced-motion preferences.\n" +
+    "### Verification & honesty\n" +
+    "- Run the strongest available test or check before finish and report errors and limits honestly.\n" +
+    "### Anti-patterns\n" +
+    "- Reject template smell, effect-without-purpose, unverified claims and junk artifacts.\n" +
+    "### Range & non-repetition\n" +
+    "- The bar is judged on outcomes; different briefs may choose different visual languages and structures, not a look copied from the corpus.\n";
   const baseline = fs.mkdtempSync(path.join(os.tmpdir(), "clasp-smoke-distill-base-"));
   const project = fs.mkdtempSync(path.join(os.tmpdir(), "clasp-smoke-distill-proj-"));
   // No START_HERE — distill must survey craft files.
@@ -22791,18 +22941,7 @@ async function runOptInDistillCheck(): Promise<void> {
     },
     {
       match: () => true,
-      reply: {
-        text:
-          "### Style families\n" +
-          "- When the ask is instrument UI: meet craft density and motion seriousness.\n" +
-          "- When the ask is quiet editorial: do not bleed cyber HUD defaults.\n" +
-          "### Cross-cutting craft\n" +
-          "- Prefer craft depth, honest empty/error states, and original type/palette.\n" +
-          "- Interaction has clear affordances; every claim verified before finish.\n" +
-          "### Anti-patterns\n" +
-          "- Reject stock CDN showcase labs and token-cloned skins.\n" +
-          "- No dead code ships; structure stays readable under change.\n",
-      },
+      reply: { text: mockStandard },
     },
   ]);
   const ok = await distillBaselineToStandard({
@@ -22820,7 +22959,22 @@ async function runOptInDistillCheck(): Promise<void> {
   );
   check(
     "distill wrote STANDARD",
-    loadStandards(project).some((s) => /Style families|craft density|Cross-cutting/i.test(s.content)),
+    (() => {
+      const saved = loadStandards(project).find((s) => s.name === "standard")?.content || "";
+      return (
+        saved.includes("# Portable QUALITY Standard") &&
+        STANDARD_REQUIRED_SECTIONS.every((h) => saved.includes(h)) &&
+        !/Style families|Cross-cutting craft|craft density/i.test(saved)
+      );
+    })(),
+  );
+  check(
+    "distill saved a leak-free style-agnostic bar",
+    (() => {
+      const saved = loadStandards(project).find((s) => s.name === "standard")?.content || "";
+      const bar = standardBarBody(saved);
+      return standardStyleLeaks(bar).length === 0 && assessStandardQuality(bar).ok === true;
+    })(),
   );
 
   const { estimateBaselineDistillCost, estimateResearchCapsuleCost } = await import("../core/media/cost-estimate");
@@ -22886,7 +23040,7 @@ async function runOptInDistillCheck(): Promise<void> {
   const nb = normalizeTokenBudgets({ distillSampleBudget: 200, researchServeTokens: 50 });
   check(
     "token budgets clamp samples and serve",
-    nb.distillSampleBudget === 120 && nb.researchServeTokens === 200,
+    nb.distillSampleBudget === 48 && nb.researchServeTokens === 200,
     JSON.stringify(nb),
   );
   check(
@@ -22923,15 +23077,11 @@ async function runOptInDistillCheck(): Promise<void> {
     {
       match: () => true,
       reply: {
-        text:
-          "### Style families\n" +
-          "- When the ask is instrument UI: meet craft density and motion seriousness.\n" +
-          "### Cross-cutting craft\n" +
-          "- Prefer craft depth and honest empty/error states.\n" +
-          "- Interaction has clear affordances; every claim verified before finish.\n" +
-          "### Anti-patterns\n" +
-          "- Reject stock CDN showcase labs.\n" +
-          "- Rebaseline absorbed new samples.\n",
+        text: mockStandard.replace(
+          "- Reject template smell, effect-without-purpose, unverified claims and junk artifacts.\n",
+          "- Reject template smell, effect-without-purpose, unverified claims and junk artifacts.\n" +
+            "- Rebaseline absorbed new samples; stale coverage is refreshed by re-distilling.\n",
+        ),
       },
     },
   ]);
@@ -24475,8 +24625,8 @@ export async function runLlamaCppIntegrationCheck(checkFn: CheckFn): Promise<voi
   );
   check(
     "tokenizeCli keeps Windows backslashes in quotes",
-    tokenizeCli(`-m "C:\\Users\\fotog\\model.gguf"`)[1] ===
-      "C:\\Users\\fotog\\model.gguf",
+    tokenizeCli(`-m "C:\\Users\\example-user\\model.gguf"`)[1] ===
+      "C:\\Users\\example-user\\model.gguf",
   );
   const pasted = parseLlamaCliPaste(
     "llama-server -m Qwen3.6-35B-A3B.gguf -c 65536 -ngl 99 --n-cpu-moe 12 --jinja -fa " +
@@ -25068,19 +25218,7 @@ export async function runInstaticIntegrationCheck(checkFn: CheckFn): Promise<voi
     loopSrc.includes("draftContractWithModel") &&
       loopSrc.includes("!activeGoal && opts.forceAdaptiveTaskLoop === true") &&
       !loopSrc.includes("taskBrainWorthy || opts.forceAdaptiveTaskLoop") &&
-      /**
-       * THE HOST GATES THE DRAFT ON THE ASK, NOT ON A CONSTANT.
-       *
-       * MEASURED (owner's run `run_mus2zgiw_kjzeyo`, the NORDFIX redesign): `contractSource: "fallback"`,
-       * `usedModel: false`, and the bar the run was graded against was ONE criterion truncated at 800
-       * characters with zero constraints — from a multi-section brief. The drafting model is what
-       * decomposes a brief into named deliverables; it had never been asked to run in production
-       * because this line was a hardcoded `false`.
-       *
-       * What this check now pins is the SHAPE that keeps the old concern intact: the flag is still
-       * derived (never a bare constant), and it is gated on measured properties of the ask so an
-       * ordinary short request cannot spend the extra call.
-       */
+      // The host should draft a contract when the task benefits from decomposition.
       engineSrc.includes("const forceAdaptiveTaskLoop = contractDraftWorthModelCall") &&
       engineSrc.includes("contractDraftWorthModelCall") &&
       /contractDraftWorthModelCall =\s*\n?\s*text\.trim\(\)\.length > 900/.test(engineSrc) &&
@@ -25148,7 +25286,7 @@ export async function runInstaticIntegrationCheck(checkFn: CheckFn): Promise<voi
   let browseOutside = "";
   try {
     await resolveBrowseTarget(
-      "C:\\\\Users\\\\fotog\\\\Desktop\\\\clasp\\\\Chappie\\\\benchmark_standard\\\\index.html",
+      "C:\\\\Users\\\\example-user\\\\Desktop\\\\clasp\\\\Chappie\\\\benchmark_standard\\\\index.html",
       root,
     );
   } catch (err) {
@@ -25162,7 +25300,7 @@ export async function runInstaticIntegrationCheck(checkFn: CheckFn): Promise<voi
   let browseFileUrl = "";
   try {
     await resolveBrowseTarget(
-      "file:///C:/Users/fotog/Desktop/clasp/Chappie/benchmark_standard/index.html",
+      "file:///C:/Users/example-user/Desktop/clasp/Chappie/benchmark_standard/index.html",
       root,
     );
   } catch (err) {
@@ -26124,6 +26262,17 @@ export async function runGraspArchitectCheck(checkFn?: CheckFn): Promise<void> {
     cap?.trainingEligibility,
   );
   store.setStatus(promo.ids[0]!, "approved", smokeReconstructionReceipt());
+  check("legacy approval is not training proof",store.get(promo.ids[0]!)?.trainingEligibility === "candidate");
+  store.setStatus(promo.ids[0]!, "approved", {
+    ...smokeReconstructionReceipt(), assessmentVersion:2, sourceBasis:"retained-source",
+    demonstrations:[{
+      probe:{id:"p",kind:"causal",claimedCapability:"explain the method",instruction:"derive the cause",
+        sourceSliceIds:["s"],executionRequired:false,executionReason:"conceptual"},
+      receiverFingerprint:"receiver",judgeFingerprint:"judge",sharedRuntime:false,sourceSlices:[{id:"s",hash:"fixture"}],
+      observedResult:"causal account",status:"supported",execution:"not-executed",deficiencies:[],
+      demonstratedLimitations:[],successfulBehaviors:["explained"],rationale:"matches source"
+    }]
+  });
   const approved = store.get(promo.ids[0]!);
   check(
     "approve stamps trainingEligibility approved_gold",

@@ -3,7 +3,7 @@
  *
  * WHY THIS EXISTS
  *
- * MEASURED — live user run `run_murejt47_hbk8i1`, 2026-10-02T20:15-20:31Z. The run made **14
+ * MEASURED — live user run `run_example_1355cf`, 2026-10-02T20:15-20:31Z. The run made **14
  * `browse_page` + 3 `inspect_artifact`** calls, each of which opens an Electron window, because every
  * capture after the first came back mid-page. Its own narration names the cause: "Scroll-driven captures
  * are being confounded by Lenis mid-flight (the second shot caught motion)"; "The wide capture landed

@@ -1195,7 +1195,7 @@ export async function runCompactionCheck(
   /**
    * ── (l) EXACT REPEATS ARE COLLAPSED, NOT REPLAYED ─────────────────────────────────────────────
    *
-   * MEASURED (owner's run `run_mus2zgiw_kjzeyo`, child `_b1_pkg1`, the NORDFIX redesign). Its own
+   * MEASURED (sample run `run_example_b4c545`, child `_b1_pkg1`, a redesign task). Its own
    * compaction receipts are the fixture below:
    *
    *   pass 1 — 25 in / 27 kept, `dropped: 3 message(s), 4656 bytes`, with the 5784-byte digest

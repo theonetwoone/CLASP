@@ -3,6 +3,7 @@
 // Primary look-at tool: research URLs and local project HTML — mirrors into CLASP Live sandbox.
 
 import * as fs from "fs";
+import { randomUUID } from "crypto";
 import * as path from "path";
 import { fileURLToPath, pathToFileURL } from "url";
 import {
@@ -14,11 +15,14 @@ import {
 import {
   classifyResearchSource,
   discoverySurfaceNotice,
+  discoveryUrl,
+  galleryIdForUrl,
 } from "../research/discovery";
 import { resolveWithin } from "./fs";
 import { httpUrlForProjectHtml } from "./open-preview";
-import { Registry, ToolResult } from "./registry";
+import { interactionEvidence, Registry, ToolResult } from "./registry";
 import { parseActionsDetailed } from "../browser/action-contract";
+import { DESIGN_OBSERVATION_LIMIT } from "../research/design-observation";
 import {
   formatBrowseReport,
   sanitizeBrowseGrep,
@@ -110,8 +114,8 @@ export function registerBrowseTools(
       "Never launch Chrome/Edge via run_command. Prefer this over read_file when you need rendered layout, " +
       "links, or shots (local VL: mode=shot|both is cheap). " +
       "open_preview = show the user without inspecting; inspect_artifact = evidence-producing review tied to the task criteria. " +
-      "Default mode=text: tags + outline + readable text — NO screenshots. " +
-      "mode=shot|both: ONE intentional PNG + vision when pixels matter. " +
+      "Use mode=text for tags, outline and text without screenshots. " +
+      "mode=shot|both (default both) includes PNGs and element-level measurements of layout, type, surfaces, media and motion. " +
       "Shot mode also measures scroll stages, active animations and scroll-linked style changes (EXPERIENCE PROBE), and can open a visible assisted-inspect surface where the user clicks focused elements for this exact URL (assisted=true). " +
       "Remote http(s) needs approval. Gated mode requires approved hosts.",
     parameters: {
@@ -129,7 +133,7 @@ export function registerBrowseTools(
         mode: {
           type: "string",
           description:
-            "text (default: outline+text, no shots) | shot (one PNG + short text) | both (text+outline+one PNG)",
+            "text (outline+text, no shots) | shot (PNGs + short text) | both (default: text+outline+PNGs)",
         },
         focus: {
           type: "string",
@@ -235,7 +239,7 @@ export function registerBrowseTools(
       }
 
       // Screenshots were decided ONLY by the model's `mode` argument, and an omitted mode silently
-      // meant `text`. MEASURED (`run_muyghwiq_s4hsx9`): a design ask browsed two award-winning
+      // meant `text`. MEASURED (`run_example_02260c`): a design ask browsed two award-winning
       // portfolio sites with no mode, so the model judged how they look from rendered text alone —
       // and then redesigned the hero from that. Appearance is the one thing text cannot carry and
       // the one thing a screenshot cannot be reconstructed from later, so an unstated mode now
@@ -319,7 +323,7 @@ export function registerBrowseTools(
         "runs",
         ctx.runId,
         "browse",
-        String(Date.now()),
+        String(Date.now()) + "-" + randomUUID(),
       );
       fs.mkdirSync(outDir, { recursive: true });
 
@@ -333,6 +337,7 @@ export function registerBrowseTools(
           viewports,
           sessionId: ctx.runId,
           captureShots,
+          ...(captureShots ? { observeDesign: true } : {}),
           ...(typeof args.fullPage === "boolean" ? { fullPage: args.fullPage } : {}),
           ...(parsedActions.actions.length ? { actions: parsedActions.actions } : {}),
           ...(args.reload === true ? { reload: true } : {}),
@@ -370,6 +375,7 @@ export function registerBrowseTools(
         );
         const outline = String(page.outline || "").trim();
         const designProbe = String(page.designProbe || "").trim();
+        const designObservation = captureShots ? String(page.designObservation || "").trim().slice(0, DESIGN_OBSERVATION_LIMIT) : "";
         const actions = Array.isArray(page.actions) ? page.actions.slice(0, 90) : [];
         const actionLines = actions.map((action, index) => {
           const target = action.href
@@ -388,33 +394,42 @@ export function registerBrowseTools(
          * WHAT KIND OF PAGE THIS IS — decided mechanically from the page itself, then stated to the
          * model at the moment it is holding the result.
          *
-         * MEASURED (`run_mukzppg6_9pfm66`): a design-reference search led with the Awwwards gallery
+         * MEASURED (`run_example_75b74c`): a design-reference search led with the Awwwards gallery
          * index, and the run's "research" was that index's preview cards. Nothing downstream could
          * tell an index from a source, so nothing refused it. `../research/discovery` classifies the
          * page (external-site link count, prose volume, gallery/index URL shape) and the notice below
          * hands over the candidates it points at plus the depth bar for reading them.
          */
+        const documentUrl = page.finalUrl || resolved.loadUrl || url;
         const classification = classifyResearchSource({
-          url: page.finalUrl || resolved.loadUrl || url,
+          url: documentUrl,
           title: page.title,
           text: page.text,
-          links: actions.map((action) => ({
+          // A dense gallery can put project links after the displayed action list.
+          links: (page.actions || []).slice(0, 256).map((action) => ({
             href: action.href,
             label: action.label,
             sameOrigin: action.sameOrigin,
           })),
         });
-        const discoveryBlock =
-          classification.kind === "listing"
-            ? discoverySurfaceNotice({
-                url: page.finalUrl || resolved.loadUrl || url,
-                classification,
-                question: question || undefined,
-              })
-            : "";
-
+        const statusCode = page.statusCode;
+        const httpFailure = statusCode !== undefined && statusCode >= 400 && statusCode <= 599;
+        const start = discoveryUrl(resolved.loadUrl);
+        const final = discoveryUrl(documentUrl);
+        const sameOrigin = !!start && !!final && start.origin === final.origin;
+        const discovery = resolved.isRemote && !httpFailure && start && final &&
+          (classification.kind === "listing" || classification.surface === "entry");
+        // A recognised gallery redirect can expose same-origin entries on its
+        // final page. Its outbound sites never inherit the requested venue.
+        const details = discovery && (sameOrigin || (galleryIdForUrl(start.href) && classification.galleryId))
+          ? classification.detailLinks || [] : [];
+        const sites = discovery && sameOrigin ? classification.candidates : [];
+        const discoveryBlock = discovery ? discoverySurfaceNotice({
+          url: documentUrl, classification: { ...classification, candidates: sites, detailLinks: details },
+        }) : "";
         return {
-          ok: true,
+          ok: !httpFailure,
+          ...(httpFailure ? { error: "HTTP " + statusCode + " loading the main document. The error page cannot substantiate the requested source." } : {}),
           output:
             formatBrowseReport({
               mode,
@@ -423,15 +438,18 @@ export function registerBrowseTools(
               url,
               display: resolved.display,
               finalUrl: page.finalUrl,
+              statusCode,
               title: page.title,
               mirrored,
-              focusNote,
+              // Keep leads before the potentially long DOM, layout and interaction traces.
+              focusNote: [page.designPending, focusNote, discoveryBlock].filter(Boolean).join("\n\n"),
               outline,
               actionLines,
               shotLines,
               text: page.text,
               tags: page.tags,
               designProbe: designProbe || undefined,
+              designObservation: designObservation || undefined,
               experience: String(page.experience || "").trim() || undefined,
               assisted: String(page.assisted || "").trim() || undefined,
               panes: page.panes,
@@ -445,7 +463,7 @@ export function registerBrowseTools(
                 ? [...parsedActions.rejected, ...page.refusedActions]
                 : parsedActions.rejected,
               sessionNote: page.session?.note,
-            }) + (discoveryBlock ? `\n\n${discoveryBlock}` : ""),
+            }),
           data: {
             url,
             // Stable project-relative evidence target for local artifacts.
@@ -454,6 +472,7 @@ export function registerBrowseTools(
             path: resolved.isRemote ? undefined : resolved.display.replace(/\\/g, "/"),
             loadUrl: resolved.loadUrl,
             finalUrl: page.finalUrl,
+            ...(statusCode ? { statusCode } : {}),
             title: page.title,
             mode,
             focus: focus || undefined,
@@ -465,7 +484,10 @@ export function registerBrowseTools(
             selectHits: page.selectHits,
             grepHits: page.grepHits,
             shots: page.shots || [],
-            evidenceKind: captureShots ? "render" : "browser-state",
+            evidenceKind: captureShots && !page.designPending ? "render" : "browser-state",
+            ...(page.designPending ? { designPending: page.designPending } : {}),
+            ...(captureShots && designProbe ? { designProbe: designProbe.slice(0, 6000) } : {}),
+            ...(designObservation ? { designObservation } : {}),
             experience: String(page.experience || "").trim() || undefined,
             assisted: String(page.assisted || "").trim() || undefined,
             textChars: page.text.length,
@@ -475,14 +497,19 @@ export function registerBrowseTools(
             grep: grep || undefined,
             runtime: page.runtime,
             interactionTrace: page.actionTrace,
-            refusedActions: parsedActions.rejected,
+            interactionEvidence: interactionEvidence(parsedActions.actions, page.actionTrace,
+              [...parsedActions.rejected, ...(page.refusedActions || [])], page.actionPairs),
+            refusedActions: [...parsedActions.rejected, ...(page.refusedActions || [])],
             browserSession: page.session,
             // The surface this page actually is, and (for an index) the candidate sites it named.
             // Recorded by the loop so a run that read only indices cannot claim reference research.
-            researchSource: { kind: classification.kind, reason: classification.reason },
-            ...(classification.candidates.length
-              ? { discoveryCandidates: classification.candidates.map((candidate) => candidate.url) }
-              : {}),
+            researchSource: {
+              kind: classification.kind, reason: classification.reason,
+              ...(classification.galleryId ? { galleryId: classification.galleryId } : {}),
+              ...(classification.surface ? { surface: classification.surface } : {}),
+            },
+            ...(sites.length ? { discoveryCandidates: sites.map(candidate => candidate.url) } : {}),
+            ...(details.length ? { discoveryDetailLinks: details.map(link => link.href) } : {}),
           },
         };
       } catch (err) {
@@ -490,6 +517,7 @@ export function registerBrowseTools(
           ok: false,
           output: "",
           error: `browse_page failed: ${err instanceof Error ? err.message : String(err)}`,
+          data: { browseFailed: true },
         };
       }
     },
@@ -501,13 +529,13 @@ export function registerBrowseTools(
     name: "research_page",
     availability: opts?.isAvailable,
     description:
-      "Convenience: browse_page with a focus question. Same modes (default text), Live mirror, and approval rules.",
+      "Convenience: browse_page with a focus question. Same modes (default both), Live mirror, and approval rules.",
     parameters: {
       type: "object",
       properties: {
         url: { type: "string" },
         question: { type: "string" },
-        mode: { type: "string", description: "text | shot | both (default text)" },
+        mode: { type: "string", description: "text | shot | both (default both)" },
         focus: { type: "string" },
         grep: { type: "string" },
         select: { type: "string" },

@@ -1,5 +1,5 @@
 # SKILL: asset-sourcing
-description: Get the fonts, models and media a build needs, lawfully
+description: Find and license media
 
 Every look needs assets, and the two default failures are a stock look and a licence problem. Work
 down this order and stop at the first option that serves the design: **procedural (code) → free with

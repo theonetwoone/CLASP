@@ -162,6 +162,7 @@ export async function runLoaderAwareCaptureCheck(checkFn: CheckFn): Promise<void
     LOADER_AWARE_CAPTURE_REVERT_ENV: string;
     COVERING_LAYER_SCRIPT_MARKER: string;
     COVERING_LAYER_SCRIPT: string;
+    FRAGMENT_DIAGNOSTICS_SCRIPT: string;
     viewportSizes: () => Record<string, { width: number; height: number }>;
   };
   const { parseVisionShotLabel } = (await import("../core/media/vision-feed")) as unknown as {
@@ -316,6 +317,7 @@ export async function runLoaderAwareCaptureCheck(checkFn: CheckFn): Promise<void
   interface CallLog {
     layerCalls: number;
     probeCalls: number;
+    fragmentCalls: number;
     otherCalls: number;
     fontRaces: number;
     bootstrapCalls: number;
@@ -326,6 +328,7 @@ export async function runLoaderAwareCaptureCheck(checkFn: CheckFn): Promise<void
   const emptyLog = (): CallLog => ({
     layerCalls: 0,
     probeCalls: 0,
+    fragmentCalls: 0,
     otherCalls: 0,
     fontRaces: 0,
     bootstrapCalls: 0,
@@ -351,6 +354,10 @@ export async function runLoaderAwareCaptureCheck(checkFn: CheckFn): Promise<void
       webContents: {
         executeJavaScript: async (script: string): Promise<unknown> => {
           const text = String(script || "");
+          if (text && text === captureHtml.FRAGMENT_DIAGNOSTICS_SCRIPT) {
+            log.fragmentCalls += 1;
+            return [];
+          }
           if (isLayerScript(text)) {
             const index = Math.min(log.layerCalls, world.layerAnswers.length - 1);
             log.layerCalls += 1;
@@ -594,7 +601,7 @@ export async function runLoaderAwareCaptureCheck(checkFn: CheckFn): Promise<void
     cNames.length === 1 && cNames[0] === "wide.png" && cResult.coveringLayer === undefined &&
       pollWaits(cDrive.log).length === 0 &&
       // The note is today's PLUS the one fact the capture now always states: where the frame was taken
-      // from. MEASURED (live run_murejt47_hbk8i1): without that fact a mid-page frame was silent.
+      // from. MEASURED (live run_example_1355cf): without that fact a mid-page frame was silent.
       cResult.shots[0].note === `${cExpected} captured at the top of the page (scrollY=0, scrollRestoration=manual).`,
     JSON.stringify({ names: cNames, pollWaits: pollWaits(cDrive.log), coveringLayer: cResult.coveringLayer || null, note: cResult.shots[0].note }),
   );
@@ -843,7 +850,7 @@ export async function runLoaderAwareCaptureCheck(checkFn: CheckFn): Promise<void
   checkFn(
     "(k) the double answered the production scripts and swallowed nothing: the detector script, the coverage probe, the font race and the runtime-probe bootstrap were each recognised",
     aDrive.log.fontRaces >= 1 && aDrive.log.layerCalls >= 2 && aDrive.log.bootstrapCalls >= 1 &&
-      hDrive.log.probeCalls >= 1 &&
+      hDrive.log.probeCalls >= 1 && aDrive.log.fragmentCalls >= 1 && hDrive.log.fragmentCalls >= 1 &&
       aDrive.log.otherCalls === 0 && hDrive.log.otherCalls === 0,
     JSON.stringify({ clears: aDrive.log, probe: hDrive.log }),
   );
@@ -1043,7 +1050,7 @@ export async function runLoaderAwareCaptureCheck(checkFn: CheckFn): Promise<void
   /**
    * (s) THE FRAME IS THE TOP OF THE PAGE UNLESS THE PAGE SAYS OTHERWISE.
    *
-   * MEASURED — live `run_murejt47_hbk8i1`: a reused/continued window kept Lenis's scroll position, so
+   * MEASURED — live `run_example_1355cf`: a reused/continued window kept Lenis's scroll position, so
    * every capture after the first landed mid-page, the model read the overlap artifacts as defects and
    * re-browsed 14 times, each call opening another Electron window. The reset is bounded and never fatal,
    * and the offset it actually landed at is a NAMED fact in the shot's own note.

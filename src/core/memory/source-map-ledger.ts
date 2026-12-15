@@ -274,6 +274,20 @@ export function resolveCurrentRunSourceHandle(
   return hit ? toHandle(hit) : undefined;
 }
 
+// Return retained sources newest first, including entries without a caller-supplied source hash.
+export function currentRunSourceHandles(root: string, runId: string): RunSourceHandle[] {
+  const seen = new Map<string, RunSourceHandle>();
+  for (const record of [
+    ...listRecordFiles(root, runId),
+    ...readLedgerFile(ledgerPath(root, runId)),
+  ]) {
+    if (!record?.sourceHash || seen.has(record.sourceHash)) continue;
+    const handle = toHandle(record);
+    if (handle) seen.set(record.sourceHash, handle);
+  }
+  return [...seen.values()].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+}
+
 /**
  * Resolve a source by hash PREFIX against the project record store.
  *

@@ -18,6 +18,7 @@ import { defaultWorkspacePathPolicy, workspacePathExclusion, workspaceExclusionR
 import { pathAllowedExternal, pathWithinRoot } from "../workspace/external-authority";
 import type { PayloadBudget } from "../context/request-budget";
 import { cssSemanticIssues } from "./css-semantics";
+import { nativeFileMetadata } from "./native-file-metadata";
 
 /** Context slice the mutating fs handlers need. */
 interface MutationCtx {
@@ -372,6 +373,10 @@ async function readFile(
       ] } };
   }
   if (byteMode) return await readFileBytes(abs, rel, args, payloadBudget);
+  if (args.startLine == null && args.endLine == null) {
+    const native = await nativeFileMetadata(abs, rel);
+    if (native) return native;
+  }
   const finiteLine = (value: unknown, fallback: number): number => {
     const parsed = Number(value);
     return Number.isFinite(parsed) ? Math.trunc(parsed) : fallback;
@@ -1439,7 +1444,7 @@ async function writeFile(
   /**
    * DESTRUCTIVE-SHRINK GUARD.
    *
-   * MEASURED (`run_mww9jg61_sio5j9`, 2026-11-25): after two failed edit_file
+   * MEASURED (`run_example_f73e04`, 2026-11-25): after two failed edit_file
    * attempts a local 27B called write_file mode=replace on src/styles/main.css with
    * only 177 bytes, replacing the user's 11 KB stylesheet (+1 −513 lines), then
    * resent near-identical 173-176 byte contents twenty more times while the project
@@ -1531,7 +1536,7 @@ async function writeFile(
     : boundedUnifiedDiff("", updated, rel);
   /**
    * A write receipt is not a re-read of the file. Measured 2026-12-09
-   * (`run_mxgo29wh_40vseu`): each large single-file write echoed the entire
+   * (`run_example_f4c9e7`): each large single-file write echoed the entire
    * artifact back as a unified diff, so four writes added ~80k prompt tokens and
    * the run died of context pressure before it could finish. Keep a small diff
    * for a focused change; for a large rewrite point at the on-disk artifact and
@@ -1546,7 +1551,7 @@ async function writeFile(
     mode === "append"
       ? `NEXT: if this artifact is intentionally incomplete, continue with expectedSha256=${updatedHash} expectedBytes=${updatedBytes}; otherwise verify the affected behavior.`
       : `NEXT: use sha256 ${updatedHash} for any dependent range edit, then inspect only the changed/affected region.`;
-  // MEASURED (`run_muyghwiq_s4hsx9`): rewriting HeroSection.tsx dropped `siteCopy`/`Locale` (the
+  // MEASURED (`run_example_02260c`): rewriting HeroSection.tsx dropped `siteCopy`/`Locale` (the
   // DA/EN i18n the site depends on) and `HeroCanvas` (its background effect), and nothing said so —
   // the diff was there, but a 132-line replace is not something a reader scans for absences.
   const dropped =
@@ -1665,7 +1670,7 @@ function nearbyText(content: string, oldText: string): string {
 /**
  * Strip blank-line padding from the edges of a match needle.
  *
- * MEASURED (`run_muyghwiq_s4hsx9`, 2026-10-07): this local model wraps every string argument in
+ * MEASURED (`run_example_02260c`, 2026-10-07): this local model wraps every string argument in
  * literal newlines, and the padding grows call by call (observed on `path`: 1, 3, 5, 9, 14, then 24
  * leading newlines). It sent `oldText = "\n\n{copy.services.map((service, i) => {\n\n"` for a line
  * that exists in the target file as `        {copy.services.map((service, i) => {`. The anchor was
@@ -1680,7 +1685,7 @@ function stripEdgePadding(text: string): string {
 /**
  * CHEAP CSS STRUCTURAL VALIDATION — local runs only, before bytes hit disk.
  *
- * MEASURED (`run_mwwkjqha_dx9kbb` + repair pass, 2026-11-25): local edits left
+ * MEASURED (`run_example_9f6b8f` + repair pass, 2026-11-25): local edits left
  * `hero.css` with `@keyframes hero-glow` missing its opening brace and
  * `sections.css` with an unclosed bracket; Vite then served a page with no styling.
  * A full parser is not available inside the core, but comments and strings can be
@@ -1723,7 +1728,7 @@ function squashWhitespace(line: string): string {
 /**
  * WHITESPACE-DRIFT FALLBACK (local runs only).
  *
- * MEASURED (`run_mwwlczga_zkjmsn`, 2026-11-25): the local 27B sent
+ * MEASURED (`run_example_de0bbc`, 2026-11-25): the local 27B sent
  * `background: radial-gradient(ellipse at50% 40%…` for a file that contains
  * `at 50% 40%`, so a faithful region was rejected and the model replayed the call
  * until the edit-failure breaker fired. Comparing lines with ALL whitespace removed
@@ -1828,7 +1833,7 @@ function anchorLine(content: string, oldText: string): number {
 /**
  * How much of `oldText` exists anywhere in the file.
  *
- * MEASURED (`run_muyey6p7_rx0p7d` and `run_muyghwiq_s4hsx9`): a model asked to change an existing
+ * MEASURED (`run_example_818155` and `run_example_02260c`): a model asked to change an existing
  * component sent an `oldText` describing a file that has never existed — once an older design, once
  * the imports it was about to write (`@studio-freight/react-lenis`, `react-intersection-observer`).
  * A near-miss and a wholly invented anchor need different corrections, and the line-level count is
@@ -1900,7 +1905,7 @@ async function editFile(
   }
   if (!patchSet.length && ![args.newText, args.new_string, args.newString].some(value => typeof value === "string")) {
     /**
-     * MEASURED (`run_mwwb057n_jrhgx6`, 2026-11-25, task = "fix the website app so it
+     * MEASURED (`run_example_ac4c67`, 2026-11-25, task = "fix the website app so it
      * renders properly, then improve impressiveness"): five calls arrived as complete
      * JSON carrying only {"path","oldText"} with short CSS anchors. Direct llama-server
      * probes return complete arguments, and an earlier run on the same build sent 8/8
@@ -2020,7 +2025,7 @@ async function editFile(
     /**
      * LOCAL LINE-RANGE LENIENCY.
      *
-     * MEASURED (`run_mwwb057n_jrhgx6`, 2026-11-25): the local 27B read hero.css,
+     * MEASURED (`run_example_ac4c67`, 2026-11-25): the local 27B read hero.css,
      * received its sha256, then sent a startLine/endLine edit WITHOUT expectedSha256
      * and repeated the omission — the error told it to use the hash but a small model
      * does not carry that argument reliably. The line range is explicit, bounds are
@@ -2300,7 +2305,7 @@ export function registerFsTools(registry: Registry): void {
   registry.register({
     name: "read_file",
     description:
-      "Read one project file. Raster images return native image content and a byte-identity receipt (not binary text); payload omissions are explicit. The complete text file is returned when it fits the active model request; larger files return complete " +
+      "Read one project file. GLB, PSD/PSB, WAV and BLEND return static metadata without launching apps. Raster images return native image content and a byte-identity receipt (not binary text); payload omissions are explicit. The complete text file is returned when it fits the active model request; larger files return complete " +
       "line sections, the full sha256, byte size, line count, and an exact continuation. Optional line or byte ranges select a known section. " +
       "Read the range you will change before edit_file or append so oldText and expectedSha256 match disk. " +
       "That receipt is the file identity proof — do not re-hash or line-count the same path with run_command.",

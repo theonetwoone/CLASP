@@ -8,6 +8,7 @@ import { runDeepResearch } from "../research/deep-research";
 import { runRenderedResearchWalk } from "../research/rendered-walk";
 import type { Provider } from "../providers/types";
 import { webSearch } from "../research/web-search";
+import { buildDesignResearchPlan } from "../research/design-research-brain";
 import { normalizeResearchGate, ResearchGate } from "../research/hologram";
 import { resolveFetchAllowlist } from "./fetch";
 import { Registry, ToolContext, ToolResult } from "./registry";
@@ -186,29 +187,8 @@ export function registerResearchTools(
       const maxSteps = Number.isFinite(maxStepsRaw)
         ? Math.max(1, Math.min(12, Math.floor(maxStepsRaw)))
         : undefined;
-      /**
-       * FOLLOWING AN OBSERVED EXTERNAL CANDIDATE IS THE POINT OF A GALLERY WALK, SO IT DEFAULTS ON.
-       *
-       * MEASURED (live `run_mus2zgiw_kjzeyo`, the NORDFIX redesign): the only automatic multi-page
-       * loop in the harness was `research_walk`, and it BROKE at the first cross-origin link —
-       * `allowExternal` defaulted to false, so a walk that started on a gallery index stopped exactly
-       * where the useful candidate began and handed back a seed the caller then had to spend another
-       * arc on. The owner's report: *"it looked up recent.design?ref=godly ... but i also need to make
-       * sure it actually then understand how to interpret what it sees and browse around for the
-       * best, not just the first or random thing."*
-       *
-       * The default now follows the run's own configuration rather than a constant:
-       *
-       *  · a GATED run has an explicit approved host list — that list is the user's authority, so
-       *    external following stays off unless asked for, and `allowedHosts` still bounds every hop;
-       *  · an UNGATED run has no such list, and the model already chose the start URL; the walk may
-       *    follow what the page actually offers, still bounded by `maxSteps`, by
-       *    `forbiddenResearchTarget` (no login/submit/checkout/account targets), and by GET-only
-       *    observed links. The tool's own approval prompt states the resolved value before anything
-       *    navigates, so the decision is visible where it is made.
-       *
-       * An explicit `allowExternal` always wins in both directions.
-       */
+      // A gallery walk can follow an observed external candidate when the research policy allows
+      // it.
       const allowExternal =
         typeof args.allowExternal === "boolean" ? args.allowExternal : gate !== "gated";
       const decision = await ctx.approval({
@@ -283,9 +263,7 @@ export function registerResearchTools(
     name: "web_search",
     description:
       "CHEAP discovery: ranked title/url/snippet hits when you lack URLs. " +
-      "Locate only — next: brain-shortlist 2–5 hits that teach THIS ask (drop unrelated), " +
-      "then research_brief (preferred) or fetch_url. " +
-      "Do not jump to browse screenshots from SERP alone; use mode=shot later only if visual craft needs pixels. " +
+      "Shortlist sources that answer the question. Use research_brief or fetch_url for text and browse_page for rendered appearance or interactions. " +
       "Chromium SERP first (Electron), then DDG/Bing HTML fallback. " +
       "In gated mode: propose meaningful hits with research_source_propose, get them approved, " +
       "then research_brief/fetch_url. Search ranking is discovery evidence only; the active model judges relevance.",
@@ -293,6 +271,7 @@ export function registerResearchTools(
       type: "object",
       properties: {
         query: { type: "string", description: "search query" },
+        visualReferences: { type: "boolean", description: "For visual inspiration, also discover live project links on curated design hubs. Omit for documentation. Respect user source restrictions." },
         maxResults: {
           type: "integer",
           description: "max hits (default 8, max 15)",
@@ -304,9 +283,16 @@ export function registerResearchTools(
       const query = String(args.query ?? "").trim();
       const maxRaw = Number(args.maxResults);
       const maxResults = Number.isFinite(maxRaw) ? Math.floor(maxRaw) : 8;
+      const gate = normalizeResearchGate(getGate?.() ?? "ungated");
+      const task = ctx.getTask?.();
       const res = await webSearch(query, {
         maxResults,
         browserSearch: ctx.webSearchBrowser,
+        designTask: ctx.getDesignBrief?.() || task,
+        visualReferences: args.visualReferences === true,
+        discoveryRun: ctx.runId,
+        galleryHosts: gate === "gated" ? await resolveFetchAllowlist({ allowlist, getGate, getRoot }) : allowlist.length ? allowlist : undefined,
+        signal: ctx.signal,
       });
       if (!res.hits.length) {
         return {
@@ -321,7 +307,6 @@ export function registerResearchTools(
           },
         };
       }
-      const gate = normalizeResearchGate(getGate?.() ?? "ungated");
       const hits = res.hits;
       const providerNote =
         res.provider === "chromium"
@@ -334,29 +319,20 @@ export function registerResearchTools(
 
       const lines = hits.map(
         (h, i) =>
-          `${i + 1}.${h.sourceKind === "listing" ? " [LISTING — discovery, not evidence]" : h.sourceKind === "reference" ? " [single-site page]" : ""} ${h.title}\n` +
+          `${i + 1}.${h.sourceKind === "listing" ? " [LISTING — discovery, not evidence]" : h.sourceKind === "reference" ? " [single-site page]" : ""}` +
+          `${h.galleryHost ? " [lead via " + h.galleryHost + "]" : h.fit === "preferred" ? " [curated source]" : ""} ${h.title}\n` +
           `   ${h.url}\n   ${h.snippet || "(no snippet)"}`,
       );
       const listingHits = hits.filter((h) => h.sourceKind === "listing");
-      const minedCandidates = hits.filter(
-        (h) => h.sourceKind === "reference" && /open this candidate/i.test(h.title),
-      );
+      const minedCandidates = hits.filter(h => !!h.galleryHost);
       /**
        * The NEXT line states the discovery rule at the moment the model is holding a hit list — the
        * exact moment the failed NORDFIX run treated a gallery index as its research.
        */
-      const discoveryHint = listingHits.length
-        ? "\n\nNEXT: hits marked [LISTING …] are DISCOVERY SURFACES — they name candidates and are not " +
-          "evidence about any design. Mine them for specific candidate sites, then OPEN 2–4 of those " +
-          "candidates with browse_page (mode=both when the behaviour matters) and for each state the " +
-          "type scale, palette/contrast, layout/grid, how motion behaves, and one verbatim quote from " +
-          "that page. A preview image on an index is not an observation of a design."
-        : minedCandidates.length
-          ? "\n\nNEXT: the hits marked \"open this candidate\" are LIVE SITES mined from the measured " +
-            "gallery indexes. OPEN 2–4 of them with browse_page (mode=both when the behaviour matters) " +
-            "and for each state the type scale, palette/contrast, layout/grid, how motion behaves, and " +
-            "one verbatim quote from that page — a search snippet is not a finding."
-          : "";
+      const discoveryHint = listingHits.length || minedCandidates.length
+        ? "\n\nListings and gallery links are discovery leads. Open relevant candidates with browse_page " +
+          "to inspect appearance or behaviour. Keep the source URL and explain which observed idea fits this brief."
+        : "";
       const gatedHint =
         gate === "gated"
           ? "\n\n(GATED) Propose the best primary sources with research_source_propose, " +
@@ -434,13 +410,13 @@ export function registerResearchTools(
         getRoot,
       });
       const gate = normalizeResearchGate(getGate?.() ?? "ungated");
-      if (gate === "gated" && list.length === 0 && !(urls && urls.length)) {
+      if (gate === "gated" && list.length === 0) {
         return {
           ok: false,
           output: "",
           error:
             "research is GATED with no approved hosts. web_search → research_source_propose → " +
-            "research_source_set_status(approved), then research_brief again (or pass approved seed urls).",
+            "research_source_set_status(approved), then research_brief again.",
         };
       }
       const browseTextFn = ctx.browsePage
@@ -465,12 +441,13 @@ export function registerResearchTools(
         : undefined;
       const brief = await buildResearchBrief({
         question,
+        designTask: ctx.getTask?.(),
         urls,
         maxPages,
         allowlist: list,
         browserSearch: ctx.webSearchBrowser,
         browseTextFn,
-        expandThinSeeds: true,
+        expandThinSeeds: false,
       });
       if (!brief.ok) {
         return {
@@ -481,20 +458,13 @@ export function registerResearchTools(
         };
       }
       const footer = researchBriefCapsuleFooter(brief.brief, {
-        visualAsk: false,
+        visualAsk: buildDesignResearchPlan(question).active,
         fetchedUrls: brief.fetchedUrls,
         gaps: brief.gaps,
       });
-      const depthNote =
-        brief.pagesFetched < 2 && maxPages >= 2
-          ? "\n\n## DEPTH WARNING\nOnly " +
-            brief.pagesFetched +
-            " page(s) yielded evidence. Call research_brief again with more related urls " +
-            "(catalog seeds or SERP primaries) or browse_page/fetch_url a second primary before inventing."
-          : "";
       return {
         ok: true,
-        output: brief.brief + footer + depthNote,
+        output: brief.brief + footer,
         data: {
           pagesFetched: brief.pagesFetched,
           hits: brief.hits,
@@ -574,12 +544,12 @@ export function registerResearchTools(
       const urls = mergedUrls.length ? mergedUrls : undefined;
       const list = await resolveFetchAllowlist({ allowlist, getGate, getRoot });
       const gate = normalizeResearchGate(getGate?.() ?? "ungated");
-      if (gate === "gated" && list.length === 0 && !(urls && urls.length)) {
+      if (gate === "gated" && list.length === 0) {
         return {
           ok: false,
           output: "",
           error:
-            "deep research is GATED with no approved hosts. Approve sources first or pass approved seed URLs.",
+            "deep research is GATED with no approved hosts. Approve sources first.",
         };
       }
       const browseTextFn = ctx.browsePage

@@ -1,7 +1,6 @@
 /**
  * Design-research brain — ask-anchored routing for frontend/app-design asks.
- * Criterion-first: model picks sources. Catalog hosts are soft hints only when
- * the ask is look/award/gallery-shaped. Backend/debug/plain Q&A stay off.
+ * The brief selects relevant curated leads. The model decides what is useful.
  */
 
 import { isOpenUiAsk } from "../agent/delivery-gate";
@@ -27,6 +26,7 @@ const STYLE_KEYWORDS = [
   "editorial",
   "magazine",
   "glassmorphism",
+  "liquid glass",
   "neumorphism",
   "retro",
   "vintage",
@@ -128,7 +128,9 @@ export interface DesignResearchPlan {
 }
 
 function extractMatches(text: string, candidates: string[]): string[] {
-  return [...new Set(candidates.filter((c) => text.includes(c)))];
+  // Token boundaries keep "performance" from opening forms and "information"
+  // from silently becoming a form-design brief.
+  return candidates.filter(keyword => new RegExp("\\b" + keyword + "\\b", "i").test(text));
 }
 
 function uniqueLimited(values: string[], limit: number): string[] {
@@ -138,7 +140,7 @@ function uniqueLimited(values: string[], limit: number): string[] {
 /**
  * A clone-from-provided-source ask, decided by PROXIMITY rather than by the document as a whole.
  *
- * WHY (MEASURED, `run_mul2q5db_lahoba`, 2026-09-28): the gate used to be two document-wide searches —
+ * WHY (MEASURED, `run_example_a14b02`, 2026-09-28): the gate used to be two document-wide searches —
  * a clone-ish verb ANYWHERE and a source noun ANYWHERE. The owner's 9.4KB redesign brief contains
  * "…rather than trying to reproduce desktop cursor behaviour" and "…left-column-text / right-column-
  * image layout", so it was classified as a clone-from-screenshot ask and the ENTIRE design research
@@ -173,7 +175,10 @@ export function needsFrontendDesignResearch(
 ): boolean {
   const t = String(task ?? "").trim();
   if (!t) return false;
-  if (NON_DESIGN_RE.test(t)) return false;
+  if (/\b(?:no (?:external |web |online )?research|do not (?:browse|research|search the web)|without (?:web |external |online )?research|offline only)\b/i.test(t)) return false;
+  if (/\b(?:don['’]t (?:browse|research|search)|no (?:web|internet|browsing)|use only (?:local|provided)|uden (?:ekstern |online )?(?:research|netadgang)|ingen (?:ekstern |online )?research|søg ikke|brug kun (?:mine|lokale))\b/i.test(t)) return false;
+  // A mixed build may mention a package, API or database while explicitly asking for visual direction.
+  if (NON_DESIGN_RE.test(t) && !/\b(?:art direction|design inspiration|visual references?|redesign|inspirationskilder)\b/i.test(t)) return false;
   const n = Math.max(0, opts?.attachmentCount ?? 0);
   // Attachments / clone-from-shot are the visual source — no gallery mood board.
   if (n > 0 && (isCloneFromReferenceAsk(t, n) || isAttachmentComposeAsk(t, n))) {
@@ -183,14 +188,17 @@ export function needsFrontendDesignResearch(
     return false;
   }
   if (isOpenUiAsk(t)) return true;
+  if (/\b(?:liquid glass|less generic|mindre generisk)\b/i.test(t) && /\b(?:site|page|hjemmeside|design|visual|look|inspiration|redesign|effect)\b/i.test(t)) return true;
   if (DESIGN_NEED_RE.test(t)) return true;
+  if (/\b(?:design|create|make|build|animate|art direct|render|illustrate|inspiration|lav|skab|tegn|design[e]?)\b/i.test(t)
+      && /\b(?:posters?|artwork|animations?|motion graphics?|illustration\w*|title sequence|cover art|brand identity|art direction|3d (?:scene|render)|infographics?|plakat\w*|hjemmeside\w*|brugerflade\w*|visuel\w*|grafik)\b/i.test(t)) return true;
   return false;
 }
 
 /**
  * WHAT THE ASK IS *NOT* — and why this exists.
  *
- * MEASURED (`run_mumg7s2o_asxw79`, 2026-09-29): the NORDFIX brief says *"The goal is not to make NordFix
+ * MEASURED (`run_example_1c0050`, 2026-09-29): the NORDFIX brief says *"The goal is not to make NordFix
  * look like a traditional IT company, agency, SaaS product or futuristic technology brand."* The design
  * brain read the word "saas" and classified the whole ask as `dashboard`, so the served plan read
  * "Intent: dashboard craft research" and shipped dashboard/design-system categories — for a portfolio and
@@ -251,7 +259,7 @@ function inferDesignType(text: string): { designType: string; reason: string; ex
 }
 
 function wantsGalleryCatalog(text: string, styleKeywords: string[]): boolean {
-  if (GALLERY_LOOK_RE.test(text)) return true;
+  if (GALLERY_LOOK_RE.test(text) || /\b(?:less generic|non.generic|distinctive|unique look|less templated|original visual|mindre generisk|særpræg|visuel inspiration)\b/i.test(text)) return true;
   if (/\b(impress(?:ive)?|showcase|best\s+(website|landing|ui))\b/i.test(text) && styleKeywords.length > 0) {
     return true;
   }
@@ -280,10 +288,11 @@ export function buildDesignResearchPlan(
   }
 
   const text = task.toLowerCase();
-  const styleKeywords = extractMatches(text, STYLE_KEYWORDS);
-  const patternKeywords = extractMatches(text, PATTERN_KEYWORDS);
-  const motionKeywords = extractMatches(text, MOTION_KEYWORDS);
-  const accessibilityKeywords = extractMatches(text, ACCESSIBILITY_KEYWORDS);
+  const positiveText = stripNegatedCategories(text).text;
+  const styleKeywords = extractMatches(positiveText, STYLE_KEYWORDS);
+  const patternKeywords = extractMatches(positiveText, PATTERN_KEYWORDS);
+  const motionKeywords = extractMatches(positiveText, MOTION_KEYWORDS);
+  const accessibilityKeywords = extractMatches(positiveText, ACCESSIBILITY_KEYWORDS);
   const inferred = inferDesignType(text);
   const designType = inferred.designType;
   const styleOnly = designType === "style-first";
@@ -291,10 +300,15 @@ export function buildDesignResearchPlan(
   const categories = new Set<DesignResearchCategory>();
   // Every CATEGORY trigger reads the NEUTRALISED ask: a word the brief ruled out must not open a
   // research category (the measured failure was "not a SaaS product" opening dashboards/design-systems).
-  const positiveText = stripNegatedCategories(text).text;
   // Gallery catalog only when look/award/inspiration-shaped — not every open UI ask.
-  if (wantsGalleryCatalog(text, styleKeywords)) {
+  const artwork = /\b(?:poster|artwork|illustration|cover art|art direction|brand identity|title sequence|plakat|grafik|motion graphics?|3d (?:scene|render))\b/i.exec(positiveText);
+  if (artwork || wantsGalleryCatalog(positiveText, styleKeywords)) {
     categories.add("gallery");
+  }
+  // Vague requests for a fresher look benefit from editorial references beyond a gallery's page shells.
+  if (categories.has("gallery") && !styleKeywords.length && !patternKeywords.length &&
+      /\b(?:less generic|non.generic|less templated|mindre generisk)\b/i.test(positiveText)) {
+    categories.add("typography");
   }
   if (patternKeywords.length > 0) categories.add("patterns");
   if (
@@ -308,7 +322,7 @@ export function buildDesignResearchPlan(
     positiveText.includes("color") ||
     positiveText.includes("palette") ||
     positiveText.includes("gradient") ||
-    /#[0-9a-f]{3,8}\b/.test(text)
+    /#[0-9a-f]{3,8}\b/.test(positiveText)
   ) {
     categories.add("color");
   }
@@ -320,20 +334,18 @@ export function buildDesignResearchPlan(
   if (
     designType === "dashboard" ||
     designType === "app-ui" ||
-    positiveText.includes("admin") ||
-    positiveText.includes("saas")
+    /\b(?:admin|dashboard|analytics|saas)\b/.test(positiveText)
   ) {
     categories.add("dashboards");
     categories.add("design-systems");
   }
-  if (designType === "e-commerce" || positiveText.includes("checkout")) {
+  if (designType === "e-commerce" || /\b(?:e-?commerce|storefront|checkout|cart|shop)\b/.test(positiveText)) {
     categories.add("ecommerce");
-    categories.add("forms");
+    if (/\bcheckout\b/.test(positiveText)) categories.add("forms");
   }
   if (
     designType === "form" ||
-    positiveText.includes("signup") ||
-    positiveText.includes("login")
+    /\b(?:signup|login|onboarding|forms?)\b/.test(positiveText)
   ) {
     categories.add("forms");
     categories.add("accessibility");
@@ -343,13 +355,8 @@ export function buildDesignResearchPlan(
   }
 
   const categoryList = [...categories];
-  const routeDetails = getDesignResearchRoutes(categoryList);
-  const preferredDomains = categories.has("gallery")
-    ? getDesignResearchDomains(categoryList, 8)
-    : getDesignResearchDomains(
-        categoryList.filter((c) => c !== "gallery"),
-        8,
-      );
+  const routeDetails = getDesignResearchRoutes(categoryList, positiveText);
+  const preferredDomains = getDesignResearchDomains(categoryList, 8, positiveText);
 
   // Ask-anchored query suggestions (no site: host ritual unless gallery active).
   const topicTerms = uniqueLimited(
@@ -357,16 +364,13 @@ export function buildDesignResearchPlan(
       ...styleKeywords.slice(0, 2),
       ...patternKeywords.slice(0, 2),
       ...motionKeywords.slice(0, 2),
-      designType === "style-first" ? "web design" : designType.replace(/-/g, " "),
+      artwork?.[0] || (designType === "style-first" ? "web design" : designType.replace(/-/g, " ")),
     ],
     5,
   );
   const suggestedQueries: string[] = [];
   if (topicTerms.length) {
     suggestedQueries.push(topicTerms.join(" "));
-  }
-  if (categories.has("gallery") && preferredDomains[0] && topicTerms.length) {
-    suggestedQueries.push(`site:${preferredDomains[0]} ${topicTerms.join(" ")}`.trim());
   }
   if (categories.has("typography") && styleKeywords.length) {
     suggestedQueries.push(
@@ -405,7 +409,12 @@ export function buildDesignResearchPlan(
   };
 }
 
-export function formatDesignResearchPlanForPrompt(plan: DesignResearchPlan): string {
+// Coordinate the plan with requested breadth so guidance for ordinary tasks does not contradict a
+// broader survey.
+export function formatDesignResearchPlanForPrompt(
+  plan: DesignResearchPlan,
+  opts?: { breadthAware?: boolean; breadthFloor?: number },
+): string {
   if (!plan.active) return "";
   const lines = [
     "",
@@ -416,6 +425,10 @@ export function formatDesignResearchPlanForPrompt(plan: DesignResearchPlan): str
     "Do not replace the ask with a generic gallery mood board or an unrelated look you prefer.",
     "Extract TECHNIQUES for craft; invent an ORIGINAL subject for open UI",
     "(do not republish another brand wholesale).",
+    "For visual inspiration, use web_search with visualReferences=true where allowed. Follow the",
+    "vetted leads to their live projects. Check what changes with input, time and screen size.",
+    "Separate observations from implementation hypotheses. Ask what explains the impression,",
+    "how it might work here and what evidence would change that decision. Preserve requested fidelity.",
   ];
   // The ask's own exclusions are requirements. They are stated so the plan cannot quietly research the
   // thing the brief ruled out (the measured failure: "not a SaaS product" became "dashboard research").
@@ -429,25 +442,24 @@ export function formatDesignResearchPlanForPrompt(plan: DesignResearchPlan): str
     lines.push("Ask-anchored search ideas (edit freely):");
     for (const q of plan.suggestedQueries) lines.push(`- ${q}`);
   }
-  // Soft catalog hint only when gallery category is active.
-  if (plan.categories.includes("gallery") && plan.preferredDomains.length) {
-    lines.push(
-      `Optional look-inspiration hosts (soft): ${plan.preferredDomains.slice(0, 5).join(", ")}`,
-    );
+  if (plan.preferredDomains.length) {
+    const groups = plan.routeDetails.map(route => {
+      const hosts = route.domains.filter(host => plan.preferredDomains.includes(host)).slice(0, 2);
+      return hosts.length ? `${route.category} (${hosts.join(", ")})` : "";
+    }).filter(Boolean);
+    lines.push(`Curated leads for this brief — ${groups.join(" · ")}. Choose by relevance and respect the user's source limits.`);
   }
   lines.push(
-    "Deep-read the primary sources the criterion actually needs (search → brief/browse); one source " +
-      "is enough when it settles the claim, and a page count is never the bar.",
+    opts?.breadthAware
+      ? "The ask itself invited research, so breadth is part of the ask: one source is a starting " +
+          `point, not a survey. Open at least ${Math.max(2, opts.breadthFloor ?? 3)} of the candidate ` +
+          "sites it names with browse_page mode=both, and record one transferable relationship per " +
+          "source before composing."
+      : "Deep-read the primary sources the criterion actually needs (search → brief/browse); one source " +
+          "is enough when it settles the claim, and a page count is never the bar.",
     "After useful hits: research_source_propose when gated, then research_brief / browse_page / research_capsule_write.",
-    /**
-     * The owner asked for exactly this loop (2026-09-23): research should be able to "look closer and
-     * navigate the best candidates with the full browser" and "reassess the candidates if it finds some
-     * others were better". A first SERP is not a candidate set, and a text extract of a page's chrome is
-     * not seeing a design — so the loop is stated here rather than left to taste. Its live run had also
-     * settled for an MDN browser-support page as its "reference", which is why the last rule names that
-     * substitution instead of assuming it away.
-     */
-    "Candidates are a LIVE list, not the first page of results: rank what you have against THIS ask, open the best 2–4 of them with browse_page in the FULL browser (screenshots on, plus scroll/hover interactions when the behaviour is the point), and if a later hit fits better, say so and replace the weaker candidate instead of keeping the first ones.",
+    // Use observed details to inform the next visit or implementation decision.
+    "Compare candidates against this brief. Open the strongest relevant examples with browse_page and replace weak leads if better ones emerge. Inspect rendered details when appearance matters and test interactions when behaviour matters. Stop once the evidence resolves the design question.",
     "When the ask is about how something looks, a text-only read of a page is not evidence of its design: report what you actually saw (screenshot or interaction) and name the specific element or behaviour you are taking from it.",
     "A browser-support or API reference (MDN, caniuse, spec pages) is a TECHNIQUE source, never inspiration. If one is useful, say which technique it supports — do not present it as the look you are going for, and do not let it stand in for candidates you have not found.",
   );
@@ -503,27 +515,39 @@ export interface RankedSearchHit {
 }
 
 export interface RankDesignSearchHitsOpts {
-  /** When true (gallery category active), float catalog hosts; otherwise keep SERP order. */
+  /** Opt in only for relevant visual research. */
   reRankToCatalog?: boolean;
+  query?: string;
 }
 
-/** Tag hits; re-rank toward catalog only when gallery look-research is active. */
-export function rankDesignSearchHits(
-  hits: Array<{ title: string; url: string; snippet: string }>,
+/** Preserve explicit off-catalog references. Prefer sources answering the
+ * question, then curated venues, then a different host over a repeated hit. */
+export function rankDesignSearchHits<T extends { title: string; url: string; snippet: string; sourceKind?: string; galleryHost?: string }>(
+  hits: T[],
   preferredDomains: string[],
   opts?: RankDesignSearchHitsOpts,
-): RankedSearchHit[] {
+): Array<T & RankedSearchHit> {
   const ranked = hits.map((h) => {
     const { fit } = assessDesignSourceFit(h.url, preferredDomains);
     return { ...h, fit };
   });
   if (!opts?.reRankToCatalog) return ranked;
-  const order: Record<DesignSourceFit, number> = {
-    preferred: 0,
-    acceptable: 1,
-    plain: 2,
-    unrelated: 3,
-  };
-  ranked.sort((a, b) => order[a.fit] - order[b.fit]);
-  return ranked;
+  const query = stripNegatedCategories(opts.query || "").text.toLowerCase();
+  const terms = [...new Set(query.match(/[\p{L}\p{N}]{3,}/gu) || [])]
+    .filter(term => !/^(?:the|with|for|and|design|inspiration|examples|best|website|sites|page|web|site)$/.test(term)).slice(0, 20);
+  const scores = ranked.map(hit => {
+    const text = new Set((hit.title + " " + hit.snippet).toLowerCase().match(/[\p{L}\p{N}]+/gu) || []);
+    const overlap = terms.filter(term => text.has(term)).length;
+    const preference = hit.fit === "preferred" || hit.galleryHost ? 2 : hit.fit === "acceptable" ? 1 : 0;
+    return { hit, host: normalizeResearchHost(hit.url), score: overlap * 3 + preference };
+  });
+  scores.sort((a, b) => Number(a.hit.sourceKind === "listing") - Number(b.hit.sourceKind === "listing") || b.score - a.score);
+  const seen = new Set<string>();
+  const prioritized = scores.map(row => {
+    const repeated = !!row.host && seen.has(row.host);
+    if (row.host) seen.add(row.host);
+    return { ...row, score: row.score - (repeated ? 2 : 0) };
+  });
+  prioritized.sort((a, b) => Number(a.hit.sourceKind === "listing") - Number(b.hit.sourceKind === "listing") || b.score - a.score);
+  return prioritized.map(row => row.hit);
 }

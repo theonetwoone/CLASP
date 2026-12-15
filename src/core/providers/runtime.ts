@@ -5,6 +5,7 @@ import type { ProviderConfig } from "../config";
 import { resolveContextBudget, estimateMessageEnvelopeTokens } from "../context/request-budget";
 import { claspHome } from "../paths";
 import { readBuildProvenance } from "../kernel/build-provenance";
+import { fitRequestImages } from "../media/image-resize";
 import type {
   ChatMessage,
   ChatOpts,
@@ -93,15 +94,18 @@ function saveObservedFacts(runtimeIdentity: string, facts: RuntimeFactMap): void
 }
 
 function messageHasImage(messages: ChatMessage[]): boolean {
-  return messages.some((message) =>
+  return messages.some((message) => (message.role === "user" || message.role === "tool") && (
     (message.attachments || []).length > 0 ||
-    (message.parts || []).some((part) => part.type === "image"),
+    (message.parts || []).some((part) => part.type === "image")),
   );
 }
 
 function observeFromError(error: string, now: string): Partial<RuntimeFactMap> {
   const facts: Partial<RuntimeFactMap> = {};
-  if (/image|vision|multimodal/i.test(error) && /invalid|unsupported|not support|cannot/i.test(error)) {
+  // An invalid image, corrupt encoding or excessive image size says nothing
+  // about the model's actual capability. Only persist explicit denials.
+  if (/\b(?:model|endpoint|deployment)\b.{0,80}\b(?:does not support|doesn't support|cannot accept)\s+(?:image inputs?|images|vision|multimodal inputs?)\b/i.test(error) &&
+      !/\b(?:size|format|codec|encoding|resolution|dimensions?|limit|bytes|aspect ratio)\b/i.test(error)) {
     facts.vision = { value: false, knowledge: "verified", source: "runtime", observedAt: now };
   }
   if (/tool|function.calling/i.test(error) && /unsupported|not support|cannot.*(?:tool|function)/i.test(error)) {
@@ -165,8 +169,11 @@ export function withRuntimeContract(raw: Provider, config: ProviderConfig, local
   const adapterFacts = caps.facts || {};
   let facts = mergeCapabilityFacts(mergeCapabilityFacts(declared, adapterFacts), loadObservedFacts(runtimeFingerprint));
 
+  const managedQwen = raw.name === "llamacpp" &&
+    /(?:^|[\\/_. -])qwen[-_. ]?4(?:[\\/_. -]|$)/i.test(String(localSlice?.modelPath || config.model));
   const capabilities = () => ({
     ...raw.capabilities(),
+    ...(managedQwen ? {mergedGrid:true} : {}),
     runtimeFingerprint,
     runtimeIdentity: identities.runtimeIdentity,
     buildIdentity: identities.buildIdentity,
@@ -176,7 +183,8 @@ export function withRuntimeContract(raw: Provider, config: ProviderConfig, local
   let last: ProviderRequestReceipt | undefined;
   const guard = (messages: ChatMessage[], tools: ToolSpec[], opts?: ChatOpts) => {
     const inputTokens = estimateMessageEnvelopeTokens(messages, raw.estimateTokens.bind(raw), raw.name);
-    const budget = resolveContextBudget({ provider: raw, tools, currentMessageTokens: inputTokens, requestedOutputTokens: opts?.maxTokens });
+    const budget = resolveContextBudget({ provider: raw, tools, currentMessageTokens: inputTokens,
+      requestedOutputTokens: opts?.maxTokens, outputLimitRecovery: opts?.outputLimitRecovery });
     last = {
       schemaVersion: 1, id: createHash("sha256").update(`${runtimeFingerprint}:${Date.now()}:${Math.random()}`).digest("hex"),
       runtimeFingerprint, provider: raw.name, adapterSchemaVersion: 3,
@@ -195,7 +203,8 @@ export function withRuntimeContract(raw: Provider, config: ProviderConfig, local
   const recordSuccess = (messages: ChatMessage[], tools: ToolSpec[], result: ChatResult) => {
     const now = new Date().toISOString();
     const observed: Partial<RuntimeFactMap> = {};
-    if (messageHasImage(messages) && !(facts.vision?.knowledge === "verified" && facts.vision.value === true)) {
+    if (raw.capabilities().vision && facts.vision?.value !== false && messageHasImage(messages) &&
+        !(facts.vision?.knowledge === "verified" && facts.vision.value === true)) {
       observed.vision = { value: true, knowledge: "verified", source: "runtime", observedAt: now };
     }
     if (tools.length && result.toolCalls.some(call =>
@@ -243,6 +252,7 @@ export function withRuntimeContract(raw: Provider, config: ProviderConfig, local
     ...(raw.resolveReasoning ? { resolveReasoning: raw.resolveReasoning.bind(raw) } : {}),
     lastRequestReceipt: () => last,
     async chat(messages: ChatMessage[], tools: ToolSpec[], opts?: ChatOpts) {
+      if (messageHasImage(messages)) messages = await fitRequestImages(messages, {name:raw.name,capabilities}, opts?.signal);
       const request = guard(messages, tools, opts);
       try {
         const result = await raw.chat(messages, tools, request.opts);
@@ -255,6 +265,7 @@ export function withRuntimeContract(raw: Provider, config: ProviderConfig, local
     },
     ...(raw.streamChat ? {
       async *streamChat(messages: ChatMessage[], tools: ToolSpec[], opts?: ChatOpts) {
+        if (messageHasImage(messages)) messages = await fitRequestImages(messages, {name:raw.name,capabilities}, opts?.signal);
         const request = guard(messages, tools, opts);
         try {
           for await (const event of raw.streamChat!(messages, tools, request.opts)) {

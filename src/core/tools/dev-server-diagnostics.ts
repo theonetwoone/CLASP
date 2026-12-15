@@ -1,6 +1,6 @@
 // DEV-SERVER DIAGNOSTICS.
 //
-// MEASURED (`run_mwwkjqha_dx9kbb`, run 2026-11-25): the model started Vite, then
+// MEASURED (`run_example_9f6b8f`, run 2026-11-25): the model started Vite, then
 // inspected `index.html`. The captured page was visibly broken (unstyled white page),
 // `src/styles/hero.css` had corrupted keyframes, and Vite was printing on every
 // request: `[vite] Internal server error: [postcss] ... hero.css:28:5: Unknown word
@@ -82,6 +82,7 @@ export function readDevServerDiagnostics(
     for (let j = i + 1; j < lines.length && detail.length < 6; j += 1) {
       const next = lines[j].replace(/\s+$/, "").trim();
       if (!next) break;
+      if (!/^\s/.test(lines[j]) && ERROR_LINE_RE.test(next)) break;
       // Continuation lines of a stack/frame are indented; stop at the next top-level log line.
       if (/^(?:20\d\d-|[0-9]{2}:[0-9]{2}:[0-9]{2}|\[|>|VITE|ready in)/.test(next)) break;
       detail.push(next.slice(0, 200));

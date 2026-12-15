@@ -1,0 +1,21 @@
+--- a/src/model/runtime.cpp
++++ b/src/model/runtime.cpp
+@@ -1,3 +1,4 @@
++// Modified for Clasped Lab checkpoint experiments, 2026-12-15.
+ #include "model/runtime.h"
+ 
+ #include "core/device.h"
+@@ -24,6 +25,13 @@
+ }  // namespace
+ 
+ ModelRuntime::ModelRuntime(const RuntimeOptions& options) : options_(options) {
++    // The launcher checks free VRAM before CUDA initialization. Never resize requests.
++    if (options_.max_context < 98304 || options_.max_context > 204800 ||
++        options_.kv != kernels::QsaKvFormat::K8V8 || options_.dense_bf16 ||
++        options_.dflash_dir.empty() || options_.mtp || !options_.loop_dir.empty() ||
++        options_.loop_depth > 1)
++        throw std::invalid_argument("Lab mapped experts require ctx 98304..204800, "
++                                    "DFlash2, FP8 dense, k8v8 and a single pass");
+     if (options_.prefill_chunk < dims::kMaxStepTokens ||
+         options_.prefill_chunk % dims::kMaxStepTokens != 0) {
+         throw std::invalid_argument("prefill_chunk must be a positive multiple of " +

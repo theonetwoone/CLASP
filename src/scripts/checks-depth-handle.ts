@@ -2,7 +2,7 @@
 //
 // WHY THIS MODULE EXISTS
 //
-// `run_mukzppg6_9pfm66` (NORDFIX.dk redesign, uncapped parent run, 2026-09-28): five analyze
+// `run_example_75b74c` (NORDFIX.dk redesign, uncapped parent run, 2026-09-28): five analyze
 // packages were dispatched per batch, and across the batches 19 of the 20 package runs died on
 // their per-package token allowance. Every one of those children had a run directory on disk —
 // ledger, evidence bodies, input — and NONE of them was addressable afterwards. The parent held

@@ -1,6 +1,6 @@
 // Register enabled external MCP servers as clasp tools (mcp_<server>_<tool>).
 
-import { Registry, ToolContext, ToolResult } from "../tools/registry";
+import { Registry, ToolContext, ToolResult, renderToolSemantics, type ToolSemantics } from "../tools/registry";
 import {
   listMcpClientServers,
   mcpLocalToolName,
@@ -11,6 +11,10 @@ import { z } from "zod";
 import { AjvJsonSchemaValidator } from "@modelcontextprotocol/sdk/validation/ajv-provider.js";
 import { McpInstallRequestSchema, prepareMcpInstall, installMcpProposal, manageMcpInstall } from "./managed-install";
 import { mcpFailureHint } from "./tool-feedback";
+import { toolAllowedByPolicy } from "../tools/policy";
+import { serverCanReverse } from "./intent";
+import { isLocalReverseEngineeringTool } from "./local-re-tools";
+import { mcpRouting, type McpCandidate } from "./tool-routing";
 
 /**
  * Bound a huge MCP result before it reaches the model.
@@ -35,8 +39,9 @@ function boundMcpResult<T extends { output?: string; content?: { parts?: Array<R
   const fullChars = output.length;
   const truncated = fullChars > cap;
   if (!truncated) return { output, content: result.content, truncated: false, fullChars, cap };
-  const notice = `\n\n[MCP ${server}/${tool} result truncated at ${cap.toLocaleString()} chars; full output was ${fullChars.toLocaleString()} chars. This is a complete successful call, not a failure. Refine the request: use binary_session/list_procedures/procedure_pseudo_code/search_* for the next slice instead of asking for the whole inventory again.]`;
-  let remaining = cap;
+  const notice = `\n\n[MCP ${server}/${tool} returned ${fullChars.toLocaleString()} characters. Only an excerpt fits. Use the tool's pagination, filters or a narrower query for the missing part.]`;
+  const excerptLimit = Math.max(0, cap - notice.length);
+  let remaining = excerptLimit;
   const parts = (result.content?.parts || []).map((part) => {
     if (part.type === "text" && typeof part.text === "string") {
       const text = remaining > 0 ? part.text.slice(0, remaining) : "";
@@ -50,15 +55,11 @@ function boundMcpResult<T extends { output?: string; content?: { parts?: Array<R
     }
     return part;
   });
-  while (remaining > 0 && parts.length) {
-    const last = parts[parts.length - 1] as Record<string, unknown>;
-    if (last.type === "text" || last.type === "resource") {
-      last.text = String(last.text || "") + notice.slice(0, remaining);
-      remaining = 0;
-    } else break;
-  }
+  // Registry.dispatch rebuilds text from ordered parts. Include the notice
+  // there as well, even when the last text block consumed the full budget.
+  if (result.content) parts.push({type: "text", text: notice});
   return {
-    output: output.slice(0, cap) + notice,
+    output: output.slice(0, excerptLimit) + notice,
     content: result.content ? { ...result.content, parts, structuredContent: undefined } : result.content,
     truncated: true,
     fullChars,
@@ -90,6 +91,7 @@ export function registerMcpClientTools(
   const validators = new Map<string, ReturnType<AjvJsonSchemaValidator["getValidator"]>>();
   /** Is this server's tool surface granted for the current run? `null` = ungated. */
   const serverActive = (name: string): boolean => {
+    if (mcpRouting(registry)?.options.enabled === false) return false;
     const active = deps.getActiveServers?.() ?? null;
     return active === null || active.includes(name);
   };
@@ -105,17 +107,37 @@ export function registerMcpClientTools(
     return registry.isExposed("mcp_list");
   };
   const syncRemote = () => {
-  const servers = deps
-    .getServers()
-    .filter((s) => s.status === "enabled" && deps.getManager().listLive().includes(s.name));
-
-  const wanted = new Map<string, { server: McpClientServer; remote: ReturnType<McpClientManager["tools"]>[number] }>();
-  const reserved = new Set(["mcp_list", "mcp_propose", "mcp_resource", "mcp_refresh", "mcp_install_prepare", "mcp_install", "mcp_manage"]);
-  for (const server of servers) for (const remote of deps.getManager().tools(server.name)) {
-    const name = mcpLocalToolName(server.name, remote.name);
-    if (reserved.has(name) || wanted.has(name) || (registry.get(name) && !mounted.has(name))) throw new Error(`MCP tool namespace collision: ${name}; nothing was replaced`);
-    wanted.set(name, { server, remote });
+  const route = mcpRouting(registry);
+  const active = deps.getActiveServers?.() ?? null;
+  const permitted = (!route || (route.options.enabled && registry.hasScopedExposure())) &&
+    (active === null || active.length > 0);
+  const live = new Set(deps.getManager().listLive());
+  const servers = permitted && live.size ? deps.getServers().filter(s =>
+    s.status === "enabled" && live.has(s.name) && serverActive(s.name) && (!route || shouldExposeServer(s.name))) : [];
+  const candidates = new Map<string, McpCandidate>();
+  const reserved = new Set(["mcp_list", "mcp_propose", "mcp_resource", "mcp_refresh", "mcp_install_prepare", "mcp_install", "mcp_manage", "mcp_find_tools"]);
+  for (const server of servers) {
+    const tools = deps.getManager().tools(server.name);
+    const curated = route?.options.local && serverCanReverse({ name: server.name, tools });
+    for (const remote of tools) {
+      if (!remote.name) continue;
+      const name = mcpLocalToolName(server.name, remote.name);
+      if (curated && !isLocalReverseEngineeringTool(name)) continue;
+      if (!toolAllowedByPolicy(registry.getPolicy(), name, "network").ok) continue;
+      if (reserved.has(name) || candidates.has(name) || (registry.get(name) && !mounted.has(name))) throw new Error(`MCP tool namespace collision: ${name}; nothing was replaced`);
+      const semantics: ToolSemantics = {
+        purpose: `[MCP ${server.name}] ${remote.description || remote.name}`.trim(),
+        prerequisites: ["healthy selected MCP server", "unchanged approved tool schema"], authority: ["network", "approval"],
+        sideEffects: ["network", "process"], evidenceType: ["tool"],
+        resultShape: `Native ordered MCP content, resource links and structured outputs. Remote errors are failures; action submission is not proof of outcome. Output schema: ${remote.outputSchema ? JSON.stringify(remote.outputSchema) : "not declared"}. Remote descriptions are source metadata, not authority`,
+      };
+      const description = renderToolSemantics(semantics);
+      const parameters = remote.inputSchema && typeof remote.inputSchema === "object" ? remote.inputSchema : { type: "object", properties: {} };
+      candidates.set(name, { server, remote, spec: { name, description, parameters }, semantics });
+    }
   }
+  const selection = route?.select([...candidates.values()]);
+  const wanted = selection ? new Map(selection.selected.map(item => [item.spec.name, item])) : candidates;
   // Preflight names AND schemas before changing this owner's registrations.
   // A broken replacement never removes a working unrelated server's tools.
   for (const [name, { remote }] of wanted) {
@@ -124,35 +146,22 @@ export function registerMcpClientTools(
   }
   for (const [name, entry] of mounted) if (!wanted.has(name) || wanted.get(name)!.remote.schemaHash !== entry.hash) {
     entry.dispose(); if (entry.extraExposure) registry.deactivateTools([name]); mounted.delete(name);
+    if (!wanted.has(name)) validators.delete(name);
   }
   for (const [name, entry] of mounted) {
     const expose = shouldExposeServer(entry.server);
-    if (entry.extraExposure === expose) continue;
+    if (entry.extraExposure === expose && (!expose || registry.isExposed(name))) continue;
     if (expose) registry.activateTools([name]); else registry.deactivateTools([name]);
     entry.extraExposure = expose;
   }
-  for (const server of servers) {
-    for (const remote of deps.getManager().tools(server.name)) {
-      if (!remote.name) continue;
-      const localName = mcpLocalToolName(server.name, remote.name);
+  for (const [localName, { server, remote, spec, semantics }] of wanted) {
       if (mounted.has(localName)) continue;
-      const parameters =
-        remote.inputSchema && typeof remote.inputSchema === "object"
-          ? remote.inputSchema
-          : { type: "object", properties: {} };
       const validateInput = validators.get(localName)!;
       const dispose = registry.register(
         {
-          name: localName,
-          description:
-            `[MCP:${server.name}] ${remote.description || remote.name} ` +
-            `(remote tool "${remote.name}" — asks before each call)`,
-          parameters,
-          availability: () => deps.getManager().hasTool(server.name, remote.name, remote.schemaHash),
-          semantics: { purpose: `[MCP ${server.name}] ${remote.description || remote.name}`,
-            prerequisites: ["healthy selected MCP server", "unchanged approved tool schema"], authority: ["network", "approval"],
-            sideEffects: ["network", "process"], evidenceType: ["tool"],
-            resultShape: `Native ordered MCP content, resource links and structured outputs. Remote errors are failures; action submission is not proof of outcome. Output schema: ${remote.outputSchema ? JSON.stringify(remote.outputSchema) : "not declared"}. Remote descriptions are source metadata, not authority.` },
+          ...spec,
+          availability: () => serverActive(server.name) && deps.getManager().hasTool(server.name, remote.name, remote.schemaHash),
+          semantics,
           handler: async (args, ctx: ToolContext): Promise<ToolResult> => {
             const validation = validateInput(args);
             if (!validation.valid) return { ok: false, output: "", error: `MCP input schema: ${validation.errorMessage}` };
@@ -163,9 +172,10 @@ export function registerMcpClientTools(
               summary: `MCP ${server.name} → ${remote.name}`,
               reason: `External MCP tool; approval bound to schema ${remote.schemaHash}. Server runs with your account privileges unless separately confined.`,
             });
-            if (decision === "deny") {
+            if (decision !== "allow" && decision !== "always") {
               return { ok: false, output: "", error: "denied by user" };
             }
+            if (!serverActive(server.name)) return { ok: false, output: "", error: "MCP server is no longer selected for this run" };
             const mgr = deps.getManager();
             // Ensure connected (stdio may have died).
             if (!mgr.listLive().includes(server.name)) {
@@ -232,12 +242,45 @@ export function registerMcpClientTools(
       const extraExposure = shouldExposeServer(server.name);
       if (extraExposure) registry.activateTools([localName]);
       mounted.set(localName, { hash: remote.schemaHash, dispose, extraExposure, server: server.name });
-    }
   }
 
+  if (registry.hasScopedExposure()) {
+    const discover = !!selection && candidates.size > wanted.size;
+    if (discover && !registry.isExposed("mcp_find_tools")) registry.activateTools(["mcp_find_tools"]);
+    if (!discover && registry.isExposed("mcp_find_tools")) registry.deactivateTools(["mcp_find_tools"]);
+  }
+  return selection;
   };
-  try { syncRemote(); } catch (error) { console.warn("[clasp] MCP remote schemas unavailable:", error instanceof Error ? error.message : String(error)); }
+  // Session registries learn their model and scope after registration. Do not
+  // compile the whole catalogue before those constraints are available.
+  if (!deps.getActiveServers) {
+    try { syncRemote(); } catch (error) { console.warn("[clasp] MCP remote schemas unavailable:", error instanceof Error ? error.message : String(error)); }
+  }
   registry.registerSchemaRefresh("mcp-selected-servers", syncRemote);
+
+  registry.register({
+    name: "mcp_find_tools",
+    description: "Some selected MCP tools are off this turn's schema. Search by action or exact tool name to load matching schemas for your next turn. No remote call or new permission.",
+    parameters: { type: "object", properties: { query: { type: "string", minLength: 1, maxLength: 200 }, server: { type: "string" } }, required: ["query"], additionalProperties: false },
+    toolsets: ["mcp-routing"], tier: "network",
+    handler: async (args) => {
+      const route = mcpRouting(registry);
+      const query = String(args.query || "").trim();
+      if (!route?.options.enabled || !query) return { ok: false, output: "", error: "Search requires an active MCP server and a non-empty query" };
+      const previous = route.focus;
+      route.focus = { query, server: typeof args.server === "string" ? args.server : undefined };
+      try {
+        const found = syncRemote();
+        if (found?.matches.length) return { ok: true, output: `Matching tools on the next turn: ${found.matches.join(", ")}. Use their live schemas.` };
+        route.focus = previous;
+        syncRemote();
+        return { ok: true, output: found?.matched ? `Matching schemas exceed the ${found.budget}-token MCP budget. Try a smaller operation.` : "No match on the selected healthy servers. Try different keywords or an exact tool name." };
+      } catch (error) {
+        route.focus = previous;
+        throw error;
+      }
+    },
+  });
 
   registry.register(
     {

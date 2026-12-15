@@ -1,0 +1,13 @@
+# Clasped vision rotary coordinates
+
+These three CUDA compilation units overlay the pinned QWEngine QSA kernels. Run `build.cmd` to build the objects for SM89 with the project's private Windows CUDA toolchain. The build references the adjacent QWEngine checkout. Preserve its license and NOTICE with a distribution. `check.cmd` compiles the CPU-only coordinate checks with MSVC.
+
+Link `qk_norm_rope.cu.obj`, `kv_append.cu.obj` and `indexer.cu.obj` before the stock QSA archive. Omit their original counterparts if the link uses individual objects. The global C++ entry point in `vision_grid.h` is `clasp_set_visual_grid(const int*, int, const int*, int)`. Call on the worker's active CUDA device after the preceding request has finished and before launching any new prefill, decode or graph capture. The worker must serialize requests sharing a CUDA context. Pass count zero on text requests. The caller owns prompt/image identity and must prevent cache reuse across different images with the same placeholder IDs.
+
+Only the integer input to the original rotary sine/cosine changes. Physical KV, page selection, prefix offsets and PLE history remain on the physical sequence. The unfused and K8V8 fused paths use the same phase map. The indexer already calls the helper with physical query positions and group-start positions for compressed keys, including groups spanning a chunk boundary. Replaying a captured graph reads current constant data from each translation unit. There is no temporary device pointer or dependency on graph capture of host arrays.
+
+For an image of pre-merge patch dimensions H by W, require the sequence 248053, H/2 × W/2 repetitions of 248056, then 248054. Rows and columns below refer to the merged grid. The first image patch starts at logical position s. Cell (i,j) has axes (s,s+i,s+j). The end delimiter receives s+max(rows,columns). Each of the 32 NeoX rotation pairs uses axis pair mod 3, giving the checkpoint's interleaved [11,11,10] split. Positions beyond the final image use the accumulated delta.
+
+The implementation follows [Qwen4's text rotary, compressed-key and image position logic](https://github.com/huggingface/transformers/blob/main/src/transformers/models/qwen4_moe/modeling_qwen4_moe.py). The separate Qwen3 DFlash2 draft rotates its own 1D positions. Target verification uses the patched QSA paths.
+
+The host checks compare 240 generated layouts with independent dense coordinates (15,440,608 pair comparisons), all 1,048,576 text-only physical offsets and nine invalid grids. GPU scores, end-to-end image understanding and speed require live worker tests.

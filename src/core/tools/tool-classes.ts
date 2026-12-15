@@ -155,7 +155,7 @@ export const NETWORK_READ_OBSERVATION_REVERT_ENV = "CLASP_REVERT_NETWORK_READ_OB
  * A READ ACROSS THE NETWORK IS STILL A READ — MEASURED, and it cost a research turn.
  *
  * `browse_page` was deferred after an unrelated `edit_file` in the same batch
- * (`run_mur69b4c_a1i2z0`, 2026-10-02, seq 368): the model waited a whole turn to look at a page whose
+ * (`run_example_1372ea`, 2026-10-02, seq 368): the model waited a whole turn to look at a page whose
  * URL no workspace mutation can invalidate. The rule that dropped it was written for calls whose
  * JUDGEMENT depends on pre-mutation state — a `run_command` build against half-applied changes, a
  * `memory_write` conclusion — and it kept every call with a `network` effect.

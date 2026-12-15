@@ -102,7 +102,7 @@ function renderResult(result: DelegatedTaskResult): string {
   //
   // The provenance is not decoration. Saying "1/N of the run" for an allowance that was
   // derived from the package's own units is a false claim about the RUN's budget, and it was
-  // read as one: MEASURED (`run_mukzppg6_9pfm66`, 2026-09-28) — a run configured with no
+  // read as one: MEASURED (`run_example_75b74c`, 2026-09-28) — a run configured with no
   // token cap at all was told its three packages each had "budget 135,000 (1/3 of the run)",
   // and the parent's own progress record concluded "the run token budget already stopped
   // three delegated packages" and "fan-out is not available", then checkpointed the run
@@ -215,7 +215,7 @@ export function delegatedResultAccepted(result: DelegatedTaskResult): boolean {
  * never at a call site — the same shape every other switch in this repo uses, so the checks
  * cannot drive the reverted world by accident.
  *
- * MEASURED (live user run `run_muranob0_q2rz6x`, 2026-10-02T18:28:48Z, batch 1 of the NORDFIX
+ * MEASURED (live user run `run_example_283da0`, 2026-10-02T18:28:48Z, batch 1 of the NORDFIX
  * redesign): `b1_pkg2` FINISHED and was verified (113,481 tokens) and `b1_pkg1` stopped
  * `incomplete` holding 148,658 of its 240,000 allowance (91,342 spent). `delegate_tasks`
  * returned `ok:false` with the single sentence "one or more delegated packages did not finish
@@ -314,7 +314,7 @@ export function batchSettlement(
       cause:
         result.stopReason === "blocked" && result.blocked === true
           ? // The delegation circuit breaker: no child ever ran, so the reason is the host's own refusal
-            // and must be named as such. MEASURED (live run_murejt47_hbk8i1 batch 3): this used to read
+            // and must be named as such. MEASURED (live run_example_1355cf batch 3): this used to read
             // "stopped error" five times over, which the parent could only read as five crashed children.
             `delegation refused before it ran: ${cleanText(result.summary, 200) || "the batch was not bought"}`
           : result.stopReason !== "finished"

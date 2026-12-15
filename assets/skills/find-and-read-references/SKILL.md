@@ -22,8 +22,8 @@ cards it saw. This is enforced: finishing on listings alone is refused, with the
 |---|---|---|
 | **Link-led** (one hop) | many anchors, many **external** hosts | the outbound links are the candidates; open 2–4 of them |
 | **Two-hop** | many anchors, **zero external** — it links to its own entry pages | the candidate link is one level deeper: open an entry page *first* |
-| **Image-led** | many `<img>`, few usable links | there is nothing to crawl — take a screenshot (`mode=shot`) and read it with `image-dna.cjs` |
-| **Nothing readable** | 200 but ~0 anchors, or 403/429 | hand-open in a browser; a zero here is never "no candidates exist" |
+| **Image-led** | many `<img>`, few usable links | there is nothing to crawl — inspect the visible image and describe only what it supports |
+| **Nothing readable** | 200 but ~0 anchors, or 403/429 | record the limit and try another permitted source |
 
 Shapes 1 and 2 are measured mechanically: `classifyResearchSource` reports `candidates` (off-site) and
 `detailLinks` (its own entry pages), and `browse_page` hands you the notice for whichever applies.
@@ -35,14 +35,20 @@ Shapes 1 and 2 are measured mechanically: `classifyResearchSource` reports `cand
    thing, not the right thing.
 2. **Pick venues by artefact kind, not by habit.** Different asks need different venue *types*.
    Two galleries are not two types. See `references/venue-shapes.md`.
-3. **Cross the boundary.** Open candidates. For EACH one record: what it does worth stealing as a
-   principle; its type scale; palette/contrast; layout/grid; how motion behaves (what triggers it,
-   how long); and one verbatim quote from that page.
-4. **Measure, don't admire.** `read.cjs --urls=<source>` for shipped bytes, `image-dna.cjs <shot.png>`
-   for a screenshot. The image tool writes an annotated overlay — **check the boxes against the
-   picture** before trusting the numbers.
-5. **Abstract into elements**, not adjectives: nav? display mass? texture field? repeated items?
-   Compose behaviours (`compose.cjs`), then write the code.
+3. **Follow live leads.** Where allowed, call web_search with visualReferences=true. Follow
+   the source labels to candidate sites. Inspect their own rendered pages with browse_page.
+   Prefer useful differences in approach when results repeat. Keep the actual source URL.
+4. **Read the experience.** Find what draws attention and why. Measure relevant proportions,
+   alignments, type relationships and media cropping against the viewport. Compare widths,
+   entry and settled states, scrolling or input where they matter. Check computed styles,
+   code and current playback when available. Distinguish the effect from its likely cause.
+5. **Transfer the mechanism.** Explain how a relationship shapes perception or use and how
+   it could work with this content. For a fidelity task check against the reference. For
+   inspiration, let the subject determine how far the result should depart. Shared patterns
+   across examples may reflect the sample. They confer no obligation to use or avoid them.
+6. **Test in context.** Compare the intended result with the actual render at the relevant
+   scale and state. Isolate uncertain behavior by changing one input or disabling a layer.
+   If a measurement contradicts the plan, revise the plan and repeat the comparison.
 
 ## Grade every fact
 

@@ -5,7 +5,7 @@
  *
  * The fan-out ledger writer had ONE bar for every criterion — "one result per unit, each quoting
  * the evidence observed in that unit" — and made its question's count the size of everything the
- * run had read. MEASURED (`run_mupvh8g8_7b4ep8`): all 14 `sufficiency.opened` events asked that one
+ * run had read. MEASURED (`run_example_748eca`): all 14 `sufficiency.opened` events asked that one
  * question with the count rising monotonically (12 → 13 → … → 21 → 29), every one `openedBy:"fanout"`,
  * `blocking:false`, `acquisition:"delegate_tasks"` — and `delegate_tasks` was refused five times
  * while all nine packages recorded `run.completed`. So reading a file created a debt, the denominator
@@ -406,7 +406,7 @@ export async function runSufficiencyKindCheck(
   /**
    * (f2) THE OBSERVED FACTS SETTLE A CONTRACT THAT SAYS `unknown` — MEASURED DEFECT, this round.
    *
-   * `run_mur69b4c_a1i2z0` (2026-10-02) was a live-site redesign on the FALLBACK contract
+   * `run_example_1372ea` (2026-10-02) was a live-site redesign on the FALLBACK contract
    * (`usedModel: false`, `workspaceDelivery: "unknown"`). The first version of this classifier sent
    * `unknown` to the per-unit bar, so the run was accounted PER FILE READ and its ledger filled with
    * nine rising-debt entries — "10 unit(s) … reading a unit is not a result" climbing to **18** —
@@ -447,7 +447,7 @@ export async function runSufficiencyKindCheck(
    * TEXT CANNOT SEE REACHABILITY — this is a source contract and is recorded as one. What it CAN
    * guard positionally: the delegate branch is where the resolver is called, the acceptance
    * predicate is the imported one rather than a re-spelling, and the fan-out call site passes BOTH
-   * optional inputs. `run_mupvh8g8_7b4ep8` is the reason each of those is a separate assertion.
+   * optional inputs. `run_example_748eca` is the reason each of those is a separate assertion.
    */
   const fs = await import("fs");
   const path = await import("path");
@@ -471,7 +471,7 @@ export async function runSufficiencyKindCheck(
    * need is still `coverageNow.unanswered`, the resolver is still called from the delegate branch,
    * and that call still precedes the write_file/edit_file branch. What is new is that the closure
    * has a SECOND call site for the measured shape (`delegatedMutation` is false whenever the batch
-   * answered `ok:false`, which is exactly the partial batch `run_muranob0_q2rz6x` bought): the check
+   * answered `ok:false`, which is exactly the partial batch `run_example_283da0` bought): the check
    * below pins that one too, since a closure with one caller cannot resolve what the other needs.
    */
   const coverageImpl = loopSrc.indexOf("const resolveDelegatedBatchCoverage = (): void => {");

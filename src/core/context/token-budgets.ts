@@ -3,11 +3,12 @@
 
 export interface TokenBudgetSettings {
   /**
-   * Max craft files DISTILL will sample. 0 = auto from corpus size (8–96).
+   * Max craft files DISTILL will sample. 0 = auto from corpus size (8–36); manual ceiling 48.
+   * The per-run sampled-character budget (40,000 chars) still bounds total input when raised.
    */
   distillSampleBudget: number;
   /**
-   * Max family-note coverage batches. 0 = auto from sample budget (1–12).
+   * Max family-note coverage batches. 0 = auto from sample budget (1–8).
    */
   distillMaxBatches: number;
   /**
@@ -51,8 +52,8 @@ export function normalizeTokenBudgets(raw?: unknown): TokenBudgetSettings {
     return Number.isFinite(v) ? v : fallback;
   };
   return {
-    distillSampleBudget: clamp(Math.floor(num("distillSampleBudget", 0)), 0, 120),
-    distillMaxBatches: clamp(Math.floor(num("distillMaxBatches", 0)), 0, 16),
+    distillSampleBudget: clamp(Math.floor(num("distillSampleBudget", 0)), 0, 48),
+    distillMaxBatches: clamp(Math.floor(num("distillMaxBatches", 0)), 0, 8),
     researchServeTokens: clamp(Math.floor(num("researchServeTokens", 700)), 200, 4000),
     researchBriefMaxPages: clamp(Math.floor(num("researchBriefMaxPages", 5)), 1, 8),
     researchCapsuleEnactChars: clamp(
@@ -82,12 +83,12 @@ export function resolveDistillCoverage(
 ): { sampleBudget: number; coverageBatches: number; mode: "auto" | "manual" } {
   const sampleBudget =
     budgets.distillSampleBudget > 0
-      ? clamp(budgets.distillSampleBudget, 8, 120)
-      : clamp(autoSampleBudget, 8, 120);
+      ? clamp(budgets.distillSampleBudget, 8, 48)
+      : clamp(autoSampleBudget, 8, 48);
   const coverageBatches =
     budgets.distillMaxBatches > 0
-      ? clamp(budgets.distillMaxBatches, 1, 16)
-      : clamp(autoBatches, 1, 16);
+      ? clamp(budgets.distillMaxBatches, 1, 8)
+      : clamp(autoBatches, 1, 8);
   const mode =
     budgets.distillSampleBudget > 0 || budgets.distillMaxBatches > 0 ? "manual" : "auto";
   return { sampleBudget, coverageBatches, mode };

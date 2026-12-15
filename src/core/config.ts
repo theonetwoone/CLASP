@@ -6,6 +6,7 @@ import * as fs from "fs";
 import * as path from "path";
 
 import { claspHome } from "./paths";
+import { desktopRuntime } from "./integrations/clasped";
 import {
   normalizeToolAccessLevel,
   normalizeToolPolicy,
@@ -30,7 +31,7 @@ import {
   profileFor,
   type ProviderProfiles,
 } from "./provider-profiles";
-import { getProviderApiKey, migrateLegacyHfToken, resolveAndMigrateApiKey } from "./secure-secrets";
+import { getProviderApiKey, migrateLegacyHfToken, resolveAndMigrateApiKey, isRuntimeCredential } from "./secure-secrets";
 import {
   DEFAULT_REASONING_CONFIG,
   EmbeddingConfigSchema,
@@ -209,8 +210,24 @@ export interface ClaspConfig {
    * 0 = no cap. Distinct from per-call max_tokens / context window.
    */
   maxRunTokens?: number;
-  /** Absolute path to an expectations/baseline corpus (read-only for the agent). */
+  /** Absolute path to an expectations/baseline corpus (read-only for the agent).
+   *  For a git baseline this holds the effective local corpus path: the shallow clone
+   *  (plus selected subfolder) under ~/.clasp/baseline-cache — so every existing
+   *  consumer (compiler expectations, baseline_* tools, distill, estimates) reads it
+   *  like a folder. */
   baselineDir?: string;
+  /**
+   * Where the baseline corpus comes from: a local folder (default) or a git repository
+   * (the user's own or someone else's public repo). When "git", the repo is shallow-cloned
+   * cached under ~/.clasp/baseline-cache and baselineDir points at the clone (or its subfolder).
+   */
+  baselineSource?: "local" | "git";
+  /** Git repository URL for the baseline corpus (https/ssh/file URL, owner/repo, or git@host:owner/repo). */
+  baselineGitUrl?: string;
+  /** Optional branch, tag or commit for the git baseline ("" = remote default branch). */
+  baselineGitRef?: string;
+  /** Optional subfolder inside the git repo to use as the corpus root. */
+  baselineGitSubdir?: string;
   /**
    * Soft research bias for runs (overridable per RUN).
    * auto = model judges when to probe; eager = prefer research when unsure; off = no bias block.
@@ -358,6 +375,7 @@ export const DEFAULT_CONFIG: ClaspConfig = {
   fetchAllowlist: [],
   maxIterations: 60,
   maxRunTokens: 0,
+  baselineSource: "local",
   researchStance: "auto",
   adaptiveTaskLoop: true,
   selfImproveMode: "auto",
@@ -516,7 +534,50 @@ function stripProviderApiKeys(obj: Record<string, unknown>): boolean {
   return changed;
 }
 
+export const RUNTIME_ENDPOINT = "http://127.0.0.1:18084/v1";
+export const RUNTIME_TEMPORARY_NOTICE =
+  "Clasped is temporary. Restore the saved provider from Models before editing its connection.";
+
+export function activeRuntimeProfile(): string | undefined {
+  return desktopRuntime()?.id || (process.env.CLASP_RUNTIME_SESSION ? process.env.CLASP_RUNTIME_PROFILE || undefined : undefined);
+}
+
+/** Partial forms can lose the endpoint or change the model independently. Neither
+ * value should enter a hosted provider profile or be sent to a different server. */
+export function usesRuntimeConnection(p?: Partial<ProviderConfig> | null): boolean {
+  if (!p) return false;
+  if (isRuntimeCredential(p.apiKey)) return true;
+  const profile = activeRuntimeProfile();
+  if (p.provider && String(p.provider).trim().toLowerCase() !== "openai") return false;
+  if (profile && String(p.model || "").trim() === profile) return true;
+  try {
+    const url = new URL(String(p.baseUrl || ""));
+    return url.port === "18084" && ["127.0.0.1", "localhost", "[::1]"].includes(url.hostname);
+  } catch { return false; }
+}
+
+export function assertPersistableProvider(p?: Partial<ProviderConfig> | null): void {
+  if (usesRuntimeConnection(p)) throw new Error(RUNTIME_TEMPORARY_NOTICE);
+}
+
 function writeConfigFile(file: string, patch: Partial<ClaspConfig>): void {
+  // A full settings snapshot may contain the local overlay alongside unrelated
+  // edits. Persist those edits while keeping both saved providers untouched.
+  const safe: Partial<ClaspConfig> & { runtimeProfile?: string } = { ...patch };
+  delete safe.runtimeProfile; // transient getConfig() presentation metadata
+  for (const role of ["provider", "planProvider", "taskAuditProvider", "architectProvider", "peelJudgeProvider"] as const) {
+    if (usesRuntimeConnection(safe[role])) delete safe[role];
+  }
+  const openai = safe.providerProfiles?.openai;
+  const runtime = activeRuntimeProfile();
+  if (openai && runtime && (usesRuntimeConnection({ model: openai.lastModel, baseUrl: openai.baseUrl }) ||
+      openai.recentModels?.includes(runtime) || openai.availableModels?.includes(runtime))) {
+    safe.providerProfiles = { ...safe.providerProfiles };
+    delete safe.providerProfiles.openai;
+    if (!Object.keys(safe.providerProfiles).length) delete safe.providerProfiles;
+  }
+  if (Object.keys(patch).length && !Object.keys(safe).length) return;
+  patch = safe;
   let existing: Record<string, unknown> = {};
   try {
     existing = JSON.parse(fs.readFileSync(file, "utf8")) as Record<string, unknown>;
@@ -526,6 +587,10 @@ function writeConfigFile(file: string, patch: Partial<ClaspConfig>): void {
   const merged = deepMerge(existing, patch as Record<string, unknown>) as Record<string, unknown>;
   // Allow clearing baselineDir with empty string / undefined.
   if ("baselineDir" in patch && !patch.baselineDir) delete merged.baselineDir;
+  // Same for the git baseline fields: an empty string in the patch means "unset".
+  for (const key of ["baselineGitUrl", "baselineGitRef", "baselineGitSubdir"] as const) {
+    if (key in patch && !patch[key]) delete merged[key];
+  }
   // A llama run preset replaces the optional sampling slice. A thinking
   // preset can intentionally omit a penalty used by its no-think sibling
   // (for example Qwen presence_penalty=1.5). Treat an explicitly-present
@@ -586,9 +651,37 @@ export function saveBaselineDirEverywhere(
   saveGlobalConfig({ baselineDir: value });
 }
 
+/**
+ * Persist the baseline SOURCE (local folder or git repo) to project + global config.
+ *
+ * The git fields and the effective local corpus path travel together: when switching to
+ * git, the engine syncs the clone first and passes the clone/subfolder path as baselineDir;
+ * when switching back to local, empty git strings delete the old fields (writeConfigFile
+ * treats "" as unset). A fresh project folder inherits the global source just like before.
+ */
+export function saveBaselineSourceEverywhere(
+  projectRoot: string,
+  patch: {
+    baselineSource?: "local" | "git" | "";
+    baselineDir?: string;
+    baselineGitUrl?: string;
+    baselineGitRef?: string;
+    baselineGitSubdir?: string;
+  },
+): void {
+  const value: Partial<ClaspConfig> = {};
+  if ("baselineSource" in patch) value.baselineSource = patch.baselineSource === "git" ? "git" : "local";
+  if ("baselineDir" in patch) value.baselineDir = patch.baselineDir?.trim() || undefined;
+  if ("baselineGitUrl" in patch) value.baselineGitUrl = (patch.baselineGitUrl || "").trim();
+  if ("baselineGitRef" in patch) value.baselineGitRef = (patch.baselineGitRef || "").trim();
+  if ("baselineGitSubdir" in patch) value.baselineGitSubdir = (patch.baselineGitSubdir || "").trim();
+  saveProjectConfig(projectRoot, value);
+  saveGlobalConfig(value);
+}
+
 /** Load the effective config for a project root (root may be omitted for
  *  global-only contexts). */
-export function loadConfig(projectRoot?: string): ClaspConfig {
+export function loadConfig(projectRoot?: string, savedSettingsOnly = false): ClaspConfig {
   const globalInput = readJsonFile(globalConfigPath());
   const projectInput = projectRoot
     ? readJsonFile(path.join(projectRoot, ".clasp", "config.json"))
@@ -599,6 +692,8 @@ export function loadConfig(projectRoot?: string): ClaspConfig {
   config = deepMerge(config, projectInput);
   config = deepMerge(config, environmentInput);
   const cfg = config as ClaspConfig;
+  // Baseline source: anything other than explicit "git" behaves as a local folder.
+  cfg.baselineSource = cfg.baselineSource === "git" ? "git" : "local";
   // Normalize the retired adaptive-loop toggle. Old config files remain readable,
   // but no entrypoint may disable the invariant contract/evidence loop.
   cfg.adaptiveTaskLoop = true;
@@ -736,6 +831,32 @@ export function loadConfig(projectRoot?: string): ClaspConfig {
     if (judgeKey) cfg.peelJudgeProvider.apiKey = judgeKey;
   }
   if (hadPlain || migratedHfToken) scrubPersistedApiKeys(projectRoot);
+  // The launcher or the in-app picker supplies these process-local values.
+  // Apply after vault hydration. Never migrate a runtime token into a provider vault.
+  const runtime = activeRuntimeProfile();
+  if (runtime && !savedSettingsOnly) {
+    const managed = desktopRuntime();
+    const contextWindow = managed?.context ?? Number(process.env.CLASP_RUNTIME_CONTEXT);
+    if (!/^qwen4-[a-z0-9-]{1,60}$/.test(runtime) ||
+        !Number.isInteger(contextWindow) || contextWindow < 8192 || contextWindow > 1048576) {
+      throw new Error("Invalid CLASP Runtime profile or context size.");
+    }
+    // Resolve configured specialist defaults against the original provider.
+    // The local session uses the OpenAI transport but has no cloud identity.
+    for (const role of [cfg.planProvider, cfg.taskAuditProvider, cfg.architectProvider, cfg.peelJudgeProvider]) {
+      if (!role?.model) continue;
+      if (!role.provider) role.provider = cfg.provider.provider;
+      if (role.provider === "openai" && cfg.provider.provider === "openai" && !role.baseUrl && cfg.provider.baseUrl) {
+        role.baseUrl = cfg.provider.baseUrl;
+      }
+    }
+    cfg.provider = {
+      provider: "openai", model: runtime, apiKey: "clasp-local",
+      baseUrl: RUNTIME_ENDPOINT, contextWindow,
+      vision: managed?.vision ?? (process.env.CLASP_RUNTIME_VISION === "1"),
+      useServerDefaults: true, toolMode: "auto", thinking: cfg.reasoning?.level !== "off",
+    };
+  }
   return cfg;
 }
 
@@ -760,7 +881,7 @@ export function resolvePlanProviderConfig(config: ClaspConfig): ProviderConfig |
       ? rawName
       : config.provider.provider
   ) as ProviderName;
-  const sameProvider = provider === config.provider.provider;
+  const sameProvider = provider === config.provider.provider && !usesRuntimeConnection(config.provider);
   const savedProfile = profileFor(config.providerProfiles, provider);
   return {
     provider,
@@ -821,7 +942,7 @@ export function resolveTaskAuditProviderConfig(config: ClaspConfig): ProviderCon
       ? rawName
       : config.provider.provider
   ) as ProviderName;
-  const sameProvider = provider === config.provider.provider;
+  const sameProvider = provider === config.provider.provider && !usesRuntimeConnection(config.provider);
   const savedProfile = profileFor(config.providerProfiles, provider);
   const apiKey =
     provider === "llamacpp"
@@ -876,7 +997,7 @@ export function resolveArchitectProviderConfig(config: ClaspConfig): ProviderCon
       ? rawName
       : config.provider.provider
   ) as ProviderName;
-  const sameProvider = provider === config.provider.provider;
+  const sameProvider = provider === config.provider.provider && !usesRuntimeConnection(config.provider);
   return {
     provider,
     model,
@@ -939,7 +1060,7 @@ export function resolvePeelJudgeProviderConfig(config: ClaspConfig): ProviderCon
       ? "llamacpp"
       : String(p.apiKey || "").trim() ||
         getProviderApiKey(provider) ||
-        (provider === config.provider.provider ? String(config.provider.apiKey || "").trim() : "") ||
+        (provider === config.provider.provider && !usesRuntimeConnection(config.provider) ? String(config.provider.apiKey || "").trim() : "") ||
         undefined;
   return {
     provider,

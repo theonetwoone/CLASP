@@ -9,7 +9,7 @@
 A local-first coding harness for people who are tired of an agent saying
 “done” before anything was checked.
 
-[![Latest release](https://img.shields.io/badge/release-0.3.0-E7FF45?style=for-the-badge&labelColor=0c0d0e)](https://github.com/theonetwoone/CLASP/releases/latest)
+[![Latest release](https://img.shields.io/badge/release-0.4.0-E7FF45?style=for-the-badge&labelColor=0c0d0e)](https://github.com/theonetwoone/CLASP/releases/latest)
 [![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11-E7FF45?style=for-the-badge&labelColor=0c0d0e)](#install)
 [![Local first](https://img.shields.io/badge/local--first-llama.cpp%20%2B%20NInfer-E7FF45?style=for-the-badge&labelColor=0c0d0e)](#local-models)
 [![License](https://img.shields.io/badge/license-proprietary%20%C2%B7%20source--available-E7FF45?style=for-the-badge&labelColor=0c0d0e)](LICENSE)
@@ -102,43 +102,27 @@ Classic RUN mode and a full IDE share the same engine, session and memory.
 
 ---
 
-## What’s new in 0.3.0
+## What’s new in 0.4.0
 
-### Install once. Update cleanly.
+### Work from the reference
 
-The Windows installer now discovers an existing CLASP installation and performs
-an **in-place update** instead of creating a second copy. Fresh machines get the
-normal setup flow. Projects and `~/.clasp` data are preserved.
+CLASP can follow a design hub to the actual project and compare rendered evidence with the work in progress. The review distinguishes visible observations from unsupported claims. A user correction can block promotion of a contradicted verification claim into global memory.
 
-### Updates without the scavenger hunt
+### Choose speed, context and image support
 
-- Toggleable **automatic GitHub Releases check** in **SETTINGS → PROJECT → UPDATES**
-- A pulsing **UPDATE** chip in the top bar when a newer release exists
-- **CHECK NOW**, release notes, and **INSTALL UPDATE** in one place
-- The installer repairs Desktop/Start Menu shortcuts, Explorer context menus,
-  PATH, and the `clasp` CLI as part of the update
+The optional [Clasped Windows runtime](clasped/README.md) runs independently or connects to Chat and IDE. It supports Qwen4 35B A3B through three engines. The Abliterated v3 vision worker uses the checkpoint’s own vision tower. Short requests keep all 40 expert layers on the GPU. Longer requests can use 204,800 tokens with four layers mapped to RAM. This build targets the RTX 4090.
 
-### A setup screen that respects your time
+The picker separates text-only profiles from image-capable profiles and reports coding measurements only where available. A 3840 × 2160 screenshot fits a 1 MP input at 1333 × 750. Originals stay intact.
 
-**ESSENTIALS ONLY** is now the default: Project, Main Model, Memory, MCP and
-Updates. Advanced controls stay behind **SHOW ALL SETTINGS**; search still finds
-everything and reveals the right panel.
+### Recover from broken actions
 
-### Models, embeddings and downloads in one place
+The agent checks incomplete streams and malformed tool batches before executing actions. It can retry within the remaining budget. A model that cannot see screenshots gets an explicit evidence limitation.
 
-The **Model Manager** now includes a download center for the llama.cpp runtime,
-local embedding, recommended GGUF, NInfer loop adapter and optional NInfer packs.
-Installed embedding GGUFs are detected automatically, with the active backend
-shown clearly.
+### Update an existing installation
 
-### Stronger license
+Use **Settings → Project → Updates** to enable or disable discovery. Save open work before starting Setup. CLASP 0.4.0 validates the SHA-256 of future installers against the GitHub release asset. Existing 0.3.0 clients use their earlier size check. The installer preserves unrelated files and saves files it replaces in the upgrade recovery folder.
 
-The license now explicitly protects CLASP’s capsule model, abstraction and
-compression layers, memory schemas, evaluation receipts and agent-loop design,
-including a no-training/no-distillation clause and an anti-circumvention clause.
-See [LICENSE](LICENSE).
-
-[Read the full 0.3.0 changelog →](CHANGELOG.md)
+[Read the full 0.4.0 changelog →](CHANGELOG.md)
 
 ---
 
@@ -214,7 +198,7 @@ the sustained rate.
 ### Windows 10 / 11
 
 1. Open the [latest release](https://github.com/theonetwoone/CLASP/releases/latest).
-2. Download **CLASP.Setup.0.3.0.exe**.
+2. Download **CLASP.Setup.0.4.0.exe**.
 3. Run it. Choose an install folder (fresh install) or let it update the existing
    installation in place.
 4. Launch **CLASP**, open **MODELS**, and install or select a model.
@@ -233,7 +217,7 @@ npm run dist
 Outputs:
 
 ```text
-release/CLASP Setup 0.3.0.exe   Windows installer
+release/CLASP Setup 0.4.0.exe   Windows installer
 release/win-unpacked/CLASP.exe  Unpacked app
 ```
 
@@ -278,6 +262,10 @@ quantizations or adapters it runs. Credit belongs to their creators.
 | Component | Creator / source | Used for |
 |---|---|---|
 | **NInfer / NInfer-all** | [iamwavecut (WaveCut)](https://github.com/iamwavecut/ninfer-all) | Optional high-throughput local runtime on port 8090 |
+| **QWEngine and NVFP4** | [satellitedown](https://github.com/satellitedown/qwengine), [Integral Inference](https://huggingface.co/Integral-Inference/Qwen4-35B-A3B-NVFP4), [Abliterated v3](https://huggingface.co/satellitedown/Qwen4-35B-A3B-NVFP4-Abliterated) | Clasped uses a modified engine for Qwen4 vision and adaptive memory placement. See the [notices](clasped/build/THIRD_PARTY_NOTICES.md). |
+| **NInfer for RTX 4090 and Heretic V2** | [spk-c](https://github.com/spk-c/ninfer-all-rtx4090), [SPK1337](https://huggingface.co/SPK1337/Qwen4-35B-A3B-Uncensored-Unsloth-NInfer-v3), [Unsloth](https://huggingface.co/unsloth) | Windows engine builds and vision-enabled NInfer checkpoints |
+| **DFlash2** | [incoai](https://huggingface.co/incoai/Qwen4-35B-A3B-DFlash2) and [RadixArk](https://huggingface.co/RadixArk/Qwen4-35B-A3B-Dflash2) | Speculative decoding in the NVFP4 and Heretic profiles |
+| **Image encoding** | [PyTorch](https://pytorch.org/), [Pillow](https://python-pillow.org/), [Hugging Face safetensors](https://github.com/huggingface/safetensors), [NumPy](https://numpy.org/) | Local preprocessing and vision inference using the Qwen checkpoint |
 | **Looped Qwen4-35B-A3B adapter** | Jason Titus ([sliderforthewin](https://huggingface.co/sliderforthewin/Looped-Qwen4-35B-A3B)), converted and packaged by [WaveCut](https://huggingface.co/WaveCut/Looped-Qwen4-35B-A3B-Adapter-NInfer-v3) | Recurrent-depth adapter (`--loop-adapter`) |
 | **Qwen4 / Qwen3.x / Qwen3-Embedding** | [Qwen team, Alibaba Cloud](https://huggingface.co/Qwen) | Base models and embedding model families |
 | **NInfer Qwen4 packs / Engram** | [WaveCut on Hugging Face](https://huggingface.co/WaveCut) | `.ninfer` model and Engram artifacts, including UD-IQ4_XS and n-gram tables |

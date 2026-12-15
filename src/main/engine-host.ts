@@ -7,6 +7,8 @@ import { app, dialog, ipcMain, BrowserWindow, shell, screen } from "electron";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
+import { randomUUID } from "node:crypto";
+import { pathToFileURL } from "node:url";
 import { normalizeAttachments } from "../core/agent/attachments";
 import { CapsuleRefSchema, GoalIdSchema, IntegrationRpcRequestSchema, RunOptionsSchema } from "../core/kernel/contracts";
 import { integrationManager } from "../core/integrations/manager";
@@ -16,20 +18,21 @@ import { annotateEvent, EngineEvent } from "../core/events";
 import { ApprovalDecision, ApprovalRequest } from "../core/tools/registry";
 import { captureHtmlShots } from "./capture-html";
 import { renderNativeReport } from "./render-report";
-import { browsePageElectron } from "./browse-page";
-import { EngineSession } from "./engine-session";
+import { browsePageElectron, destroyBrowserSession } from "./browse-page";
+import { EngineSession, PREVIEW_DATA_OPEN, PREVIEW_DATA_CLOSE } from "./engine-session";
 import { checkForUpdates, downloadAndInstallUpdate, getUpdateSettings, saveUpdateSettings } from "./update-service";
 import { createDevSelfTestHandler } from "./dev-selftest";
 import { IdeHost } from "./ide-host";
 import { openInAppPreview } from "./preview-window";
 import { openPinterestInspiration } from "./inspiration-picker";
-import { openImageStudio as openImageStudioWindow } from "./image-studio";
+import { closeImageStudio, openImageStudio as openImageStudioWindow } from "./image-studio";
 import { ensureProjectGitRepo } from "../core/tools/git";
 import { clearEnvironmentProbeCache } from "../core/context/environment";
 import { listWorkspaceMentions } from "../core/workspace/mentions";
 import { mcpMentionItems } from "../core/mcp/mentions";
 import {
   closeViewerWindow,
+  isPreviewEditor,
   isViewerWindowOpen,
   openViewerUrl,
   showOrReloadLive,
@@ -37,6 +40,8 @@ import {
   presentViewerWindow,
   pushViewerReasoning,
   reloadViewerWindow,
+  resetViewerProject,
+  resetViewerSession,
   toggleViewerWindow,
 } from "./viewer-window";
 import {
@@ -71,6 +76,38 @@ import {
 } from "./mcp-server";
 
 type RpcParams = Record<string, unknown>;
+
+type PreviewTarget = { projectRoot: string; runId: string };
+type PreviewAction = "draft" | "steer" | "run";
+type PreviewReply = { ok: boolean; action?: PreviewAction; error?: string };
+
+function previewEditText(input: RpcParams): string {
+  const instruction = typeof input.instruction === "string" ? input.instruction.trim() : "";
+  if (!instruction || instruction.length > 12_000) throw new Error("Provide an edit request of up to 12,000 characters.");
+  if (typeof input.context !== "string" || input.context.length > 48_000) throw new Error("Select fewer elements or edits.");
+  let context: unknown;
+  try { context = JSON.parse(input.context); }
+  catch { throw new Error("Invalid selection data. Select the element again."); }
+  if (!context || typeof context !== "object") throw new Error("Missing selection data.");
+  // Keep the user's request separate from quoted page data. Escape characters
+  // that otherwise activate CLASP's textual tool grants or workspace mentions.
+  const quoted = JSON.stringify(context, (key, value) =>
+    /^(?:html|innerHTML|outerHTML|inputValue|formValue|password|cookies?|authorization)$/i.test(key) ? undefined : value)
+    .replace(/@/g, "\\u0040").replace(/\[(?=ENABLE TOOL:|\/?CLASP_PREVIEW_DATA\])/gi, "\\u005b")
+    .replace(/[\u2028\u2029]/g, " ");
+  if (quoted.length > 48_000) throw new Error("Select fewer elements or edits.");
+  const text = instruction + "\n\n" + PREVIEW_DATA_OPEN + quoted + PREVIEW_DATA_CLOSE;
+  if (input.runId && text.length > 8_000) {
+    throw new Error("Live steering is limited to 8,000 characters including selection data. Select fewer changes or shorten the request.");
+  }
+  return text;
+}
+
+function isAppFrame(win: BrowserWindow | null, event: Electron.IpcMainEvent | Electron.IpcMainInvokeEvent): boolean {
+  return !!win && !win.isDestroyed() && event.sender === win.webContents &&
+    event.senderFrame === win.webContents.mainFrame &&
+    win.webContents.getURL().split("#")[0] === pathToFileURL(path.join(app.getAppPath(), "src", "renderer", "index.html")).href;
+}
 
 function parseEmbeddingRelationReceipt(value: unknown):
   | { providerId: string; fingerprint: string; similarity: number }
@@ -285,6 +322,7 @@ export class EngineHost {
       capturePage: captureHtmlShots,
       renderReport: renderNativeReport,
       browsePage: browsePageElectron,
+      releaseRunBrowser: destroyBrowserSession,
       webSearchBrowser: webSearchBrowserElectron,
       getCurrentPreviewPath: () => getLastViewerSession().previewPath,
       openPath: async (target: string) => {
@@ -505,6 +543,7 @@ export class EngineHost {
           // against RUN.json. Exclude ordinary global memory so an unrelated
           // capsule cannot contaminate the treatment or its causal score.
           s.setProjectRoot(blindRoot, { isolateGlobalMemory: true });
+          this.resetSessionSurfaces(true);
           persistRoot(blindRoot);
           // setProjectRoot clears project control. The already-authorized
           // benchmark call may re-arm it only for the validated destination.
@@ -800,7 +839,7 @@ export class EngineHost {
     return this.viewerPresent({ mode: "site", url, title: url, previewPath: "" });
   }
 
-  async viewerOpenWorkspaceFile(relPath: string): Promise<{
+  async viewerOpenWorkspaceFile(relPath: string, resolveOnly = false): Promise<{
     ok: boolean;
     path?: string;
     url?: string;
@@ -820,9 +859,11 @@ export class EngineHost {
       return { ok: false, error: `file not found: ${rel}` };
     }
     try {
-      const url = await httpUrlForProjectFile(abs, root);
+      if (resolveOnly && !/\.(?:html?|xhtml|svg)$/i.test(rel)) return {ok:false,error:"Choose an HTML or SVG file."};
+      const url = await httpUrlForProjectFile(abs, root, true);
+      if (root !== this.session.getProjectRoot()) return {ok:false,error:"Project changed."};
       if (!url) return { ok: false, error: `could not preview ${rel}` };
-      showOrReloadLive(url, rel.replace(/\\/g, "/"));
+      if (!resolveOnly) showOrReloadLive(url, rel.replace(/\\/g, "/"));
       return { ok: true, path: rel.replace(/\\/g, "/"), url };
     } catch (err) {
       return { ok: false, error: err instanceof Error ? err.message : String(err) };
@@ -956,6 +997,11 @@ export class EngineHost {
    */
   private broadcastContextCapsule(reason = "direct"): void {
     const immediate = reason === "result" || reason === "run" || reason === "direct";
+    if (reason === "trailing" && !isContextCapsuleOpen()) return;
+    if (immediate && this.capsulePushTimer) {
+      clearTimeout(this.capsulePushTimer);
+      this.capsulePushTimer = null;
+    }
     const now = Date.now();
     const elapsed = now - this.capsulePushAt;
     if (!immediate && elapsed < EngineHost.CAPSULE_PUSH_INTERVAL_MS) {
@@ -1293,10 +1339,99 @@ export class EngineHost {
   }
 
   registerIpc(): void {
-    ipcMain.handle("clasp:rpc", async (_event, message: { method?: string; params?: RpcParams }) => {
-      const method = String(message?.method ?? "");
-      const params = (message?.params ?? {}) as RpcParams;
+    // Let the same renderer controller own warm-up, modal approvals and event
+    // fan-out for all entry points. Bind one edit to one specific workspace
+    // and run, including the second hop back into runTask or steer.
+    let pending: (PreviewTarget & { id: string; action: PreviewAction; text: string; consumed: boolean }) | null = null;
+    const target = () => {
+      const state = this.session.getState();
+      return { projectRoot: state.projectRoot, running: state.running, runId: state.runId || "" };
+    };
+    const verifyTarget = (expected: PreviewTarget) => {
+      const current = target();
+      if (!current.projectRoot || current.projectRoot !== expected.projectRoot ||
+          current.runId !== expected.runId || current.running !== !!expected.runId) {
+        throw new Error("The project or run changed. Review the current preview before submitting again.");
+      }
+    };
+    ipcMain.handle("clasp:preview-edit-state", (event) => {
+      if (!isPreviewEditor(event)) throw new Error("Open CLASP Live to use the Preview Editor.");
+      return target();
+    });
+    ipcMain.handle("clasp:preview-edit-submit", async (event, input: RpcParams): Promise<PreviewReply> => {
       try {
+        if (!isPreviewEditor(event)) throw new Error("Only CLASP Live can submit preview edits.");
+        if (pending) throw new Error("Another preview edit is being submitted.");
+        const win = this.win;
+        if (!win || win.isDestroyed() || win.webContents.isLoadingMainFrame()) throw new Error("The main CLASP window is unavailable.");
+        if (!input || (input.mode !== "send" && input.mode !== "draft") ||
+            typeof input.projectRoot !== "string" || typeof input.runId !== "string") throw new Error("Invalid preview target.");
+        const { projectRoot, runId } = input;
+        verifyTarget({ projectRoot, runId });
+        const action: PreviewAction = input.mode === "draft" ? "draft" : runId ? "steer" : "run";
+        const request = { id: randomUUID(), projectRoot, runId, action, text: previewEditText(input), consumed: false };
+        const owner = win.webContents;
+        if (owner.getURL().split("#")[0] !== pathToFileURL(path.join(app.getAppPath(), "src", "renderer", "index.html")).href) {
+          throw new Error("The CLASP workspace is not open.");
+        }
+        pending = request;
+        const expiresAt = Date.now() + 30_000;
+        return await new Promise<PreviewReply>(resolve => {
+          const finish = (reply: PreviewReply) => {
+            clearTimeout(timer);
+            owner.removeListener("destroyed", unavailable);
+            owner.removeListener("render-process-gone", unavailable);
+            ipcMain.removeListener("clasp:preview-edit-result", receive);
+            pending = null;
+            resolve(reply);
+          };
+          const unavailable = () => finish({ ok: false, error: "No confirmation from CLASP. Check the task before retrying." });
+          const timer = setTimeout(unavailable, expiresAt - Date.now());
+          const receive = (replyEvent: Electron.IpcMainEvent, id: string, result: PreviewReply) => {
+            if (request.id !== id || !isAppFrame(win, replyEvent) || this.win !== win) return;
+            if (result?.ok !== true || (action !== "draft" && !request.consumed)) {
+              finish({ ok: false, error: String(result?.error || "The edit was not accepted.").slice(0, 1000) });
+              return;
+            }
+            if (action === "draft") {
+              try { if (win.isMinimized()) win.restore(); win.focus(); } catch { /* Draft is already inserted. */ }
+            }
+            finish({ ok: true, action });
+          };
+          ipcMain.on("clasp:preview-edit-result", receive);
+          owner.once("destroyed", unavailable);
+          owner.once("render-process-gone", unavailable);
+          try { owner.send("clasp:preview-edit", { ...request, expiresAt }); }
+          catch { unavailable(); }
+        });
+      } catch (error) {
+        return { ok: false, error: error instanceof Error ? error.message : String(error) };
+      }
+    });
+    ipcMain.handle("clasp:rpc", async (event, message: { method?: string; params?: RpcParams }) => {
+      const method = String(message?.method ?? "");
+      let params = (message?.params ?? {}) as RpcParams;
+      try {
+        if (method.startsWith("clasped") && !isAppFrame(this.win, event)) {
+          throw new Error("Clasped controls require the main desktop window.");
+        }
+        if (params.previewEditId !== undefined) {
+          const edit = pending;
+          if (!edit || edit.id !== params.previewEditId || edit.consumed || !isAppFrame(this.win, event) ||
+              edit.action === "draft" || method !== (edit.action === "run" ? "runTask" : "steer")) {
+            throw new Error("The preview request expired or was already sent.");
+          }
+          verifyTarget(edit);
+          edit.consumed = true;
+          // A fresh run may inherit normal task settings, never attachments,
+          // one-shot permissions, goal continuations or other side effects.
+          params = method === "steer" ? { text: edit.text } : {
+            task: edit.text, planMode: params.planMode, serveMemory: params.serveMemory,
+            maxIterations: params.maxIterations, maxRunTokens: params.maxRunTokens,
+            reasoning: params.reasoning, researchStance: params.researchStance, intentClarify: params.intentClarify,
+            brainJudgment: params.brainJudgment, adaptiveTaskLoop: params.adaptiveTaskLoop,
+          };
+        }
         return { ok: true, result: await this.dispatch(method, params) };
       } catch (err) {
         return { ok: false, error: err instanceof Error ? err.message : String(err) };
@@ -1462,6 +1597,25 @@ export class EngineHost {
     this.pendingPermissions.clear();
   }
 
+  /** Clear stale run state without closing the project on a new chat. */
+  private resetSessionSurfaces(projectChanged: boolean): void {
+    this.pendingViewerWrites.clear();
+    this.lastRequestedPermissionId = null;
+    if (this.capsulePushTimer) clearTimeout(this.capsulePushTimer);
+    this.capsulePushTimer = null;
+    this.capsulePushSignature = "";
+    this.capsulePushAt = 0;
+    if (projectChanged) {
+      closeImageStudio();
+      resetViewerProject();
+    } else resetViewerSession();
+    if (isContextCapsuleOpen()) this.broadcastContextCapsule();
+    else if (this.win && !this.win.isDestroyed()) {
+      try { this.win.webContents.send("clasp:context-usage", this.session.getContextUsage()); }
+      catch { /* the renderer may be closing */ }
+    }
+  }
+
   // --- rpc dispatch -----------------------------------------------------------
 
   private async dispatch(method: string, params: RpcParams): Promise<unknown> {
@@ -1557,7 +1711,9 @@ export class EngineHost {
       }
       case "clearSession": {
         this.flushPermissions("deny");
-        return s.clearSession();
+        const cleared = s.clearSession();
+        this.resetSessionSurfaces(false);
+        return cleared;
       }
       case "permissionRespond": {
         const id = String(params.id ?? "");
@@ -1574,7 +1730,7 @@ export class EngineHost {
         return { ok: true };
       }
       case "getConfig":
-        return s.getConfig();
+        return s.getConfig(params.forSetup === true);
       case "getUpdateSettings":
         return getUpdateSettings();
       case "saveUpdateSettings":
@@ -1940,6 +2096,13 @@ export class EngineHost {
         return await s.llamaStart();
       case "llamaStop":
         return s.llamaStop();
+      case "claspedStatus":
+        return s.claspedStatus();
+      case "claspedSelect":
+        if (typeof params.id !== "string" || !params.id) throw new Error("Select a Clasped model.");
+        return await s.selectClasped(params.id);
+      case "claspedRelease":
+        return await s.selectClasped("");
       case "ninferStatus":
         return await s.ninferStatus();
       case "saveNinferConfig":
@@ -2100,9 +2263,16 @@ export class EngineHost {
       case "standardsList":
         return s.standardsList();
       case "standardSave":
-        return s.standardSave(String(params.name ?? ""), String(params.content ?? ""));
+        return s.standardSave(
+          String(params.name ?? ""),
+          String(params.content ?? ""),
+          params.scope === "global" ? "global" : params.scope === "project" ? "project" : undefined,
+        );
       case "standardDelete":
-        return s.standardDelete(String(params.name ?? ""));
+        return s.standardDelete(
+          String(params.name ?? ""),
+          params.scope === "global" ? "global" : params.scope === "project" ? "project" : undefined,
+        );
       case "skillsList":
         return s.skillsList();
       case "skillLoad":
@@ -2193,6 +2363,23 @@ export class EngineHost {
         });
         return result;
       }
+      case "baselineStatus":
+        return s.baselineStatus();
+      case "saveBaselineSource": {
+        const result = await s.saveBaselineSource({
+          source: params.source != null ? String(params.source) : undefined,
+          dir: params.dir != null ? String(params.dir) : undefined,
+          url: params.url != null ? String(params.url) : undefined,
+          ref: params.ref != null ? String(params.ref) : undefined,
+          subdir: params.subdir != null ? String(params.subdir) : undefined,
+        });
+        if (result.ok && result.baselineDir) {
+          persistDesktopState({ baselineDir: result.baselineDir });
+        }
+        return result;
+      }
+      case "syncBaselineRepo":
+        return s.syncBaselineRepo();
       case "distillBaselineStandard":
         return s.distillBaselineStandard(
           params.name != null ? String(params.name) : undefined,
@@ -2296,6 +2483,8 @@ export class EngineHost {
                 ? "assistant"
                 : "mcp",
         });
+      case "openImageStudio":
+        return this.openImageStudio();
       case "viewerPresent":
         return this.viewerPresent({
           mode: params.mode != null ? String(params.mode) : undefined,
@@ -2330,6 +2519,8 @@ export class EngineHost {
         return await this.viewerLocalApp();
       case "viewerNavigate":
         return this.viewerNavigate(String(params.url ?? ""));
+      case "viewerResolveWorkspaceFile":
+        return await this.viewerOpenWorkspaceFile(String(params.path ?? ""), true);
       case "viewerOpenWorkspaceFile":
         return await this.viewerOpenWorkspaceFile(String(params.path ?? ""));
       case "resultBubblePresent":
@@ -2523,11 +2714,13 @@ export class EngineHost {
     if (!abs || !fs.existsSync(abs) || !fs.statSync(abs).isDirectory()) {
       return { error: `folder not found: ${root}` };
     }
+    const previousRoot = this.session.getProjectRoot();
     try {
       this.session.setProjectRoot(abs);
     } catch (err) {
       return { error: err instanceof Error ? err.message : String(err) };
     }
+    this.resetSessionSurfaces(previousRoot !== this.session.getProjectRoot());
     persistRoot(abs);
     this.ide.rootChanged();
     clearEnvironmentProbeCache(abs);

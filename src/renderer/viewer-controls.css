@@ -1,0 +1,34 @@
+/* Same ink, paper and acid palette as the IDE and chat. */
+[hidden]{display:none!important}
+.chrome{background:#121410;gap:8px;padding:8px 10px 9px;border-bottom:1px solid #474c3e}
+.chrome-close {display:flex;align-items:center;gap:8px}
+.chrome-title strong{font:700 13px/1.2 "Cascadia Mono",Consolas,monospace;text-transform:none;letter-spacing:0}
+.live-pill{background:#caff00;border:0;box-shadow:none;padding:6px 8px;position:relative}
+.live-pill[data-loading="1"]::after{content:"";position:absolute;bottom:0;left:0;height:2px;background:#4d00ff;width:50%;animation:progress-in .75s ease-in-out infinite alternate}
+@keyframes progress-in{to{transform:translateX(100%)}}
+.toolbar{gap:5px}
+.chrome button:not(.file-row),.console-hd button,.console-filters button {color:#e6e7da;background:#20231c;border:1px solid #474c3e;border-radius:0;box-shadow:none;letter-spacing:.03em;font:700 11px/1.2 "Cascadia Mono",Consolas,monospace;padding:6px 9px;min-height:27px}
+.chrome button:hover:not(:disabled):not(.file-row),.console-filters button:hover,.console-hd button:hover{border-color:#caff00;color:#caff00;background:#151713}
+.chrome button:focus-visible, #splitHandle:focus-visible, #reasoningBox summary:focus-visible{outline:2px solid #caff00;outline-offset:1px}
+.toolbar button.primary:not(:disabled){color:#caff00}
+.chrome button.danger{color:#f3f2e9;background:none;border-color:transparent}
+.chrome button.danger:hover:not(:disabled){color:#ffb199;border-color:#913b24;background:#371f18}
+.chrome button.on:not(.file-row),.console-filters button.active,.toolbar .address-form button{background:#caff00;color:#090a08;border-color:#caff00}
+.toolbar .address-form{flex:1 0 100%;min-width:0;gap:0;align-items:stretch}
+.toolbar .address-form button{min-width:44px}
+.toolbar .url-chip{border:1px solid #686d60;box-shadow:none;background:#090a08;color:#f3f2e9;font:12px/1.2 "Cascadia Mono",Consolas,monospace;min-height:30px}
+#pathLine{padding:4px 11px;font-size:10px}
+#pathLine:empty{display:none}
+#frameWrap{border:0}
+#consoleDrawer{height:clamp(110px,29vh,255px)}
+#consoleDrawer .console-hd{padding:3px 8px}
+#consoleDrawer .console-filters{padding:3px 6px;gap:4px;overflow-x:auto;flex-wrap:nowrap}
+#consoleDrawer button{padding:3px 7px;min-height:22px;font-size:10px}
+#filePanel{max-height:min(28vh,245px)}
+#guestFailure{position:absolute;inset:0;z-index:3;display:flex;justify-content:center;align-items:center;flex-direction:column;gap:10px;background:#171914;color:#f3f2e9;font-size:14px}
+#failureDetail{font-size:11px;color:#c3caaf}
+#retryPage{background:#caff00;box-shadow:none}
+@media(max-width:590px){.chrome button:not(.file-row){font-size:10px;padding:5px 7px}.toolbar{gap:4px}}
+@media(max-width:490px){.chrome{padding:6px;gap:6px}.chrome button:not(.file-row){font-size:10px;padding:5px;letter-spacing:0}.toolbar{gap:3px}}
+@media(max-height:500px){#pathLine{display:none}#filePanel{position:absolute;inset:95px 5px auto;z-index:40;max-height:48vh}#consoleDrawer{height:108px}#mainSplit.has-reasoning{grid-template-rows:minmax(30px,min(30%,var(--reason-h,38%))) 13px minmax(0,1fr)}}
+@media(prefers-reduced-motion:reduce){.live-pill,.live-pill::after{animation:none!important}}

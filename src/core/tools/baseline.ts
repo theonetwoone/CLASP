@@ -9,6 +9,7 @@ import {
   isBaselineShotPackPath,
   shouldSkipBaselineInventoryName,
 } from "../context/baseline-surface";
+import { isSecretLikeBaselinePath, redactSecrets } from "../context/baseline-sampling";
 import { Registry, ToolResult } from "./registry";
 
 /** Hard cap — full-tree dumps burn context; STANDARD + narrow reads are the bar. */
@@ -103,7 +104,12 @@ function collectBaselineFiles(root: string, max = 800): string[] {
       if (SKIP.has(e.name) || skipInventoryEntry(e.name)) continue;
       const abs = path.join(dir, e.name);
       if (e.isDirectory()) walk(abs, depth + 1);
-      else if (e.isFile()) out.push(relPosix(root, abs));
+      else if (e.isFile()) {
+        const rel = relPosix(root, abs);
+        // Never suggest env/key/credential/token files to the agent.
+        if (isSecretLikeBaselinePath(rel)) continue;
+        out.push(rel);
+      }
     }
   };
   walk(root, 0);
@@ -120,11 +126,16 @@ export function resolveBaselineReadPath(
 ): { abs: string; rel: string } | { missing: true; suggestions: string[] } {
   const wanted = String(rel ?? "").replace(/\\/g, "/").replace(/^\/+/, "").trim();
   if (!wanted) return { missing: true, suggestions: [] };
+  // Secret-like files are never resolvable through the baseline tools (distill, baseline_read and
+  // baseline_list share the same denylist: .env*, keys, certs, credential/token JSON/YAML, ...).
+  if (isSecretLikeBaselinePath(wanted)) return { missing: true, suggestions: [] };
 
   try {
     const abs = resolveBaseline(root, wanted);
     if (fs.existsSync(abs) && fs.statSync(abs).isFile()) {
-      return { abs, rel: relPosix(root, abs) };
+      const resolvedRel = relPosix(root, abs);
+      if (isSecretLikeBaselinePath(resolvedRel)) return { missing: true, suggestions: [] };
+      return { abs, rel: resolvedRel };
     }
   } catch {
     // escape — fall through to suggestions
@@ -216,6 +227,14 @@ export function registerBaselineTools(
       try {
         const root = baselineRoot(ctx.baselineDir);
         const start = resolveBaseline(root, String(args.path ?? "."));
+        const startRel = relPosix(root, start);
+        if (isSecretLikeBaselinePath(startRel)) {
+          return {
+            ok: false,
+            output: "",
+            error: `secret-like file is not listable through baseline tools: ${startRel}`,
+          };
+        }
         if (!fs.existsSync(start)) {
           const hint = resolveBaselineReadPath(root, String(args.path ?? "."));
           const sug =
@@ -239,7 +258,7 @@ export function registerBaselineTools(
             return;
           }
           entries = entries
-            .filter((e) => !skipInventoryEntry(e.name))
+            .filter((e) => !skipInventoryEntry(e.name) && !isSecretLikeBaselinePath(e.name))
             .sort((a, b) => {
               const ra = craftListRank(a.name, a.isDirectory());
               const rb = craftListRank(b.name, b.isDirectory());
@@ -256,7 +275,7 @@ export function registerBaselineTools(
               out.push(`${rel}/`);
               if (depth < maxDepth) walk(abs, depth + 1);
             } else if (e.isFile()) {
-              if (isProductShellBaselinePath(rel)) continue;
+              if (isProductShellBaselinePath(rel) || isSecretLikeBaselinePath(rel)) continue;
               out.push(rel);
             }
           }
@@ -337,6 +356,13 @@ export function registerBaselineTools(
           };
         }
         const abs = resolved.abs;
+        if (isSecretLikeBaselinePath(resolved.rel)) {
+          return {
+            ok: false,
+            output: "",
+            error: `secret-like file is blocked from baseline_read: ${resolved.rel}`,
+          };
+        }
         const size = fs.statSync(abs).size;
         if (size > MAX_READ_BYTES) {
           return {
@@ -345,7 +371,9 @@ export function registerBaselineTools(
             error: `file too large (${size} bytes, cap ${MAX_READ_BYTES})`,
           };
         }
-        let lines = fs.readFileSync(abs, "utf8").split("\n");
+        // Defense in depth: even a readable source/config/doc may embed a literal key/token or
+        // connection string; redact before the agent (and its provider) sees it.
+        let lines = redactSecrets(fs.readFileSync(abs, "utf8")).split("\n");
         const total = lines.length;
         const start = Math.max(1, Number(args.startLine ?? 1));
         const end = Math.min(total, Number(args.endLine ?? start + MAX_READ_LINES - 1));

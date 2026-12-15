@@ -212,7 +212,7 @@ export const ProgressDecisionSchema = z.object({
   /**
    * THE FINISHING WORDS — AND THEY ARE THE MODEL'S, ALWAYS.
    *
-   * MEASURED (`run_mupvh8g8_7b4ep8`): `mups·b1_pkg1` decided `finish` at ledger seq 78 with
+   * MEASURED (`run_example_748eca`): `mups·b1_pkg1` decided `finish` at ledger seq 78 with
    * 113,649 tokens spent and then burned **37,334 more** (25 % of its allowance) re-opening
    * evidence it already had, because a recorded decision was rendered as advice and read by
    * nothing. The obvious repair — the host issuing the `finish` call itself — was refused for
@@ -304,7 +304,12 @@ export const SufficiencyEntrySchema = z.object({
    * does not. Absent means the wording named no location, and the entry closes on its tool.
    */
   acquisitionLocator: z.string().max(400).optional(),
-  openedBy: z.enum(["reflection", "fanout", "compiler", "research"]),
+  openedBy: z.enum(["reflection", "fanout", "compiler", "research", "visual"]),
+  /** Exact delivered revision. Never infer this from prose, a basename or the render's own hash. */
+  visualArtifact: z.object({
+    path: z.string().min(1),
+    sha256: z.string().regex(/^[a-f0-9]{64}$/),
+  }).strict().optional(),
   status: z.enum(["open", "closed"]),
   openedAt: z.string(),
   /** The EVIDENCE id that closed it — never a claim that it was closed. */
@@ -312,6 +317,10 @@ export const SufficiencyEntrySchema = z.object({
   closedAt: z.string().optional(),
 }).strict();
 export type SufficiencyEntry = z.infer<typeof SufficiencyEntrySchema>;
+
+// The registry issues one text receipt per successful, non-empty tool result.
+export const InspectionEvidenceRefSchema = z.string().max(512)
+  .regex(/^evidence:\/\/[a-zA-Z0-9._-]+\/[a-zA-Z0-9._-]+-[a-f0-9]{24}$/);
 
 export const RunWorkingSetSchema = z.object({
   notebook: z.string().default(""),
@@ -346,6 +355,7 @@ export const RunWorkingSetSchema = z.object({
     path: z.string().min(1),
     ranges: z.array(z.tuple([z.number().int().positive(), z.number().int().positive()])).max(64).default([]),
     sha256: z.string().regex(/^[a-f0-9]{64}$/i).optional(),
+    evidenceRef: InspectionEvidenceRefSchema.optional(),
   }).strict()).max(128).default([]),
   findings: z.array(z.object({
     statement: z.string().min(1).max(3000),
@@ -411,16 +421,20 @@ export const RUN_EVENT_KINDS = [
   /**
    * Vision frames released from a request because the history held more than `MAX_REQUEST_IMAGES`.
    *
-   * MEASURED (`run_mus608uu_ilkoj9`, the NORDFIX redesign): requests grew 26,942 → 183,249 estimated
+   * MEASURED (`run_example_7c0b7c`, a redesign task): requests grew 26,942 → 183,249 estimated
    * input tokens as the image count went 0 → 9, because attachments were copied into the history and
    * nothing evicted them. This row makes the release a fact the ledger can show — the files stay on
    * disk, so "released from the request" must never read as "deleted".
    */
   "context.images-released",
   "context.images-observed",
+  "context.prefix-reuse",
   "context.stall-recovery",
   "context.bookkeeping-paused",
   "context.failure-recovery",
+  // A reasoning-only or output-limited turn can require controlled continuation before
+  // checkpointing.
+  "context.reasoning-continuation",
   /**
    * D2's terminus half: WHICH pixels the craft reviewer was actually given, and which places a
    * screenshot should have come from and did not. Recorded because the measured failure was a

@@ -7,20 +7,13 @@
 // page is a DISCOVERY SURFACE, and a run that reads only those has not seen a design. For a
 // look/inspiration ask the result also carries REAL candidate sites mined from the measured gallery
 // front pages, so the model can open a candidate instead of settling on the index — the failure this
-// tagging exists for (`run_mukzppg6_9pfm66`: hit #1 was `awwwards.com/websites/developer/`).
+// tagging exists for (`run_example_75b74c`: hit #1 was `awwwards.com/websites/developer/`).
 
-import { buildDesignResearchPlan } from "./design-research-brain";
+import { createHash } from "crypto";
+import { buildDesignResearchPlan, rankDesignSearchHits } from "./design-research-brain";
+import { normalizeResearchHost } from "./design-sources";
 import { classifySearchHit, type ResearchSourceKind } from "./discovery";
-import { GALLERY_SOURCES, fetchGalleryCandidates } from "./gallery-candidates";
-
-/** True when this ask is about how something LOOKS, so a gallery is a legitimate candidate source. */
-function looksLikeGalleryAsk(query: string): boolean {
-  try {
-    return buildDesignResearchPlan(query).categories.includes("gallery");
-  } catch {
-    return false;
-  }
-}
+import { GALLERY_SOURCES, fetchGalleryCandidates, type GalleryCandidate } from "./gallery-candidates";
 
 export interface SearchHit {
   title: string;
@@ -28,6 +21,22 @@ export interface SearchHit {
   snippet: string;
   /** `listing` = a discovery surface (index/gallery/round-up), never evidence about one design. */
   sourceKind?: ResearchSourceKind;
+  /** Provenance of an outlink. The candidate itself has not yet been inspected. */
+  galleryHost?: string;
+  galleryUrl?: string;
+  fit?: import("./design-research-brain").DesignSourceFit;
+}
+
+function galleryHit(candidate: GalleryCandidate): SearchHit {
+  const galleryUrl = GALLERY_SOURCES.find(source => source.id === candidate.source)?.url;
+  return {
+    title: `${candidate.title} — open this candidate`,
+    url: candidate.url,
+    snippet: candidate.snippet,
+    sourceKind: "reference",
+    galleryUrl,
+    galleryHost: galleryUrl ? normalizeResearchHost(galleryUrl) || undefined : undefined,
+  };
 }
 
 export type WebSearchProvider =
@@ -124,47 +133,8 @@ function decodeDuckUrl(href: string): string {
   return href;
 }
 
-/**
- * WHY BING HTML PARSED **ZERO** HITS FROM A 200 THAT CARRIED REAL RESULTS.
- *
- * MEASURED (2026-09-23, this machine, owner's query `Entgelttabelle TV-V 2026-2027 Stadtwerke`):
- * `https://www.bing.com/search?q=…` answers **HTTP 200 with 200 KB of real result markup**, and every
- * organic result link in it is a REDIRECT WRAPPER:
- *
- *     ## [Entgelttabelle TV-V 2026-2027 – Gehalt Stadtwerke](https://www.bing.com/ck/a?!&&p=b769…&u=a1aHR0cHM6Ly93d3cua29tbXVuYWxmb3J1bS5kZS9lbnR…&ntb=1)
- *
- * The `u=a1<BASE64URL>` parameter carries the real destination (here base64url of
- * `https://www.kommunalforum.de/entgelttabelle_tv_v.php`); the visible title and the snippet sit next
- * to it. `parseBingHtml` looked for a plain `href="http…"` inside `b_algo`, found only
- * `bing.com/ck/a…` (and skipped those as bing.com links), so a productive SERP was reported as
- * `no search hits parsed — query may be empty of results or HTML shape changed`. That message is what
- * the product log carried on EVERY engine at once (`Chromium search failed: duckduckgo:
- * ERR_CONNECTION_TIMED_OUT …; bing: no search hits parsed`), and it conflated three different facts:
- * an empty-results page, a bot interstitial, and a genuine markup change.
- *
- * `CLASP_REVERT_BING_CK_UNWRAP=1` restores the pre-fix reader (plain `href` only, wrapped links
- * treated as bing.com chrome and dropped), which reddens exactly the decode/dedupe/nav assertions in
- * `checks-web-search.ts` and leaves the classification assertions green.
- */
-/**
- * THE SEPARATORS INSIDE A RESULT HREF ARRIVE HTML-ESCAPED, AND THE DECODER MUST EXPECT BOTH SPELLINGS.
- *
- * MEASURED (2026-10-04, this machine, one HTTP 200 SERP of 98 039 bytes): every organic result on the
- * live Bing page carries its redirect as
- *
- *   href="https://www.bing.com/ck/a?!&amp;&amp;p=47abe…&amp;ptn=3&amp;ver=2&amp;hsh=4&amp;fclid=…&amp;u=a1aHR0cHM6…&amp;ntb=1"
- *
- * The payload parameter is therefore spelled `&amp;u=a1…`, and every reader that looks for `[?&]u=` —
- * the shape the fixture in `checks-web-search.ts` uses, from a page that escaped the separator as the
- * literal `\u0026` — finds nothing. `parseBingHtml` matched all ten `b_algo` blocks, resolved all ten
- * `h2 > a` links, and emitted ZERO hits, because each one was then dropped as an undecodable wrapper.
- * The product symptom was the one the owner's run recorded: "Bing returned its own no-results page …
- * this is NOT a parser failure" for a query Bing answers with ten results.
- *
- * So the escape is normalised BEFORE the payload is read, whatever spelling it uses. This is not
- * tolerance for its own sake: an escaped `&` is the same separator, and a URL that decodes to a real
- * destination is the same result, however the SERP chose to write its ampersand.
- */
+// A successful HTTP status can still contain a no-results page. Inspect the result structure when
+// extracting links.
 function unescapeHrefEntities(href: string): string {
   return String(href || "")
     .replace(/&amp;/gi, "&")
@@ -507,7 +477,7 @@ function finalizeHits(
   /**
    * TAG EVERY HIT BY SURFACE, and let an index stop crowding out the sources it indexes.
    *
-   * MEASURED (`run_mukzppg6_9pfm66`): the design query's FIRST hit was the gallery index
+   * MEASURED (`run_example_75b74c`): the design query's FIRST hit was the gallery index
    * `https://www.awwwards.com/websites/developer/`, the run read the hit list as its
    * "Awwwards research" and no candidate site was opened. The SERP order is the search
    * engine's opinion, not this run's relevance judgment: specific pages keep their order and
@@ -964,6 +934,14 @@ export async function webSearch(
     browserSearch?: WebSearchBrowserFn;
     /** Override seed URL builder (tests). */
     seedUrls?: string[];
+    /** Used only for ranking. Never sent to a search engine. */
+    designTask?: string;
+    /** Explicit intent, independent of the model's search terms or language. */
+    visualReferences?: boolean;
+    /** Local tie-breaker for otherwise equivalent gallery leads. Never sent to a provider. */
+    discoveryRun?: string;
+    /** Restrict side reads of gallery pages. Empty explicitly disables them. */
+    galleryHosts?: string[];
   },
 ): Promise<WebSearchResult> {
   const q = query.trim();
@@ -971,34 +949,73 @@ export async function webSearch(
 
   const notes: string[] = [];
   let rawBytes = 0;
+  const max = Math.max(1, Math.min(15, opts?.maxResults ?? 8));
+  const plan = buildDesignResearchPlan(q);
+  const taskPlan = opts?.designTask ? buildDesignResearchPlan(opts.designTask) : undefined;
+  const designQuery = plan.active || (taskPlan?.active && /\b(?:inspiration|layouts?|fonts?|palette|typography|animation|branding|styles?|interaction|design)\b/i.test(q));
+  const preferred = designQuery ? [...new Set([...plan.preferredDomains, ...(taskPlan?.preferredDomains || [])])] : [];
+  const scoped = /(?:^|\s)(?:-?site:|https?:\/\/)/i.test(q);
+  const constraints = [...q.matchAll(/(?:^|\s)(-?)site:([^\s]+)/gi)].map(match =>
+    ({ exclude: !!match[1], domain: normalizeResearchHost(match[2]) })).filter(item => item.domain);
+  // A brief can refine the ranking, but cannot trigger network activity on a
+  // technical subquery. Only the original search query can request galleries.
+  const requested = opts?.visualReferences === true;
+  const galleryRoute = plan.routeDetails.find(route => route.category === "gallery") ||
+    (requested ? taskPlan?.routeDetails.find(route => route.category === "gallery") : undefined);
+  const sourcePriority = (url: string) => {
+    const index = galleryRoute?.domains.indexOf(normalizeResearchHost(url) || "") ?? -1;
+    return index < 0 ? Number.MAX_SAFE_INTEGER : index;
+  };
+  const sources = (galleryRoute || requested) && !scoped && (!taskPlan || taskPlan.active)
+    ? GALLERY_SOURCES.filter(source => !opts?.galleryHosts || opts.galleryHosts.includes(new URL(source.url).hostname))
+        .sort((a, b) => sourcePriority(a.url) - sourcePriority(b.url))
+    : [];
+  // Equal-score projects used to be the first cards on every hub for every brief.
+  // Vary those ties by run and query, preserving the same shortlist on repeat calls.
+  // Sort each hub independently so one dense source cannot displace the others.
+  const orderWithinSource = opts?.discoveryRun && sources.length
+    ? (items: GalleryCandidate[]) => {
+        const salt = opts.discoveryRun + "\n" + q.trim().toLowerCase() + "\n";
+        const tied = items.map(item => ({
+          item,
+          key: createHash("sha256").update(salt + item.url).digest("hex"),
+        })).sort((a,b) => a.key < b.key ? -1 : a.key > b.key ? 1 : 0);
+        return rankDesignSearchHits(tied.map(row => row.item), preferred, {
+          reRankToCatalog: true, query: q,
+        });
+      }
+    : undefined;
+  const rank = (hits: SearchHit[]): SearchHit[] => {
+    if (constraints.length) {
+      const includes = constraints.filter(item => !item.exclude);
+      return hits.filter(hit => {
+        const host = normalizeResearchHost(hit.url);
+        const matches = (entry: typeof constraints[number]) => host === entry.domain || !!host?.endsWith("." + entry.domain);
+        return !!host && (!includes.length || includes.some(matches)) && !constraints.some(item => item.exclude && matches(item));
+      }).slice(0, max);
+    }
+    if (scoped || !preferred.length) return hits.slice(0, max);
+    return rankDesignSearchHits(hits, preferred, { reRankToCatalog: true, query: q }).slice(0, max);
+  };
+  // Rank over the available page before applying the caller's result limit.
+  // The provider still receives exactly the query the model issued.
+  const searchOpts = preferred.length && !scoped ? { ...opts, maxResults: 15 } : opts;
 
-  /**
-   * A LOOK/INSPIRATION SEARCH MUST RETURN OPENABLE CANDIDATES, NOT ONLY AN INDEX.
-   *
-   * MEASURED (`run_mukzppg6_9pfm66`): DDG answered, hit #1 was a gallery index, and the run's whole
-   * "look for references" step was that hit list — no candidate site was opened, so no design
-   * language was ever observed. The measured gallery front pages list SPECIFIC live sites and need
-   * no search engine (Awwwards Sites of the Day 31 external sites, Httpster 24, Minimal Gallery 25,
-   * One Page Love 7 — 2026-09-23), so for this ask shape they are mined alongside the SERP and the
-   * candidates are served FIRST. EVERY gallery source is offered, not the first two: `limit` stops the
-   * walk as soon as it is filled, so breadth costs nothing when the first source works and is the
-   * whole difference when it does not. MEASURED (2026-10-04): with only the first two sources tried —
-   * both Awwwards, both returning zero candidates through an anchor-shaped defect in the extractor —
-   * the last-resort path returned nothing at all, and the run it belonged to ended checkpointed with
-   * its research criterion unmet. Bounded to ten candidates; every hit still carries its surface tag,
-   * and a failure here never hides the SERP hits.
-   */
+  const readGallery = () => fetchGalleryCandidates({
+    fetchImpl: opts?.fetchImpl, signal: opts?.signal, limit: 10, sources, orderWithinSource,
+  });
+
+  // Fill missing candidate slots from the same measured gallery sources. Keep
+  // the venue on each lead so a later browser observation can trace its origin.
   const withGalleryCandidates = async (result: WebSearchResult): Promise<WebSearchResult> => {
-    if (!looksLikeGalleryAsk(q)) return result;
-    const gallery = await fetchGalleryCandidates({
-      fetchImpl: opts?.fetchImpl,
-      signal: opts?.signal,
-      limit: 10,
-      sources: GALLERY_SOURCES,
-    });
+    const base = { ...result, hits: rank(result.hits) };
+    const vetted = (hit: SearchHit) => hit.sourceKind !== "listing" &&
+      (hit.galleryHost || hit.fit === "preferred" || hit.fit === "acceptable");
+    if (!sources.length || !requested && base.hits.length >= max && base.hits.some(vetted)) return base;
+    const gallery = await readGallery();
     rawBytes += gallery.rawBytes;
     if (gallery.errors.length) notes.push(`Gallery candidates: ${gallery.errors.join("; ")}`);
-    if (!gallery.candidates.length) return result;
+    if (!gallery.candidates.length) return { ...base, rawBytes };
     const hostOf = (url: string): string => {
       try {
         return new URL(url).hostname.replace(/^www\./i, "").toLowerCase();
@@ -1007,24 +1024,43 @@ export async function webSearch(
       }
     };
     const already = new Set(result.hits.map((hit) => hostOf(hit.url)).filter(Boolean));
+    const known = new Map(result.hits.map(hit => [hit.url.replace(/\/$/, ""), hit]));
     const extra: SearchHit[] = [];
     for (const candidate of gallery.candidates) {
       const host = hostOf(candidate.url);
+      const existing = known.get(candidate.url.replace(/\/$/, ""));
+      if (existing) {
+        const { galleryHost, galleryUrl } = galleryHit(candidate);
+        Object.assign(existing, { galleryHost, galleryUrl });
+        continue;
+      }
       if (!host || already.has(host)) continue;
       already.add(host);
-      extra.push({
-        title: `${candidate.title} — open this candidate`,
-        url: candidate.url,
-        snippet: candidate.snippet,
-        sourceKind: "reference",
-      });
+      extra.push(galleryHit(candidate));
     }
-    if (!extra.length) return result;
-    return { ...result, hits: [...extra, ...result.hits], rawBytes };
+    const pool = [...result.hits, ...extra];
+    const hits = rank(pool);
+    // A full SERP of keyword-heavy pages can otherwise crowd out every vetted
+    // lead. Keep one discovery route available without increasing the result limit.
+    if (requested) {
+      // Keep general results as well as comparable, attributable live destinations.
+      const leads = rankDesignSearchHits(pool.filter(hit => hit.galleryHost), preferred, {
+        reRankToCatalog: true, query: q,
+      }).slice(0, Math.min(4, Math.ceil(max / 2)));
+      const knownUrls = new Set(leads.map(hit => hit.url));
+      if (leads.length) return { ...result, hits: [...leads, ...hits.filter(hit => !knownUrls.has(hit.url))].slice(0, max), rawBytes };
+    }
+    if (!hits.some(vetted)) {
+      const best = rankDesignSearchHits(pool.filter(hit => hit.galleryHost), preferred, {
+        reRankToCatalog: true, query: q,
+      })[0];
+      if (best) hits.splice(Math.max(0, hits.length - 1), 1, best);
+    }
+    return { ...result, hits, rawBytes };
   };
 
   if (opts?.browserSearch) {
-    const chrome = await webSearchViaBrowser(q, opts.browserSearch, opts);
+    const chrome = await webSearchViaBrowser(q, opts.browserSearch, searchOpts);
     rawBytes += chrome.rawBytes || 0;
     if (chrome.hits.length > 0) return withGalleryCandidates(chrome);
     /**
@@ -1035,7 +1071,7 @@ export async function webSearch(
     if (chrome.error) notes.push(`Chromium: ${chrome.error.replace(/^Chromium search failed:\s*/i, "")}`);
   }
 
-  const ddg = await webSearchDuckDuckGo(q, opts);
+  const ddg = await webSearchDuckDuckGo(q, searchOpts);
   rawBytes += ddg.rawBytes || 0;
   if (ddg.hits.length > 0) return withGalleryCandidates(ddg);
   if (ddg.error) notes.push(`DuckDuckGo: ${ddg.error}`);
@@ -1046,14 +1082,14 @@ export async function webSearch(
      * 2026-09-23 on this machine — DDG blocked, Bing HTML unparsed (0 hits from 120 KB), Bing RSS 10
      * items. The HTML attempt stays as the last resort for a future markup change.
      */
-    const rss = await webSearchBingRss(q, opts);
+    const rss = await webSearchBingRss(q, searchOpts);
     rawBytes += rss.rawBytes || 0;
     if (rss.hits.length > 0) {
       return withGalleryCandidates({ ...rss, error: undefined });
     }
     if (rss.error) notes.push(`Bing RSS: ${rss.error}`);
 
-    const bing = await webSearchBingHtml(q, opts);
+    const bing = await webSearchBingHtml(q, searchOpts);
     rawBytes += bing.rawBytes || 0;
     if (bing.hits.length > 0) {
       return withGalleryCandidates({ ...bing, error: undefined });
@@ -1061,31 +1097,14 @@ export async function webSearch(
     if (bing.error) notes.push(`Bing: ${bing.error}`);
   }
 
-  /**
-   * LAST RESORT FOR A LOOK/INSPIRATION ASK: the gallery front pages, which list specific live sites and
-   * need no search engine at all. Only for an ask where the design brain wants a gallery — an
-   * engineering query must not be handed a mood board.
-   *
-   * MEASURED (2026-09-23): with every SERP backend down, this path returned 24/31/25/7 real sites from
-   * Awwwards Sites of the Day, Httpster and Minimal Gallery. The owner's run, with no candidates, had
-   * settled for an MDN browser-support page as its "reference".
-   */
-  if (looksLikeGalleryAsk(q)) {
-    const gallery = await fetchGalleryCandidates({
-      fetchImpl: opts?.fetchImpl,
-      signal: opts?.signal,
-      limit: 10,
-      sources: GALLERY_SOURCES,
-    });
+  // For visual research, gallery front pages can provide discovery links when ordinary search is
+  // unavailable.
+  if (sources.length) {
+    const gallery = await readGallery();
     rawBytes += gallery.rawBytes;
     if (gallery.candidates.length) {
       return {
-        hits: gallery.candidates.slice(0, Math.max(1, Math.min(15, opts?.maxResults ?? 8))).map((candidate) => ({
-          title: `${candidate.title} — open this candidate`,
-          url: candidate.url,
-          snippet: candidate.snippet,
-          sourceKind: "reference" as const,
-        })),
+        hits: rank(gallery.candidates.map(galleryHit)),
         provider: "gallery",
         rawBytes,
       };

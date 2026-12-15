@@ -444,6 +444,30 @@ body.ide-on #topbar .ide-toggle {
 }
 .ide-status-group.right {
   margin-left: auto;
+  flex: 0 1 auto;
+  justify-content: flex-end;
+}
+.ide-status-group:not(.right) {
+  flex: 0 0 auto;
+  max-width: 100%;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.ide-status-group:not(.right)::-webkit-scrollbar { display:none }
+.ide-status-group:not(.right) .ide-status-item { flex: 0 0 auto }
+.ide-status-group:not(.right) .ide-status-item:first-child,
+.ide-status-group [data-item=branch] { max-width:clamp(72px,12vw,200px) }
+.ide-status-group .ide-status-item b { overflow:hidden; text-overflow:ellipsis }
+@media(max-width:1300px) {
+  .ide-statusbar .ide-status-item { padding-inline:5px;letter-spacing:0 }
+  .ide-status-group.right > span:nth-last-child(-n+5) { display:none }
+}
+@media(max-width:960px) {
+  .ide-status-group.right > span,.ide-status-group.right > span:last-child { display:none }
+}
+@media(max-width:760px) {
+  .ide-statusbar .ide-status-group.right { display:none }
+  .ide-statusbar .ide-status-item { padding-inline:4px;font-size:9px }
 }
 .ide-status-item {
   display: inline-flex;

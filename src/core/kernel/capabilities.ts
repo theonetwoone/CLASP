@@ -166,7 +166,7 @@ const DEFAULT_CAPABILITIES: CapabilityManifest[] = [
   /**
    * D1/D2 — the craft question, callable while working.
    *
-   * WHY IT IS ON DEMAND RATHER THAN LEASED. MEASURED (`run_mupvh8g8_7b4ep8`, ledger seq 757 of 766):
+   * WHY IT IS ON DEMAND RATHER THAN LEASED. MEASURED (`run_example_748eca`, ledger seq 757 of 766):
    * the craft verdict fired once, after the budget was spent, and reported "No render evidence
    * supplied … judged only on source files" while eight `verify-vision/vision_*.jpg` files and
    * `wide.png`/`narrow.png` had existed for 22 seconds. Making that judgment a TOOL is what turns it
@@ -312,7 +312,13 @@ export class RegistryRunComposition implements RunComposition {
       .filter((manifest) => (manifest.tools || []).includes(tool))
       .map((manifest) => manifest.id);
     if (!capabilityIds.length) return undefined;
-    return { capabilityIds, active: capabilityIds.some((id) => this.isActive(id)) };
+    // A built-in lazy registration has no tool definition until activation.
+    // Describe its owner without running the activation or granting access.
+    const lazyId = capabilityIds.find(id => Object.hasOwn(CAPABILITY_ACTIVATIONS, id));
+    return {
+      capabilityIds, active: capabilityIds.some((id) => this.isActive(id)),
+      ...(lazyId ? { lazy: { id: lazyId, description: this.catalog.get(lazyId)?.description || "" } } : {}),
+    };
   }
 
   get active(): ReadonlyArray<CapabilityManifest> { return [...this.leases.values()].map((entry) => entry.manifest); }
@@ -582,7 +588,7 @@ export function autoLeaseCapabilityIds(policy: CapabilityLeasePolicy): string[] 
  * fallback contract declares nothing, so leaving `research` on demand left such a
  * run unable to satisfy a gate it could not see the tools for.
  *
- * MEASURED (`run_muy9sjn4_uhbb7z`, 2026-10-07): an ask opening with "research
+ * MEASURED (`run_example_0fc308`, 2026-10-07): an ask opening with "research
  * impressive portfolio designs" ran with `research` unleased, so it had no
  * web_search / browse_page / deep_research at all. It "researched" by running
  * `echo "Researching impressive portfolio designs..."` three times, and the craft
@@ -597,7 +603,7 @@ export const ON_DEMAND_CAPABILITY_IDS: readonly string[] = ["baseline", "standar
 /**
  * WHAT A DELEGATED PACKAGE STARTS WITH — and why it is smaller than a session's.
  *
- * MEASURED (live child run_mubd1cf3_qez8p2_pkg2): a package was served **28 tools / 8,541
+ * MEASURED (live child run_example_441ef5_pkg2): a package was served **28 tools / 8,541
  * schema tokens on EVERY turn** (`boundaryReceipt.toolSchemaTokens`) — across the 6-8 turns
  * a package actually takes, roughly **60k of its 180k allowance** re-stating tools. The
  * attribution by capability was: `base` 14 (read/search/evidence/notes/help/finish/
@@ -698,7 +704,7 @@ export function declaredCapabilityIds(need: DeclaredTaskNeed | null | undefined)
    * run_command — the only tools that can satisfy a delivery contract. It used to
    * be an optional capability, so the window-shaped lease (which drops optional
    * capabilities largest-first) sacrificed it while keeping the cheaper analysis
-   * capabilities. MEASURED (`run_mwvvrv8w_yaxh0p`, 2026-11-25): contract said
+   * capabilities. MEASURED (`run_example_05f243`, 2026-11-25): contract said
    * workspaceDelivery "required", the lease deferred `workspace` against a 13,312
    * schema-token ceiling, the model had no write tool for 20+ turns, and the finish
    * gate refused "write_file a new or fully rewritten page" — a tool the run was

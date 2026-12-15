@@ -76,6 +76,7 @@ export function renderPinterestInspirationBlock(projectRoot: string): string {
     "## USER-SELECTED PINTEREST INSPIRATION",
     "The user manually selected these visual references in CLASP's Pinterest browser. They are local crops of the user's own selection, not crawled pin data.",
     "Use them as visual language / composition / material references. Do not copy branded content, text, logos or one-to-one layouts. Do not scrape Pinterest.",
+    "Read the crops together. Identify which relationships give them character and how those relationships serve this brief. Keep meaningful differences between the picks. Distinguish visible features from hypotheses about motion or implementation.",
     "Inspect the local crop paths when a visual decision matters; attribution page URLs are included for the user's reference.",
     ...selection.items.slice(0, 12).map((item, index) =>
       `- ${index + 1}. ${item.cropPath}${item.alt ? ` — ${item.alt.slice(0, 120)}` : ""}${item.pageUrl ? ` (source: ${item.pageUrl})` : ""}`,

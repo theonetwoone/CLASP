@@ -23,18 +23,7 @@ export interface ReflectionAttempt {
   label: "cheap" | "strong" | "strong (escalated)";
 }
 
-/**
- * How a progress-reflection packet is asked: CHEAP FIRST, strong only if the cheap attempt fails.
- *
- * MEASURED (`nordfix - Kopi`, 2026-09-23, `run_muef9g5g_u049qm`): the lane asked with the run's
- * configured thinking first and fell back to "without thinking" on a parse failure. 29 reflection events
- * produced 41 model calls, and 11 of the first attempts stopped at exactly the 16 384-token output cap —
- * the reasoning consumed the whole allowance and no JSON was emitted, so the run paid a ~75 s cold call
- * for nothing before the retry that worked (28 of 29 events ended on a no-thinking call). The owner felt
- * it as *"very slow suddenly and its not like it uses exessive resources"* — correctly, because the time
- * goes into provider round-trips, not local work. Asking cheap first removes those wasted calls and
- * leaves the strong attempt as the fallback it was always meant to be.
- */
+// Use a compact progress review before escalating to a stronger review.
 export function reflectionAttemptPlan(
   configured: ReasoningConfig | undefined,
   opts?: {
@@ -115,7 +104,7 @@ export function inspectedUnitPaths(workingSet: RunWorkingSet): string[] {
  * "best portfolio websites 2025 one continuous scroll-driven 3D system case study breakdown" next to
  * real units like `src/lib/site-content.ts`.
  *
- * MEASURED (`run_mul2q5db_lahoba`, 2026-09-28): the fan-out partitioned those sentences into packages
+ * MEASURED (`run_example_a14b02`, 2026-09-28): the fan-out partitioned those sentences into packages
  * whose acceptance bar is "one result per unit … quoting the text you actually observed". A child
  * handed a search string must go and research the open web to quote anything, so every package ran
  * 40-60k tokens per turn and died on its allowance — 11 packages, 1.44M child tokens, ZERO verified
@@ -136,7 +125,7 @@ export function delegatableUnitPaths(paths: string[]): string[] {
 /**
  * A unit a CHILD can be given: a file on disk or an http(s) URL — never a directory.
  *
- * MEASURED (`run_mumb00z1_wl8m9a`, 2026-09-29): the package whose only local unit was the directory
+ * MEASURED (`run_example_a7b128`, 2026-09-29): the package whose only local unit was the directory
  * `src` died on its allowance in six of that run's seven batches (123-178k spent) while packages of
  * concrete files finished at 72-156k. A directory has no bounded answer to the per-unit bar ("quote
  * the text you actually observed"), so the child explores until its budget is gone — and because that
@@ -159,7 +148,7 @@ export function isDelegatableFileUnit(root: string, unit: string): boolean {
  * A package cannot change state, so "no state-changing action" says nothing about
  * whether it is stuck. What it CAN do is stop observing with its deliverable
  * unfinished, which is exactly what the live children did: measured
- * (run_mubbjdki_w1p8m2_pkg2) three units observed, then the package widened into
+ * (run_example_5e0787_pkg2) three units observed, then the package widened into
  * tests/test.js, src/words.js and package.json and stopped on budget having produced no
  * per-unit result and never calling finish. This trigger is fired at the same moment the
  * state-change question would have been, so a package still gets its periodic review —
@@ -180,7 +169,7 @@ export function isFanoutTrigger(trigger: string): boolean {
  * zero), the same partition. Asking it again buys a second review packet at the context's full
  * size in exchange for a statement the run already holds.
  *
- * MEASURED (`latest result semi failed run/newest/.clasp/runs/run_mupe9lwo_pie3eh/ledger.jsonl`,
+ * MEASURED (`example-project/.clasp/runs/run_example_630726/ledger.jsonl`,
  * 13 progress reflections of 36 calls — one row per call, since the ledger writes two
  * `model.requested` rows per agent turn): the fan-out branch is 6 of those 13 calls and
  * **126,246 of 1,281,668 prompt tokens = 9.85%** of the run, against M5's ≤5% target for ALL
@@ -260,7 +249,7 @@ export function fanoutTriggerFor(input: {
  *    trigger just as it does for the fan-out trigger's own (`fanoutShapeText` is keyed on
  *    `isFanoutTrigger`, and the repeated-evidence branch fires only when the observation was
  *    NOT novel), so when this is true, setting the weaker sentence instead is strictly less
- *    information for the same packet — which is the defect `run_muavczl2_4zfhzp` measured when
+ *    information for the same packet — which is the defect `run_example_a30426` measured when
  *    "three observational calls" overwrote "this context is now holding 12".
  *
  * `eligible` is the GROWTH guard: `active` says the shape is here, `eligible` says it is worth
@@ -306,7 +295,7 @@ export function isDelegatedCloseTrigger(trigger: string): boolean {
  * said was answered. So it lives here, and both call it.
  *
  * "Per-unit result" has a precise meaning and it is NOT "the unit was read": measured
- * (run_mu8unjgr_pwlzci) a run read all 12 units in full, told the record so, and finished with
+ * (run_example_d2bd9e) a run read all 12 units in full, told the record so, and finished with
  * zero results — the deliverable is one result per unit, and reading is not the deliverable. A
  * unit counts as answered only when a recorded FINDING references it.
  */
@@ -406,7 +395,7 @@ export function fanoutShapeText(input: ReflectionPayloadInput): string {
  * The sufficiency ledger had exactly one production writer: the reflection's own `missing-fact`
  * decision. That made the ledger's coverage depend on the record CHOOSING to say what it was
  * missing — and the recorded evidence is that it usually does not. In
- * `run_mupe9lwo_pie3eh` the fan-out trigger fired six times over a context holding 14-19 units,
+ * `run_example_630726` the fan-out trigger fired six times over a context holding 14-19 units,
  * every one of those reflections chose `edit` on one file, and the ledger recorded **zero**
  * `sufficiency.*` rows for the whole run. The packet's own arithmetic already knew the gap ("per-unit
  * results recorded so far: 0"); nothing carried it into run state, so the finish gate could not see
@@ -424,7 +413,7 @@ export function fanoutShapeText(input: ReflectionPayloadInput): string {
  * decides whether to act on it.
  *
  * It equally does NOT name `read_file` at an unanswered unit. Reading a unit is not the bar —
- * measured (run_mu8unjgr_pwlzci) a run read every unit in full and had nothing to show for it — so
+ * measured (run_example_d2bd9e) a run read every unit in full and had nothing to show for it — so
  * an entry closed by a read would be stamped `closedBy` an observation that does not bear on the
  * question, which is the disease phase 3b was written to cure.
  *
@@ -448,7 +437,7 @@ export interface FanoutSufficiencyInput {
    *
    * The first version of this writer had one bar for every criterion — "one result per unit, each
    * quoting the evidence observed in that unit" — and made the QUESTION's count the size of
-   * everything the run had read. MEASURED (`run_mupvh8g8_7b4ep8`): all 14 `sufficiency.opened`
+   * everything the run had read. MEASURED (`run_example_748eca`): all 14 `sufficiency.opened`
    * events asked that one question with the count rising monotonically (12 → 13 → … → 29), every
    * one non-blocking and recording `acquisition:"delegate_tasks"`, which the host then refused five
    * times while all nine packages recorded `run.completed`. So reading a file created a debt, the

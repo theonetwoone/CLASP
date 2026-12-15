@@ -26,13 +26,20 @@ import {
   type RuntimeProbeSummary,
 } from "./runtime-probe";
 import type { BrowserSessionState } from "../core/browser/session-plan";
-import { decideNavigationReuse } from "../core/browser/session-plan";
+import { browserSessionIdleMs, decideNavigationReuse } from "../core/browser/session-plan";
 import { parseActionsDetailed } from "../core/browser/action-contract";
 import { designContrastProbeSource } from "../core/research/design-contrast";
-import { runActions } from "./browser-actions";
+import {
+  compactDesignObservation, DESIGN_OBSERVATION_LIMIT, DESIGN_OBSERVATION_SCRIPT, DESIGN_TIMELINE_END, DESIGN_TIMELINE_MID,
+  designTimelineRows, designTimelineStart, type DesignInputKind,
+} from "../core/research/design-observation";
+import { localViewTarget, probeViewFit } from "../core/research/view-fit";
+import { compareActionFrames, runActions } from "./browser-actions";
+import { previewStep } from "./preview-follow";
+import { sampleRender } from "../core/research/visual-iteration";
 import { probeExperience } from "./experience-probe";
 import { assistedInspect } from "./assisted-inspect";
-import type { CaptureAction, CaptureActionEvidence } from "../core/tools/registry";
+import type { CaptureAction, CaptureActionEvidence, InteractionPair } from "../core/tools/registry";
 
 export interface BrowseShot {
   viewport: string;
@@ -62,6 +69,8 @@ export interface BrowseAction {
 export interface BrowsePageResult {
   url: string;
   finalUrl: string;
+  /** Latest main-frame HTTP response, preserved when the live document is reused. */
+  statusCode?: number;
   title: string;
   /** Compact heading/nav outline — cheap structure map (prefer over extra shots). */
   outline: string;
@@ -75,6 +84,9 @@ export interface BrowsePageResult {
   extractionQuality?: { quality: "good" | "degraded" | "blocked"; diagnostics: string[]; relevantLinks: string[] };
   /** Measured design values (CSS-declaration shaped) from the live document, when any were found. */
   designProbe?: string;
+  /** Element-linked layout, media and motion in the primary viewport. */
+  designObservation?: string;
+  designPending?: string;
   /** Measured motion/scroll experience: stages, animation inventory, scroll-linked changes. */
   experience?: string;
   /** User-selected elements from an assisted inspect window. */
@@ -92,6 +104,7 @@ export interface BrowsePageResult {
   runtime?: RuntimeProbeSummary;
   /** What each declared interaction did (real pointer vs DOM fallback, refusals). */
   actionTrace?: CaptureActionEvidence[];
+  actionPairs?: InteractionPair[];
   /** Declared interactions that were refused, with the reason. */
   refusedActions?: string[];
   /** Whether this call continued the run's live page or loaded fresh, and why. */
@@ -131,7 +144,6 @@ const DEFAULT_SETTLE_MS = 1_800;
  * shot says `truncated`, so "the frame stops here" is a stated fact rather than a silent one.
  */
 const MAX_FULL_PAGE_HEIGHT = 6_400;
-const BROWSER_IDLE_MS = 300_000;
 interface BrowserSessionEntry {
   win: BrowserWindow;
   idle?: ReturnType<typeof setTimeout>;
@@ -139,9 +151,28 @@ interface BrowserSessionEntry {
   state?: BrowserSessionState;
 }
 const browserSessions = new Map<string, BrowserSessionEntry>();
+const documentStatus = new WeakMap<BrowserWindow, number>();
+
+/** Only this module's private capture surfaces. Keep native controls for
+ * assisted inspection, but do not subtract their chrome from the viewport.
+ * The invisible pointer surface is temporarily shown at zero opacity. */
+function sizeCaptureWindow(win: BrowserWindow, width: number, height: number): void {
+  if (win.isVisible?.() && win.getOpacity?.() !== 0) return;
+  if (typeof win.setContentSize === "function") win.setContentSize(width, height);
+  else win.setSize(width, height); // Minimal non-Electron test windows.
+}
 
 function browserSessionKey(value: string | undefined): string {
   return String(value || "").replace(/[^a-zA-Z0-9._-]/g, "_").slice(0, 120);
+}
+
+/** Never let a late close, timeout or continuation evict a replacement page. */
+function forgetBrowserSession(key: string, owner?: BrowserWindow): BrowserSessionEntry | undefined {
+  const entry = browserSessions.get(key);
+  if (!entry || (owner && entry.win !== owner)) return;
+  if (entry.idle) clearTimeout(entry.idle);
+  browserSessions.delete(key);
+  return entry;
 }
 
 /**
@@ -167,61 +198,83 @@ export function acquireBrowserSessionWindow(
     new BrowserWindow({
       width: size.width,
       height: size.height,
+      useContentSize: true,
       show: false,
-      // MEASURED (owner report, 2026-10: "i see a window sometimes that i dont see anywhere"): the
-      // browse window is shown transparently for real-pointer actions (browser-actions.ts
-      // preparePointerSurface), and a shown top-level window with no skipTaskbar gets a taskbar entry
-      // and an Alt-Tab presence even at opacity 0. It is a utility surface, never a window the user
-      // should be able to find.
+      // Keep offscreen browsing windows hidden throughout initialization.
       skipTaskbar: true,
       autoHideMenuBar: true,
       webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false },
     });
-  if (key && (!prior || prior.win !== win)) browserSessions.set(key, { win });
-  win.setSize(size.width, size.height);
+  if (!reusable) {
+    // Main-frame navigations only. An absent icon or a failed subframe is not the page's status.
+    win.webContents.on("did-navigate", (_event, url, code) => {
+      if (/^https?:/i.test(url) && code >= 100 && code <= 599) documentStatus.set(win, code);
+      else documentStatus.delete(win);
+    });
+  }
+  if (key && !reusable) {
+    browserSessions.set(key, { win });
+    win.once("closed", () => { forgetBrowserSession(key, win); });
+    win.webContents.once("render-process-gone", () => { destroyBrowserSession(key, win); });
+  }
+  try {
+    sizeCaptureWindow(win, size.width, size.height);
+  } catch (error) {
+    forgetBrowserSession(key, win);
+    if (!win.isDestroyed()) win.destroy();
+    throw error;
+  }
   return { win, reused: !!reusable };
 }
 
 export function browserSessionState(sessionId: string | undefined): BrowserSessionState | undefined {
   const key = browserSessionKey(sessionId);
-  return key ? browserSessions.get(key)?.state : undefined;
+  const entry = key ? browserSessions.get(key) : undefined;
+  if (entry?.win.isDestroyed()) {
+    forgetBrowserSession(key, entry.win);
+    return;
+  }
+  return entry?.state;
 }
 
 /** Record what the live page shows now, so the next call can tell whether the
  *  artifact or route changed underneath it. */
-export function noteBrowserSessionState(sessionId: string | undefined, state: BrowserSessionState): void {
+export function noteBrowserSessionState(sessionId: string | undefined, state: BrowserSessionState, owner?: BrowserWindow): void {
   const key = browserSessionKey(sessionId);
   const entry = key ? browserSessions.get(key) : undefined;
-  if (entry) entry.state = state;
+  if (entry && (!owner || entry.win === owner)) entry.state = state;
 }
 
 export function browserSessionCount(): number {
   return browserSessions.size;
 }
 
-export function releaseBrowserSessionLater(key: string): void {
+export function releaseBrowserSessionLater(key: string, owner?: BrowserWindow): void {
   const entry = browserSessions.get(key);
-  if (!entry) return;
+  if (!entry || (owner && entry.win !== owner)) return;
+  if (entry.win.isDestroyed()) {
+    forgetBrowserSession(key, entry.win);
+    return;
+  }
   if (entry.idle) clearTimeout(entry.idle);
-  entry.idle = setTimeout(() => {
-    browserSessions.delete(key);
-    if (!entry.win.isDestroyed()) entry.win.destroy();
-  }, BROWSER_IDLE_MS);
+  const timer = setTimeout(() => {
+    if (entry.idle === timer) destroyBrowserSession(key, entry.win);
+  }, browserSessionIdleMs());
+  entry.idle = timer;
+  timer.unref?.();
 }
 
 /** Keep one run's live page for its next call instead of destroying it now. */
-export function keepBrowserSession(sessionId: string | undefined): void {
+export function keepBrowserSession(sessionId: string | undefined, owner?: BrowserWindow): void {
   const key = browserSessionKey(sessionId);
-  if (key) releaseBrowserSessionLater(key);
+  if (key) releaseBrowserSessionLater(key, owner);
 }
 
 /** Release one run's live page now (run teardown / explicit discard). */
-export function destroyBrowserSession(sessionId: string | undefined): boolean {
+export function destroyBrowserSession(sessionId: string | undefined, owner?: BrowserWindow): boolean {
   const key = browserSessionKey(sessionId);
-  const entry = key ? browserSessions.get(key) : undefined;
+  const entry = key ? forgetBrowserSession(key, owner) : undefined;
   if (!entry) return false;
-  if (entry.idle) clearTimeout(entry.idle);
-  browserSessions.delete(key);
   if (!entry.win.isDestroyed()) entry.win.destroy();
   return true;
 }
@@ -467,6 +520,7 @@ export async function browsePageElectron(opts: {  url: string;
   sessionId?: string;
   /** When false, skip PNG capture (text/outline only). Default: true if viewports non-empty. */
   captureShots?: boolean;
+  observeDesign?: boolean;
   /**
    * Capture the WHOLE document rather than the first viewport (default true).
    *
@@ -500,7 +554,7 @@ export async function browsePageElectron(opts: {  url: string;
   const held: { win: BrowserWindow | null } = { win: null };
   const sessionKey = browserSessionKey(opts.sessionId);
   let completed = false;
-  const run = browsePageElectronInner(opts, (w) => {
+  const run = browsePageElectronInner({ ...opts, deadlineMs: Date.now() + timeoutMs }, (w) => {
     held.win = w;
   });
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -523,10 +577,11 @@ export async function browsePageElectron(opts: {  url: string;
     if (timer) clearTimeout(timer);
     const w = held.win;
     if (sessionKey && completed && w && !w.isDestroyed()) {
-      releaseBrowserSessionLater(sessionKey);
-    } else if (w && !w.isDestroyed()) {
+      releaseBrowserSessionLater(sessionKey, w);
+    } else if (w) {
+      if (sessionKey) forgetBrowserSession(sessionKey, w);
       try {
-        w.destroy();
+        if (!w.isDestroyed()) w.destroy();
       } catch {
         /* ok */
       }
@@ -534,13 +589,55 @@ export async function browsePageElectron(opts: {  url: string;
   }
 }
 
+// A style probe can read the entire DOM behind a loading screen. Check for
+// a visible, viewport-covering loading layer before sampling the composition.
+// Small progress meters, background activity and inert hidden layers do not count.
+const CHECK_LOADING_LAYER = `(() => {
+  const nodes = document.querySelectorAll('[role="progressbar"],[aria-busy="true"],progress,[class*="loader" i],[id*="loader" i],[class*="loading" i],[id*="loading" i]');
+  for (let i=0; i<Math.min(nodes.length,64); ++i) {
+    const node=nodes[i];
+    if (!node.matches('progress,[role="progressbar"],[aria-busy="true"]') &&
+        !/(^|[\\s_-])(preloader|loader|loading)([\\s_-]|$)/i.test(node.id+' '+node.getAttribute('class'))) continue;
+    if (node.getAttribute('aria-busy')==='false') continue;
+    const r=node.getBoundingClientRect();
+    if (!r.width || !r.height || r.right<0 || r.bottom<0 || r.left>=innerWidth || r.top>=innerHeight) continue;
+    let layer=false;
+    for(let n=node; n && n!==document.body; n=n.parentElement) {
+      const style=getComputedStyle(n);
+      if(style.display==='none' || style.visibility!=='visible' || Number(style.opacity)<0.05) {layer=false; break;}
+      if (style.position!=='fixed' && style.position!=='absolute') continue;
+      const b=n.getBoundingClientRect();
+      if (Math.min(b.right,innerWidth)-Math.max(b.left,0)<innerWidth*.85 ||
+          Math.min(b.bottom,innerHeight)-Math.max(b.top,0)<innerHeight*.85) continue;
+      if (Number(style.zIndex)<0) continue;
+      if (node===n || n.matches('[role="progressbar"],[aria-busy="true"]') ||
+          /(^|[\\s_-])(preloader|loader|loading)([\\s_-]|$)/i.test(n.id+' '+n.getAttribute('class'))) layer=true;
+    }
+    if(layer)return true;
+  }
+  return false;
+})()`;
+
+/** A fully uniform bitmap has no visible relationships to measure. Compare
+ * exact neighboring pixels to avoid interpreting a small mark or quiet
+ * palette as blank. Never reject the frame or assign a style score. */
+function solidFrame(image: Electron.NativeImage): boolean {
+  try {
+    if (image.isEmpty()) return true;
+    const bytes = image.getBitmap();
+    return bytes.length <= 4 || bytes.subarray(4).equals(bytes.subarray(0, -4));
+  } catch { return false; }
+}
+
 async function browsePageElectronInner(
   opts: {
     url: string;
+    deadlineMs: number;
     outDir: string;
     viewports?: string[];
     settleMs?: number;
     captureShots?: boolean;
+    observeDesign?: boolean;
     fullPage?: boolean;
     sessionId?: string;
     focus?: string;
@@ -588,13 +685,22 @@ async function browsePageElectronInner(
       hasActions: requestedActions.actions.length > 0,
     });
     if (!sessionDecision.reuse) {
-      await Promise.race([
-        win.loadURL(loadUrl, {
+      let timeout: ReturnType<typeof setTimeout> | undefined;
+      let closed: () => void = () => {};
+      try {
+        const deadline = new Promise<never>((_, reject) => {
+          closed = () => reject(new Error("browse window closed during navigation"));
+          win.once("closed", closed);
+          timeout = setTimeout(() => reject(new Error("page navigation timed out (20s)")), 20_000);
+        });
+        await Promise.race([deadline, win.loadURL(loadUrl, {
           httpReferrer: "",
           ...(mutableLocalTarget ? { extraHeaders: "Cache-Control: no-cache\r\nPragma: no-cache\r\n" } : {}),
-        }),
-        new Promise((_r, reject) => setTimeout(() => reject(new Error("page navigation timed out (20s)")), 20_000)),
-      ]);
+        })]);
+      } finally {
+        if (timeout) clearTimeout(timeout);
+        win.removeListener("closed", closed);
+      }
     }
     // Install error/rejection bridges for pages we did not pre-inject.
     try {
@@ -604,11 +710,87 @@ async function browsePageElectronInner(
     }
     await new Promise((r) => setTimeout(r, Math.max(0, Math.min(30000, opts.settleMs ?? DEFAULT_SETTLE_MS))));
 
+    // Sample within existing settle intervals. No input, page activation, or
+    // extra scrolling is introduced by this probe. Never retry a failed action.
+    const timelines: Array<{ url: string; rows: string[] }> = [];
+    let timelineAttempts = 0;
+    const observeInput = captureShots && opts.observeDesign && (documentStatus.get(win) ?? 0) < 400;
+    const isolated = async (code: string, limitMs = 160) => {
+      let timeout: ReturnType<typeof setTimeout> | undefined;
+      try {
+        return await Promise.race([
+          win.webContents.executeJavaScriptInIsolatedWorld(1213, [{ code }], false),
+          new Promise<null>(resolve => { timeout = setTimeout(() => resolve(null), limitMs); }),
+        ]);
+      } catch { return null; }
+      finally { if (timeout) clearTimeout(timeout); }
+    };
+    // Keep the existing action timing for interactive and local inspections.
+    // Bound the extra wait by the caller's remaining capture budget.
+    const checkLoading = observeInput && !mutableLocalTarget && !requestedActions.actions.length &&
+      !opts.assisted && !opts.controlLabel && !opts.focus;
+    let designPending = "";
+    if (checkLoading && await isolated(CHECK_LOADING_LAYER, 350) === true) {
+      const until = Math.min(Date.now() + 10000, opts.deadlineMs - 6500);
+      let blocked = true;
+      while (Date.now() < until && !win.isDestroyed()) {
+        await new Promise(r => setTimeout(r, Math.min(350, Math.max(0, until - Date.now()))));
+        if (await isolated(CHECK_LOADING_LAYER, 350) === false) { blocked = false; break; }
+      }
+      if (blocked) designPending = "A full-screen loading layer still covered the page. These frames may show the intro only. Revisit this session or inspect another candidate before inferring the design.";
+    }
+    const beginTimeline = async (kind: DesignInputKind, index = 0, selector = "") => {
+      if (!observeInput || timelineAttempts >= 2 || selector.length > 512) return;
+      timelineAttempts++;
+      const url = win.webContents.getURL();
+      const ready = await isolated(designTimelineStart(selector));
+      // Host timers also work on hidden documents with throttled page timers.
+      const timers = ready ? [45, 170, 335].map(ms => setTimeout(() => {
+        void isolated(DESIGN_TIMELINE_MID);
+      }, ms)) : [];
+      return async (submitted: boolean) => {
+        for (const timer of timers) clearTimeout(timer);
+        const samples = ready ? await isolated(DESIGN_TIMELINE_END) : null;
+        if (url !== win.webContents.getURL()) return;
+        const rows = designTimelineRows(kind, index, samples, submitted);
+        // Lazy loading on a one-screen page has no scroll to report.
+        if (kind === "lazy-scroll" && !(samples as { scroll?: number[] } | null)?.scroll?.some(y => y !== 0)) return;
+        timelines.push({ url, rows });
+      };
+    };
+
     // Drive the page when the caller declared interactions. The same runner the
     // artifact inspector uses, so any page — served or local — is drivable.
     let actionTrace: CaptureActionEvidence[] = [];
-    if (requestedActions.actions.length) {
-      actionTrace = await runActions(win, requestedActions.actions);
+    // URL actions run once on the primary viewport. The full-page shots afterwards
+    // may use different geometry and cannot establish how this input changed the page.
+    const viewport = shotViewports[0] || "wide";
+    const actionPairs: InteractionPair[] = [];
+    const beforeActions = captureShots && requestedActions.actions.some(a => a.type !== "waitFor")
+      ? await win.webContents.capturePage().catch(() => undefined) : undefined;
+    if (observeInput && requestedActions.actions.some(a => a.type === "hover" || a.type === "scroll")) {
+      for (const [i, action] of requestedActions.actions.entries()) {
+        const finish = action.type === "hover" || action.type === "scroll"
+          ? await beginTimeline(action.type, i + 1, action.selector) : undefined;
+        const trace = await runActions(win, [action], {offset:i,total:requestedActions.actions.length,viewport});
+        actionTrace.push(...trace);
+        await finish?.(trace[0]?.ok === true);
+      }
+    } else if (requestedActions.actions.length) {
+      actionTrace = await runActions(win, requestedActions.actions, {offset:0,total:requestedActions.actions.length,viewport});
+    }
+    if (beforeActions && typeof beforeActions.isEmpty === "function" && !beforeActions.isEmpty()) {
+      try {
+        const afterActions = await win.webContents.capturePage();
+        if (!afterActions.isEmpty()) {
+          const pairId = crypto.randomUUID();
+          const beforePath = path.join(opts.outDir, viewport + "-" + pairId + "-pre-input.png");
+          const afterPath = path.join(opts.outDir, viewport + "-" + pairId + "-post-input.png");
+          fs.writeFileSync(beforePath, beforeActions.toPNG(), {flag:"wx"});
+          fs.writeFileSync(afterPath, afterActions.toPNG(), {flag:"wx"});
+          actionPairs.push(compareActionFrames(viewport, beforePath, afterPath, beforeActions, afterActions));
+        }
+      } catch { /* No pair is evidence of no measurement. Never repeat the user's actions. */ }
     }
 
     const controlLabel = String(opts.controlLabel || "").replace(/\s+/g, " ").trim().slice(0, 140);
@@ -617,33 +799,46 @@ async function browsePageElectronInner(
       if (!/^(reject all|reject optional|decline|refuse|dismiss|close|continue without accepting|necessary only|essential only|show more|load more|expand|see more)$/i.test(controlLabel)) {
         throw new Error(`refused unsafe rendered control: ${controlLabel}`);
       }
+      const tracking = previewStep(win,"click");
       try {
-        controlHit = !!(await win.webContents.executeJavaScript(
-          `(() => {
+        const findControl = `(() => {
             const wanted = ${JSON.stringify(controlLabel.toLowerCase())};
-            const clean = (value) => String(value || "").replace(/\s+/g, " ").trim().toLowerCase();
+            const clean = (value) => String(value || "").replace(/\\s+/g, " ").trim().toLowerCase();
             const candidates = Array.from(document.querySelectorAll("body *"));
-            const hit = candidates.find((el) => {
-              if (el.children.length > 3 || !el.getClientRects().length) return false;
+            const matches = (el) => {
+              if (!el.getClientRects().length || el.matches(":disabled,[aria-disabled=true]")) return false;
               return clean(
                 el.getAttribute("aria-label") || el.getAttribute("title") || el.innerText || el.textContent
               ) === wanted;
-            });
-            if (!hit) return false;
-            hit.click();
-            return true;
-          })()`,
-          true,
-        ));
+            };
+            // A wrapper often has the exact same innerText. Prefer its actual control.
+            return candidates.find(el => el.matches('button,a[href],input[type="button"],[role="button"],summary') && matches(el))
+              || candidates.find(el => el.children.length<=3 && matches(el));
+          })()`;
+        if (tracking) {
+          const point = await win.webContents.executeJavaScriptInIsolatedWorld(1214,[{
+            code:`(() => {const e=${findControl}; if (!e) return;const r=e.getBoundingClientRect();
+              return {x:r.x+r.width/2,y:r.y+r.height/2,width:r.width,height:r.height}})()`,
+          }]).catch(()=>undefined);
+          await tracking.at(point);
+        }
+        controlHit = !!(await win.webContents.executeJavaScript(
+          `(() => {const hit=${findControl}; if(!hit) return false; hit.click(); return true})()`,true));
+        if (controlHit) tracking?.clicked();
         if (controlHit) await new Promise((r) => setTimeout(r, 650));
       } catch {
         controlHit = false;
       }
+      if (tracking) await tracking.done(controlHit);
     }
 
     const focus = String(opts.focus || "").trim().slice(0, 120);
     let focusHit = false;
+    if (!focus && !controlLabel && !requestedActions.actions.length) await previewStep(win,"read")?.still();
     if (focus) {
+      const finish = await beginTimeline("focus-scroll");
+      const tracking = previewStep(win,"scroll");
+      if (tracking) await tracking.at();
       try {
         focusHit = !!(await win.webContents.executeJavaScript(
           `(() => {
@@ -668,8 +863,12 @@ async function browsePageElectronInner(
       } catch {
         focusHit = false;
       }
-    } else if (captureShots) {
+      await finish?.(focusHit);
+      if (tracking) await tracking.done(focusHit);
+    } else if (captureShots && !requestedActions.actions.length) {
       // Light scroll to wake lazy content, then back to top for a honest hero shot.
+      const finish = await beginTimeline("lazy-scroll");
+      let completed = false;
       try {
         await win.webContents.executeJavaScript(
           `(() => {
@@ -697,13 +896,16 @@ async function browsePageElectronInner(
           })()`,
           true,
         );
+        completed = true;
       } catch {
         /* best-effort */
       }
+      await finish?.(completed);
     }
 
     const title = win.webContents.getTitle() || "";
     const finalUrl = win.webContents.getURL() || loadUrl;
+    const statusCode = documentStatus.get(win);
 
     const outline = String(
       (await win.webContents.executeJavaScript(
@@ -927,13 +1129,14 @@ async function browsePageElectronInner(
     /**
      * THE DESIGN PROBE — measured, not reported.
      *
-     * MEASURED (`run_mumg7s2o_asxw79`, 2026-09-29): the two candidate design sources were captured as
+     * MEASURED (`run_example_1c0050`, 2026-09-29): the two candidate design sources were captured as
      * prose and DOM labels, with no font names, no colour values, no type sizes and no motion timings — so
      * nothing from the references was importable, and the build fell back on the project's existing palette
      * and an invented canvas. A page's design language is measurable from the live document, so it is
      * measured here and written as CSS declarations: the model reads real values, and the run's design
      * handover can parse them into commitments.
      */
+    if (designPending && await isolated(CHECK_LOADING_LAYER, 350) === false) designPending = "";
     let designProbe = "";
     try {
       designProbe = String(
@@ -1019,24 +1222,7 @@ async function browsePageElectronInner(
     } catch {
       designProbe = "";
     }
-    if (designProbe) {
-      try {
-        fs.writeFileSync(path.join(opts.outDir, "design-probe.css"), `${designProbe}\n`, "utf8");
-      } catch {
-        /* the probe is still returned in-memory; a failed write is not a browse failure */
-      }
-    }
-    /**
-     * THE EFFECTS PROBE — the techniques that make a design FEEL the way it does.
-     *
-     * The owner's requirement: *"it should also understand advances techniques and effects like animations
-     * and scrolls and media effects of the source that really makes the desing feel and look how it does to
-     * such a degree our harness can use it across domains and themes!"* Fonts and colours are the surface;
-     * the mechanism is what transfers — a scroll-driven reveal with its threshold and easing, a pinned
-     * section, a marquee loop, a cursor that lerps toward the pointer, a blend/filter/clip treatment, a
-     * WebGL canvas. Each is measured here with its parameters, and libraries are detected by their own
-     * global, so the run can say HOW a source behaves instead of only what it looks like.
-     */
+    // Inspect animation and visual effects as well as static layout and typography.
     try {
       const effects = String(
         await win.webContents.executeJavaScript(
@@ -1083,27 +1269,30 @@ async function browsePageElectronInner(
             if (observers) push("scroll-trigger-count", String(observers));
             const canvases = document.querySelectorAll("canvas");
             if (canvases.length) push("canvas-elements", String(canvases.length));
-            for (const canvas of Array.from(canvases).slice(0, 2)) {
-              try {
-                if (canvas.getContext && (canvas.getContext("webgl2") || canvas.getContext("webgl"))) { push("canvas-context", "webgl"); break; }
-                else if (canvas.getContext && canvas.getContext("2d")) { push("canvas-context", "2d"); }
-              } catch {}
-            }
+            // Calling getContext on an uninitialized canvas permanently selects its renderer.
+            // Read dimensions and visible attributes in the element probe instead.
             return lines.slice(0, 56).join("\\n");
           })()`,
           true,
         ),
       ).trim();
       if (effects) designProbe = [designProbe, effects].filter(Boolean).join("\n");
-      if (designProbe) {
-        try {
-          fs.writeFileSync(path.join(opts.outDir, "design-probe.css"), `${designProbe}\n`, "utf8");
-        } catch {
-          /* in-memory is enough */
-        }
-      }
     } catch {
       /* no effects probe: fonts/colours/motion from the first probe still stand */
+    }
+
+    // Measure the requested state before the full-document capture resizes the window.
+    // An isolated world keeps page-supplied JS from providing the measurement functions.
+    let designObservation = "";
+    if (captureShots && opts.observeDesign && !(statusCode && statusCode >= 400)) {
+      try {
+        const groups = await isolated(DESIGN_OBSERVATION_SCRIPT, 650);
+        const timelineGroups = timelines.filter(t => t.url === finalUrl)
+          .flatMap(t => t.rows.map(row => [row]));
+        designObservation = compactDesignObservation([...timelineGroups, ...(Array.isArray(groups) ? groups : [])]);
+      } catch {
+        /* Missing dynamic measurements leave the static styles and visual captures intact. */
+      }
     }
 
     const select = sanitizeBrowseSelect(opts.select);
@@ -1127,7 +1316,7 @@ async function browsePageElectronInner(
     const shots: BrowseShot[] = [];
     /**
      * THE FRAME IS THE TOP OF THE PAGE UNLESS THE CALLER PUT IT SOMEWHERE ELSE. MEASURED (live
-     * `run_murejt47_hbk8i1`): a reused window kept Lenis's scroll position, so every later capture landed
+     * `run_example_1355cf`): a reused window kept Lenis's scroll position, so every later capture landed
      * mid-page, the model read the overlap artifacts as defects, and it re-browsed 14 times — each call
      * opening another window. The reset is bounded and never fatal; the offset it landed at is stated in
      * the shot's own note so a mid-page frame is a named fact rather than a silent one.
@@ -1146,7 +1335,7 @@ async function browsePageElectronInner(
     /**
      * THE FRAME SPANS THE DOCUMENT, NOT THE FIRST VIEWPORT.
      *
-     * MEASURED (owner's own report, the NORDFIX redesign, 2026-10-03): *"it didnt actually see the
+     * MEASURED (owner's own report, a redesign task, 2026-10-03): *"it didnt actually see the
      * changes mid page"* — and the run's own finish summary agreed: *"mid-page appearance is not
      * pixel-verified. Every screenshot from both browser tools returned the document top."* It was
      * right, and it was structural: `capturePage()` with no rect returns the VISIBLE viewport, and the
@@ -1157,9 +1346,22 @@ async function browsePageElectronInner(
      * So the window is grown to the document's own measured height before capturing, and restored
      * afterwards. The height is measured and the shot carries it, including when it was capped.
      */
+    const viewFits: string[] = [];
+    const measureFit = localViewTarget(loadUrl) && localViewTarget(finalUrl) &&
+      !(statusCode && statusCode >= 400);
     for (const name of shotViewports) {
       const size = VIEWPORTS[name];
       if (!size) continue;
+      if (measureFit) {
+        // Inspect at natural height before expanding for a full-page screenshot.
+        // On the second viewport reflow at the new width before measuring it.
+        if (name !== shotViewports[0]) {
+          sizeCaptureWindow(win, size.width, size.height);
+          await new Promise(resolve => setTimeout(resolve, 45));
+        }
+        const fit = await probeViewFit(win.webContents);
+        if (fit) viewFits.push(fit);
+      }
       const fullPage = opts.fullPage !== false;
       let documentHeight = size.height;
       if (fullPage) {
@@ -1188,7 +1390,7 @@ async function browsePageElectronInner(
         : size.height;
       // Scroll to the top once more at the FINAL size: a lazy/scroll-linked page may have reflowed
       // while the window grew, and the frame must start at the document top, not wherever it settled.
-      win.setSize(size.width, frameHeight);
+      sizeCaptureWindow(win, size.width, frameHeight);
       await new Promise((r) => setTimeout(r, 250));
       if (fullPage) {
         try {
@@ -1198,11 +1400,44 @@ async function browsePageElectronInner(
           /* best-effort */
         }
       }
-      const image = await win.webContents.capturePage();
+      let image = await win.webContents.capturePage();
+      // Some portfolio intros use a blank canvas with no DOM progress marker.
+      // Re-sample only the initial read-only remote view. No new interaction.
+      if (checkLoading && !designPending && name === shotViewports[0] && solidFrame(image)) {
+        const until = Math.min(Date.now() + 4200, opts.deadlineMs - 4300);
+        const startUrl = win.webContents.getURL();
+        let visible = false;
+        for (const delay of [400, 900, 1450, 1050]) {
+          if (Date.now() + delay >= until || win.isDestroyed()) break;
+          await new Promise(resolve => setTimeout(resolve, delay));
+          if (win.isDestroyed() || win.webContents.getURL() !== startUrl) break;
+          const next = await win.webContents.capturePage().catch(() => undefined);
+          if (!next || solidFrame(next) || win.webContents.getURL() !== startUrl) continue;
+          image = next;
+          // The first non-solid frame can still be the first tile of a staggered
+          // reveal. Use the remaining wait budget for one later frame. Keep the
+          // earlier image if a loop returns to blank or the document changes.
+          const settle = Math.min(1550, until - Date.now() - 150);
+          if (settle > 250) {
+            await new Promise(resolve => setTimeout(resolve, settle));
+            if (!win.isDestroyed() && win.webContents.getURL() === startUrl) {
+              const later = await win.webContents.capturePage().catch(() => undefined);
+              if (later && !solidFrame(later) && win.webContents.getURL() === startUrl) image = later;
+            }
+          }
+          if (frameHeight === size.height) {
+            const fresh = await isolated(DESIGN_OBSERVATION_SCRIPT, 650);
+            if (Array.isArray(fresh) && fresh.length) designObservation = compactDesignObservation(fresh);
+          }
+          visible = true;
+          break;
+        }
+        if (!visible) designPending = "The primary capture is a single solid color. It cannot establish the layout behind it. Check another state or revisit the site.";
+      }
       const sizePx = image.getSize();
       const outPath = path.join(opts.outDir, `${name}.png`);
       fs.writeFileSync(outPath, image.toPNG());
-      shots.push({
+      shots.push(sampleRender({
         viewport: name,
         path: outPath,
         width: sizePx.width,
@@ -1215,10 +1450,34 @@ async function browsePageElectronInner(
               ...(documentHeight > MAX_FULL_PAGE_HEIGHT ? { truncated: true } : {}),
             }
           : {}),
-      });
+      }, image));
       // Leave the window at its natural size, so an interaction the caller makes after this capture
       // does not land in a 6000px-tall viewport.
-      win.setSize(size.width, size.height);
+      sizeCaptureWindow(win, size.width, size.height);
+    }
+
+    // Persist the same bounded sample that the model sees, including viewport fit.
+    // Keep complete observation rows when the extra fit measurements take space.
+    if (viewFits.length) {
+      const fit = viewFits.join("\n").slice(0, DESIGN_OBSERVATION_LIMIT);
+      let space = DESIGN_OBSERVATION_LIMIT - fit.length;
+      const rows = designObservation.split("\n").filter(line => {
+        if (!line || line.length + 1 > space) return false;
+        space -= line.length + 1;
+        return true;
+      });
+      designObservation = [fit, ...rows].join("\n");
+    }
+    if (designProbe && !designPending) {
+      try {
+        fs.writeFileSync(path.join(opts.outDir, "design-probe.css"), `${designProbe}\n`, "utf8");
+      } catch {
+        /* the probe is still returned in-memory; a failed write is not a browse failure */
+      }
+    }
+    if (designObservation && opts.observeDesign) {
+      try { fs.writeFileSync(path.join(opts.outDir, "design-observation.txt"), (designPending || designObservation) + "\n", "utf8"); }
+      catch { /* The in-memory receipt remains usable when sidecar storage is unavailable. */ }
     }
 
     // Run after the primary frame so the hero pixels stay untouched. The probe
@@ -1251,10 +1510,11 @@ async function browsePageElectronInner(
       url: finalUrl || loadUrl,
       sourceHash: localFileHash(finalUrl || loadUrl),
       usedAt: Date.now(),
-    });
+    }, win);
     return {
       url: opts.url,
       finalUrl,
+      ...(statusCode ? { statusCode } : {}),
       title: String(title || ""),
       outline,
       tags: artifacts.tags,
@@ -1262,8 +1522,11 @@ async function browsePageElectronInner(
       documentPath,
       documentBlocksPath,
       /** Measured design values (CSS-declaration shaped) from the live document, when any were found. */
-      designProbe,
-      ...(experience ? { experience } : {}),
+      ...(designPending ? { designPending } : {
+        designProbe,
+        ...(designObservation ? { designObservation } : {}),
+        ...(experience ? { experience } : {}),
+      }),
       ...(assisted ? { assisted } : {}),
       documentSections: (semanticDocument.blocks || []).map((block, index) => ({ id: String(block.id || `block_${index + 1}`), heading: String(block.heading || "Source"), kind: String(block.kind || "paragraph"), chars: String(block.text || "").length })),
       extractionQuality: {
@@ -1278,6 +1541,7 @@ async function browsePageElectronInner(
       grepHits: artifacts.grepHits,
       runtime: runtimeProbe.flush(),
       actionTrace,
+      actionPairs,
       refusedActions: requestedActions.rejected,
       session: {
         reused: sessionDecision.reuse,

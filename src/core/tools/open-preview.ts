@@ -242,14 +242,16 @@ export function openPreviewServerCount(): number {
 export async function httpUrlForProjectFile(
   absFile: string,
   projectRoot: string,
+  fromProjectRoot = false,
 ): Promise<string | null> {
   const abs = path.resolve(absFile);
   if (!fs.existsSync(abs) || !fs.statSync(abs).isFile()) return null;
   const rootRel = path.relative(path.resolve(projectRoot), abs);
   if (rootRel.startsWith("..") || path.isAbsolute(rootRel)) return null;
-  const dir = path.dirname(abs);
+  const dir = fromProjectRoot ? path.resolve(projectRoot) : path.dirname(abs);
   const port = await ensureStaticServer(dir, path.resolve(projectRoot));
-  return `http://127.0.0.1:${port}/${encodeURI(path.basename(abs))}`;
+  const relative = path.relative(dir,abs).split(path.sep).map(encodeURIComponent).join("/");
+  return `http://127.0.0.1:${port}/${relative}`;
 }
 
 /** Local HTTP URL for a project HTML file (assets/modules work). */

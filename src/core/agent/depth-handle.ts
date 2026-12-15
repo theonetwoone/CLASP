@@ -1,6 +1,6 @@
 // DEPTH HANDLES — the head keeps a handle, the depth stays in the child.
 //
-// The measured failure this module exists for (`run_mukzppg6_9pfm66`, the NORDFIX.dk
+// The measured failure this module exists for (`run_example_75b74c`, the NORDFIX.dk
 // redesign, 2026-09-28): five analyze packages were dispatched, every one of them read
 // its units, and 19 of the 20 package runs across the batches died on their per-package
 // token allowance. The parent then held summaries it could not check and a fan-out that
@@ -476,7 +476,7 @@ const CHILD_RUN_ID = /^(.*?)(?:_b\d+)?_pkg\d+$/;
  * UNITS A PRIOR SESSION'S PACKAGES ALREADY RETURNED — for seeding a resumed run's coverage.
  *
  * `engine-session.ts`'s `delegatedCoverage` map is per-process: it exists to stop the SAME run buying
- * the same unit group twice, and MEASURED (`run_mumb00z1_wl8m9a`) it did that job. What it could not do
+ * the same unit group twice, and MEASURED (`run_example_a7b128`) it did that job. What it could not do
  * is survive a session: a resumed run started with an empty map, so every unit a previous session's
  * children had already returned was re-dispatched and re-bought — the phase-7 target's "must not
  * re-dispatch a covered unit". The handles are already durable (index first, run-directory scan

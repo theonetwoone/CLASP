@@ -2,7 +2,7 @@
 //
 // WHY THIS MODULE EXISTS
 //
-// MEASURED (`run_mupvh8g8_7b4ep8`, the user's second live run): `mups·b1_pkg1` decided `finish` at
+// MEASURED (`run_example_748eca`, the user's second live run): `mups·b1_pkg1` decided `finish` at
 // ledger seq 78 with **113,649 tokens spent**, then burned **37,334 more — 25 % of its allowance**
 // re-opening evidence it already had. Read from the code: `applyProgressDecision` stored the
 // decision as `workingSet.lastDecision` and rendered it as ONE LINE of the working set (advice),

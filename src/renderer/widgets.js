@@ -781,12 +781,16 @@ window.UI = (() => {
 
   // --- log rows + scroll pin ---------------------------------------------------
 
+  const pinnedLogs = new WeakSet();
+  const pendingLogScroll = new WeakSet();
   function attachLogScrollPin(log, { edge = "bottom" } = {}) {
     log.dataset.pinEdge = edge;
     log.dataset.pinScroll = "1";
+    if (pinnedLogs.has(log)) return;
+    pinnedLogs.add(log);
     log.addEventListener("scroll", () => {
       const slack = 80;
-      if (edge === "top") {
+      if (log.dataset.pinEdge === "top") {
         log.dataset.pinScroll = log.scrollTop <= slack ? "1" : "0";
       } else {
         const nearBottom = log.scrollHeight - log.scrollTop - log.clientHeight <= slack;
@@ -796,9 +800,17 @@ window.UI = (() => {
   }
 
   function scrollLogIfPinned(log) {
-    if (!log || log.dataset.pinScroll === "0") return;
-    if (log.dataset.pinEdge === "top") log.scrollTop = 0;
-    else log.scrollTop = log.scrollHeight;
+    if (!log || log.dataset.pinScroll === "0" || pendingLogScroll.has(log)) return;
+    pendingLogScroll.add(log);
+    // Both chat panes append bursts of tool rows. Read layout once after the
+    // burst, and yield to anyone who scrolled away in the meantime.
+    const align = () => {
+      pendingLogScroll.delete(log);
+      if (log.isConnected === false || log.dataset.pinScroll === "0") return;
+      log.scrollTop = log.dataset.pinEdge === "top" ? 0 : log.scrollHeight;
+    };
+    if (typeof window.requestAnimationFrame === "function") window.requestAnimationFrame(align);
+    else align();
   }
 
   /** Live-run category prefs (ACTION / RUN). Finished runs stay collapsed. */
@@ -838,9 +850,15 @@ window.UI = (() => {
     writeLogShowModel(visible === true);
     applyModelLogVisibility(log, visible === true);
   }
+  const modelBodies = new WeakMap();
   function logModelHiddenCount(log) {
     if (!log) return 0;
     let n = 0;
+    const stack = log._logCats?.stack;
+    if (stack) {
+      for (const root of stack.children) n += modelBodies.get(root)?.childElementCount || 0;
+      return n;
+    }
     for (const count of log.querySelectorAll(".log-cat-run .log-cat-count")) {
       n += Number(count.textContent || 0) || 0;
     }
@@ -1032,6 +1050,7 @@ window.UI = (() => {
     else cats.stack.append(root);
 
     const block = { root, answers, action, run, live: !!live };
+    modelBodies.set(root, run.body);
     run.root.hidden = !readLogShowModel();
     updateLogCatCount(action);
     updateLogCatCount(run);
@@ -1043,8 +1062,9 @@ window.UI = (() => {
     const cats = ensureLogCategories(log);
     if (cats.active) sealRunBlock(cats.active);
     cats.active = createRunBlock(log, { live: true, prepend });
-    // Soft-cap how many sealed runs we keep in the DOM.
-    while (cats.stack.children.length > 24) cats.stack.lastChild.remove();
+    // The rolling cap belongs to the newest-first live log. A chronological
+    // session replay must keep its full history and its current block attached.
+    while (prepend && cats.stack.children.length > 24) cats.stack.lastChild.remove();
     return cats.active;
   }
 
@@ -1141,6 +1161,7 @@ window.UI = (() => {
       if (node.tagName === "DETAILS" && node.classList.contains("ev-group")) {
         const force = !!cat.root.open;
         node.open = force;
+        if (force) fillToolDetail(node);
         node.classList.toggle("cat-forced-open", force);
         if (!node.dataset.catForceBound) {
           node.dataset.catForceBound = "1";
@@ -1515,11 +1536,26 @@ window.UI = (() => {
     }
   }
 
+  // Keep the text of closed IDE tools available and build the rich DOM
+  // only when a row is first opened.
+  const pendingToolDetails = new WeakMap();
+  function fillToolDetail(node) {
+    const fill = pendingToolDetails.get(node);
+    if (!fill) return;
+    fill();
+    pendingToolDetails.delete(node);
+    node.removeEventListener("toggle", onDetailToggle);
+  }
+  function onDetailToggle(event) {
+    if (event.currentTarget.open) fillToolDetail(event.currentTarget);
+  }
+
   /** Collapsible tool_call/tool_result row: summary line + structured detail. */
   function makeToolRow(kind, summaryText, detailText, { ok, open = false } = {}) {
     const mcp = parseMcpToolKind(kind);
     const detailRaw = detailText == null ? "" : String(detailText);
     const sum = summarizeLogPayload(mcp ? mcp.label : (summaryText || detailRaw), 140);
+    const body = el("span", { class: "ev-body" });
     const detail = el("details", {
       class: mcp ? "ev-group tool-row mcp-row" : "ev-group tool-row",
       open: mcp ? (ok === false ? true : !!open) : !!open,
@@ -1532,10 +1568,15 @@ window.UI = (() => {
           el("span", { class: "v sum" }, sum),
           ok === true ? el("span", { class: "ok" }, " ok") : null,
           ok === false ? el("span", { class: "fail" }, " fail") : null)),
-      el("div", { class: "ev-group-body" },
-        el("div", { class: "ev" },
-          el("span", { class: "ev-body" },
-            formatLogPayload(mcp ? formatMcpPayload(detailRaw || summaryText || "(no detail)") : (detailRaw || summaryText || "(no detail)"))))));
+      el("div", { class: "ev-group-body" }, el("div", { class: "ev" }, body)));
+    const raw = detailRaw || summaryText || "(no detail)";
+    pendingToolDetails.set(detail, () => body.replaceChildren(formatLogPayload(mcp ? formatMcpPayload(raw) : raw)));
+    if (detail.open) fillToolDetail(detail);
+    else {
+      // Retain a searchable text node until the first expansion.
+      body.textContent = raw;
+      detail.addEventListener("toggle", onDetailToggle);
+    }
     if (ok === false) detail.classList.add("err");
     return detail;
   }

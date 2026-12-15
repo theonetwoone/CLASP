@@ -725,7 +725,7 @@ export function describeConstraint(report: StructuredConstraintReport): string {
   }
   const placed: string[] = [];
   if (report.envelope !== "none") placed.push(`${report.envelope} via ${report.envelopeFields.join("+")}`);
-  if (report.strictTools.length) placed.push(`strict tool schemas via ${TOOL_STRICT_FIELD}`);
+  if (report.strictTools.length) placed.push(`strict tool schemas via ${report.toolFields.join(", ") || TOOL_STRICT_FIELD}`);
   return `structured output applied${task} [${who}]: ${placed.join("; ")}`;
 }
 

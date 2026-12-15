@@ -2,6 +2,72 @@
 
 All notable changes to CLASP are recorded here.
 
+## [0.4.0] — 2026-12-15
+
+CLASP 0.4.0 for Windows adds an optional local Qwen4 runtime, makes Preview editable and changes how the agent handles interrupted work. The research and memory changes address a common failure in creative work. A model can find a convincing reference, borrow its surface details and miss the interaction that made it useful. CLASP now carries more of the observed behavior into design decisions and checks the result against the current work.
+
+### Installing or updating
+
+- **Windows x64 desktop** — Download `CLASP.Setup.0.4.0.exe` from this release. Save work and close CLASP before running it. Existing installations update in place. Keep your projects and user configuration. The installer is unsigned, so Windows may show a SmartScreen warning.
+- **Optional local inference** — `Clasped-0.4.0-windows-x64.zip` is a separate download. Existing hosted, llama.cpp and NInfer users can continue with their saved provider. Neither the CLASP installer nor the Clasped ZIP includes model weights.
+- **For developers** — The tagged source includes the desktop app and a separate [Clasped source folder](https://github.com/theonetwoone/CLASP/tree/v0.4.0/clasped). The GitHub-generated source archive requires a build. Use the release assets for installation.
+
+### Clasped for Qwen4 35B-A3B
+
+With Python 3.12 x64 installed, extract the ZIP to `%LOCALAPPDATA%\Clasped` and run `Setup.cmd`. Choose a model and its folder. Run `Clasped.cmd` for standalone use or restart CLASP for integration.
+
+Open **Models → Clasped / Qwen4 35B-A3B** from Chat or IDE. Select a card to inspect it, then choose **Load & Use**. You can switch between turns. **Restore Saved Provider** ends the override. If you launched the session from the standalone controller, manage it in that window. Switching loads another worker and starts with a fresh cache.
+
+Clasped manages one active model through a common local interface. The selected weights determine which native backend runs. You can keep multiple formats on disk without converting the original or running several full models at once.
+
+| Model choice | What runs | Model files |
+| --- | --- | ---: |
+| Heretic V2 IQ4_XS | NInfer with vision, DFlash2, IQ4_NL Engram and loop adapter | 31.23 GiB |
+| Abliterated v3 NVFP4 | QWEngine with DFlash2 and a choice of text or Clasped Vision worker | 43.67 GiB |
+| AtomicChat 1.8 AD Q4_K_M | llama.cpp with MTP and the F16 image projector | 36.76 GiB |
+
+The [model installer](https://github.com/theonetwoone/CLASP/blob/v0.4.0/clasped/CLASP-Runtime/MODELS.md) lists sizes and licenses before download. It supports a chosen folder, resumable downloads, offline verification and registration of matching existing files. Each profile pins its revisions and SHA-256 digests. Check the exact edition before reusing a GGUF. AtomicChat’s newer split releases have different files.
+
+**Clasped Vision** uses the Abliterated checkpoint’s own vision tower on the CPU. The worker preserves image proportions and supports up to 1,024 merged image tokens per frame. Its 204,800-token window is shared by the prompt, image tokens, tools and output. A short request can keep all 40 expert layers on the GPU. A larger request maps four layers to host memory to make room for the longer cache. Placement changes between requests and clears the affected cache. The separate text profile keeps its 65,536-token window.
+
+**Measured limits** — On one RTX 4090, the elastic worker recovered three markers from the beginning, middle and end of a 203,688-token prompt in 96.6 seconds. It answered text and image requests again after the long turn. In a separate warm test, four repetitions of the same 43-token coding input with 256 output tokens reached a median of 566 streamed tokens/s after first output. Model loading, image encoding, tool use and review add time. These tests measure retrieval and repeated generation. A fresh project can take considerably longer.
+
+The supplied profiles target a single RTX 4090 on Windows. The launcher checks free VRAM, system RAM and Windows commit capacity where applicable. A busy machine may get a smaller cache, slower host or disk placement, or a load refusal. Close other GPU workloads before retrying. Remaining context in the picker is an estimate.
+
+### Interrupted responses and tool calls
+
+- A response can end after a complete call and half a file write. CLASP now withholds the entire unfinished batch. The agent can retry a smaller action, request more output room where supported, or retry a broken stream without streaming. Four consecutive incomplete or malformed batches stop the run as incomplete and preserve earlier completed work.
+- The parser rejects ambiguous duplicate arguments where the original JSON is available. Compatibility repairs preserve punctuation and words inside quoted file bodies. Truncated XML arguments remain diagnostic evidence. Refusals and provider errors stay distinct from dropped connections.
+- Supported official OpenAI Responses models retain call IDs and encrypted continuation data. Custom compatible endpoints keep their Chat Completions route. DeepSeek, Gemini and Claude retain the provider-specific reasoning fields, signatures, block order and tool associations needed for follow-up turns. A provider switch avoids replaying another provider’s private message format.
+- Local Qwen4 setup and managed GGUF requests share thinking and sampling defaults. Native tool calls are tried in automatic mode, with explicit text compatibility still available. MCP tool search is scoped to the current run. Model capability, serving templates and the endpoint’s parser still matter.
+
+### Research, design and verification
+
+- Discovery distinguishes a gallery, a project entry and the live site. When research is enabled, CLASP can follow relevant candidates from permitted hubs. Equally relevant links can vary across runs while stronger matches keep priority. A gallery listing alone does not count as a studied design.
+- Browser observations can connect input to a visible response through viewport measurements, image regions, hover and scroll samples, intermediate styles and animation timing. The agent can distinguish a change on the target from normal page movement or an unrelated video. A still image alone cannot establish easing or implementation details.
+- A searchable catalog offers 211 techniques across 13 families. The agent can consult visual, motion and component methods through `tool_help`. The catalog stays out of the default prompt. The baseline describes the level of craft to look for while the brief, audience and available evidence drive the composition.
+- Review tracks what the model requested, what the browser submitted, what changed and which checks failed. Current screenshots and action pairs are tied to the work under review. Missing evidence, an unavailable reviewer or a clean console alone cannot establish a visual outcome. A required render check can defer automatic completion so the agent can inspect the latest revision.
+- The desktop image pipeline scales proportionally up to one megapixel where provider limits allow. A model can reopen a registered image region to inspect small type or edge detail. The original attachment remains intact.
+
+### Capsules, project context and skills
+
+- Baselines can use a folder or a Git repository, ref and subfolder. Ingestion filters file types, skips common credential locations and redacts recognizable secrets in sampled text. Image sampling can contribute visual evidence. Review the selected material before sending sensitive work to a hosted model. Pattern-based filtering cannot identify every secret.
+- Capsule recall can change during a task as new instructions, inspections or gaps arrive. Compact references retain source identities and section locations. Ambiguous source handles require disambiguation. A helper-file write is less likely to displace the actual deliverable.
+- Corrections to worked examples now persist. Editing an approved capsule creates a pending revision. If recorded feedback contradicts a verification claim, approval checks the surviving claim again. This check depends on the originating run and the feedback it recorded.
+- Seven new skills cover software changes, data analysis, documents, native applications, media, research synthesis and capsule distillation. The source also includes offline tests for capsule integrity, recall and visual evidence, plus an opt-in blind comparison tool for benchmark outputs. Broader discovery and shorter prompts still need human review for originality.
+
+### Preview, IDE and Setup
+
+- IDE **Image Studio** opens from the workspace. **Preview** resolves the selected file or workspace app, with clearer development-server diagnostics. **Follow** shows the model’s browser actions and pauses during editing.
+- In **Live Edit**, pick one element, Shift-click several, move to a parent or work on the whole page. Try changes, undo or redo, then choose **To draft** or **Send to CLASP**. Edits stay in the preview until CLASP applies a source change. Reloading can discard temporary changes.
+- Setup search reaches advanced options from Essentials, keeps unsaved fields while switching views and hides credentials in endpoint summaries.
+
+### Installer and release integrity
+
+The updater checks the expected GitHub installer name, size and SHA-256 before launch. The installer records deployed files, backs up replaced files and preserves customized design-source settings. The uninstaller checks file hashes before removing recorded application files. Building with `npm run dist` leaves the installed app, shortcuts and shell registration alone.
+
+This release covers Windows desktop and the optional Clasped package. Cloud adapter regression checks used simulated protocol events. The local measurements above used real model weights. Results vary with the hardware, workload and provider.
+
 ## [0.3.0] — 2026-12-12
 
 ### Added

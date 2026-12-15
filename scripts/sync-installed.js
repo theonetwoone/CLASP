@@ -30,6 +30,14 @@ function log(line) {
   console.log(`[sync-installed] ${line}`);
 }
 
+// In-place source installs share the same directory. Deleting a sync
+// destination here would also delete the only source tree.
+if (fs.existsSync(installed) &&
+    fs.realpathSync.native(root).toLowerCase() === fs.realpathSync.native(installed).toLowerCase()) {
+  log("source and installed directories are identical, skipping directory sync. The packaged runtime uses resources/app.asar.");
+  process.exit(0);
+}
+
 if (!electron || !fs.existsSync(electron)) {
   log(`no installed app runtime at ${installed}`);
   log("Install the packaged app first (npm run dist, or run the installer), then re-run this.");

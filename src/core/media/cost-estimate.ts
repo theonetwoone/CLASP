@@ -5,7 +5,16 @@ import * as fs from "fs";
 import * as path from "path";
 import { execFileAsync, resolveBin } from "./bins";
 import { IMAGE_EXTS as IMAGE_EXTS_CANONICAL, TEXT_EXTS as TEXT_EXTS_CANONICAL } from "./source-formats";
-import { formatBytesShort, mapCorpus, applyDistillBudgetOverrides } from "../context/distill";
+import {
+  applyDistillBudgetOverrides,
+  DISTILL_COMPILE_NOTES_CAP,
+  DISTILL_FAMILY_NOTE_CAP,
+  DISTILL_SAMPLE_FILE_CAP,
+  DISTILL_SAMPLE_TOTAL_CHAR_CAP,
+  DISTILL_VISION_IMAGES,
+  formatBytesShort,
+  mapCorpus,
+} from "../context/distill";
 import { resolveBaselineDir } from "../context/expectations";
 import {
   DistillBudgetTier,
@@ -116,6 +125,15 @@ export interface ResearchCapsuleCostEstimate {
   assumptions: string[];
 }
 
+/**
+ * Token estimate for the focus-first distiller.
+ *
+ * Mirrors the real pipeline: compact LINK TREE (paths only, ~3–20k chars) → one focus call that
+ * says where to look → focused file excerpts (≤2,500 chars each, ≤90,000 sampled chars total)
+ * across family-note batches (notes ≤3,500 chars/batch, ≤14,000 chars into the compile) →
+ * optional vision pass (≤4 images) → compile → semantic judge. A repair pass is exceptional and
+ * not counted.
+ */
 function distillTokensForCoverage(opts: {
   sampleBudget: number;
   coverageBatches: number;
@@ -124,31 +142,39 @@ function distillTokensForCoverage(opts: {
   largestText: Array<{ bytes: number }>;
   byExtKeys: number;
 }): { estimatedTokens: number; detail: string } {
-  const sampleChars = opts.largestText
-    .slice(0, opts.sampleBudget)
-    .reduce((s, f) => s + Math.min(f.bytes, 3500), 0);
-  const inventoryChars = Math.min(
-    24_000,
-    2_000 + opts.files * 8 + opts.byExtKeys * 24 + opts.largestText.length * 64,
+  const batches = Math.max(1, opts.coverageBatches);
+  const sampleChars = Math.min(
+    DISTILL_SAMPLE_TOTAL_CHAR_CAP,
+    opts.largestText
+      .slice(0, opts.sampleBudget)
+      .reduce((s, f) => s + Math.min(f.bytes, DISTILL_SAMPLE_FILE_CAP), 0),
   );
-  const familyNoteIn = tokensFromChars(
-    Math.ceil(sampleChars / Math.max(1, opts.coverageBatches)) + 1_500,
+  // One compact link tree is the only selection document; the focus reply is a short JSON list.
+  const treeChars = Math.min(
+    20_000,
+    2_000 + opts.files * 4 + opts.byExtKeys * 24 + opts.largestText.length * 32,
   );
-  const familyNotesTotal = familyNoteIn * opts.coverageBatches;
-  const compileIn = tokensFromChars(
-    Math.min(40_000, inventoryChars + opts.coverageBatches * 4_000),
+  const familyNoteIn = tokensFromChars(Math.ceil(sampleChars / batches) + 1_200);
+  const familyNotesInput = familyNoteIn * batches;
+  const familyNotesStoredChars = Math.min(
+    DISTILL_COMPILE_NOTES_CAP,
+    batches * (DISTILL_FAMILY_NOTE_CAP + 2),
   );
-  const pathPickIn = tokensFromChars(Math.min(8_000, inventoryChars));
-  const gapAmendIn = opts.files >= 40 ? compileIn : 0;
-  const input = pathPickIn + familyNotesTotal + compileIn + gapAmendIn;
-  const output = Math.ceil(input * 0.35);
+  const familyNotesOutput = tokensFromChars(batches * DISTILL_FAMILY_NOTE_CAP);
+  const compileIn = tokensFromChars(2_500 + familyNotesStoredChars + 4_500 + 3_500);
+  const compileOut = Math.max(1_500, Math.round(compileIn * 0.8));
+  const judgeIn = tokensFromChars(6_000 + compileOut * 4);
+  const focusIn = tokensFromChars(treeChars + 1_500) + 800;
+  const visionIn = 600 + DISTILL_VISION_IMAGES * 1_000;
+  const visionOut = 3_500;
+  const input = focusIn + familyNotesInput + compileIn + judgeIn + visionIn;
+  const output = familyNotesOutput + compileOut + visionOut + 400;
   const estimatedTokens = input + output;
   return {
     estimatedTokens,
     detail:
-      `path_pick + ${opts.coverageBatches} family-note batches + compile` +
-      (gapAmendIn ? " + gap amend" : "") +
-      ` · ${opts.sampleBudget} samples · ~${sampleChars.toLocaleString()} sample chars`,
+      `link tree (~${treeChars.toLocaleString()} chars) → focus + ${batches} family-note batches + compile + judge + ≤${DISTILL_VISION_IMAGES} image(s) · ` +
+      `${opts.sampleBudget} focused file(s) · ~${sampleChars.toLocaleString()} sampled chars (cap ${DISTILL_SAMPLE_TOTAL_CHAR_CAP.toLocaleString()})`,
   };
 }
 
@@ -217,8 +243,8 @@ export function estimateBaselineDistillCost(
     largestText: map.largestText,
     byExtKeys: Object.keys(map.byExt).length,
   });
-  const deepSamples = Math.min(120, Math.max(map.sampleBudget, Math.ceil(map.sampleBudget * 1.5)));
-  const deepBatches = Math.min(16, Math.max(map.coverageBatches, Math.ceil(deepSamples / 12)));
+  const deepSamples = Math.min(48, Math.max(map.sampleBudget, Math.ceil(map.sampleBudget * 1.5)));
+  const deepBatches = Math.min(8, Math.max(map.coverageBatches, Math.ceil(deepSamples / 12)));
   const deep = distillTokensForCoverage({
     sampleBudget: deepSamples,
     coverageBatches: deepBatches,
@@ -328,8 +354,11 @@ export function estimateBaselineDistillCost(
     scale,
     budgetMode,
     assumptions: [
-      "Pass 0 maps the full tree and separates projects (scale/ambition) before sampling",
-      "Brain prioritizes high-value craft files across projects — not only the biggest folder",
+      "Pass 0 maps the tree; the only selection document the model sees is one compact LINK TREE of relevant paths (no contents; env/keys/junk excluded)",
+      "The focus call reads the tree once and says where to look; only the files/folders/images it picks are opened (folders expand to their best files inside the budget)",
+      "The model sees evidence chosen to judge quality, not the whole corpus: relevant extensions only, focused excerpts ≤2,500 chars each, ≤90,000 sampled chars per run, concise family notes, ≤4 images (when the model has vision)",
+      "Sample budget is auto ≤36 entries (manual ceiling 48); folder picks expand within that budget",
+      "High-value craft files are prioritized across projects — not only the biggest folder",
       "Lean/current/deep ladder shows how raising samples/batches scales tokens",
       "Adjust DISTILL SAMPLES/BATCHES under SETUP → ① QUALITY EXAMPLES (0 = auto)",
       "No USD — token volume only",

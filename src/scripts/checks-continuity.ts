@@ -53,7 +53,7 @@ export async function runContinuityCheck(checkFn: CheckFn): Promise<void> {
   /**
    * The goal store writes under `claspHome()` (`~/.clasp/goals/<project>`), which is OUTSIDE the
    * workspace and read-only under this harness's sandbox — MEASURED: the first version of this group
-   * died with `EPERM: mkdir 'C:\Users\fotog\.clasp\goals\…'`. `CLASP_HOME` exists precisely so tests
+   * died with `EPERM: mkdir 'C:\Users\example-user\.clasp\goals\…'`. `CLASP_HOME` exists precisely so tests
    * stay hermetic (`paths.ts`), so the whole group runs against a temporary home and the real one is
    * restored afterwards.
    */

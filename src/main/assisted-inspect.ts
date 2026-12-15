@@ -143,11 +143,22 @@ const OVERLAY_SCRIPT = `(() => {
       html: String(el.outerHTML || "").slice(0, 4_000),
     };
   };
+  const marks = new Map();
   const mark = (el, on) => {
     if (!el) return;
-    el.style.outline = on ? "3px solid #caff00" : "";
-    el.style.outlineOffset = on ? "-3px" : "";
-    try { el.classList.toggle("__claspTagged", !!on); } catch (_) {}
+    if (on) {
+      if (!marks.has(el)) marks.set(el, {
+        outline: el.style.outline, offset: el.style.outlineOffset
+      });
+      el.style.outline = "3px solid #caff00";
+      el.style.outlineOffset = "-3px";
+    } else {
+      const prior = marks.get(el);
+      if (!prior) return;
+      el.style.outline = prior.outline;
+      el.style.outlineOffset = prior.offset;
+      marks.delete(el);
+    }
   };
   const renderTags = () => {
     tagList.replaceChildren();
@@ -186,7 +197,9 @@ const OVERLAY_SCRIPT = `(() => {
       remove.addEventListener("click", (event) => {
         event.stopPropagation();
         selected.delete(key);
-        try { document.querySelectorAll(".__claspTagged").forEach((node) => mark(node, false)); } catch {}
+        for (const node of marks.keys()) {
+          if (selectorOf(node) + "|" + location.href === key) mark(node, false);
+        }
         renderTags();
         send({ action: "deselect", key });
       });
@@ -202,7 +215,7 @@ const OVERLAY_SCRIPT = `(() => {
     inspectBtn.style.color = pickOn ? "#050505" : "#f3f1e8";
     hint.textContent = pickOn ? "Click elements to add/remove. DONE sends the frozen tags to the research run." : "Press INSPECT and click the elements this site should contribute to the research.";
   });
-  document.addEventListener("click", (ev) => {
+  const onPick = (ev) => {
     if (!pickOn) return;
     if (root.contains(ev.target)) return;
     ev.preventDefault();
@@ -219,7 +232,14 @@ const OVERLAY_SCRIPT = `(() => {
       send({ action: "select", item: selected.get(key) });
     }
     paint();
-  }, true);
+  };
+  document.addEventListener("click", onPick, true);
+  document.addEventListener("__claspAssistDispose", () => {
+    document.removeEventListener("click", onPick, true);
+    for (const node of marks.keys()) mark(node, false);
+    selected.clear();
+    root.remove();
+  }, { once: true });
   doneBtn.addEventListener("click", () => send({ action: "done", pageUrl: location.href, items: [...selected.values()] }));
   cancelBtn.addEventListener("click", () => send({ action: "cancel", pageUrl: location.href }));
   paint();
@@ -266,7 +286,9 @@ export async function assistedInspect(
   const shots: AssistedInspectResult["shots"] = [];
   if (win.isDestroyed()) return { text: "", items, shots };
   const seen = new Set<string>();
-  let finish: (() => void) | null = null;
+  const contents = win.webContents;
+  let finish!: () => void;
+  const completed = new Promise<void>(resolve => { finish = resolve; });
   let cancelled = false;
   const onConsole = (_event: unknown, _level: unknown, message: unknown) => {
     const text = String(message || "");
@@ -289,21 +311,31 @@ export async function assistedInspect(
     }
     if (payload.action === "done") finish?.();
   };
-  win.webContents.on("console-message", onConsole);
+  const onClosed = () => { cancelled = true; finish(); };
+  const install = async () => {
+    try { await contents.executeJavaScript(OVERLAY_SCRIPT, true); } catch { /* navigating or closing */ }
+  };
+  contents.on("console-message", onConsole);
+  contents.on("did-finish-load", install);
+  win.once("closed", onClosed);
+  const timer = setTimeout(finish, Math.max(15_000, Math.min(300_000, timeoutMs)));
   try {
     win.show();
     win.setAlwaysOnTop(false);
-    await win.webContents.executeJavaScript(OVERLAY_SCRIPT, true).catch(() => {});
-    win.webContents.on("did-finish-load", () => {
-      void win.webContents.executeJavaScript(OVERLAY_SCRIPT, true).catch(() => {});
-    });
-    await new Promise<void>((resolve) => {
-      const timer = setTimeout(() => resolve(), Math.max(15_000, Math.min(300_000, timeoutMs)));
-      finish = () => { clearTimeout(timer); resolve(); };
-    });
+    void install();
+    await completed;
   } finally {
-    win.webContents.removeListener("console-message", onConsole);
+    clearTimeout(timer);
+    win.removeListener("closed", onClosed);
+    contents.removeListener("console-message", onConsole);
+    contents.removeListener("did-finish-load", install);
+    if (!win.isDestroyed()) {
+      try {
+        await contents.executeJavaScript('document.dispatchEvent(new Event("__claspAssistDispose")); true', false);
+      } catch { /* the previous document may already be gone */ }
+    }
   }
+  if (win.isDestroyed()) return { text: "", items: [], shots: [] };
   if (!cancelled) {
     for (const item of items.slice(0, 16)) {
       const rect = item.rect || { x: 0, y: 0, width: 0, height: 0 };

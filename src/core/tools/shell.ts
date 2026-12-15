@@ -168,7 +168,7 @@ export function splitPythonDashC(command: string): { executable: string; code: s
 /**
  * A lone `node -e "..."` invocation — the Node half of the same defect.
  *
- * MEASURED (owner's session run_mueb52jm_5h9g6l, 2026-09-23): the run lost three calls to this and
+ * MEASURED (owner's session run_example_9bb1d5, 2026-09-23): the run lost three calls to this and
  * could not tell why. `node -e "…fetch('http://127.0.0.1:3100/…')…"` came back as
  * `Unterminated string constant` at cmd's byte offset, and the model then composed other variants
  * that failed the same way. What actually happened: `run_command` runs `cmd.exe /c <command>`, and
@@ -375,7 +375,7 @@ const MAX_TIMEOUT_S = 600;
 /**
  * THE WAIT IS DECIDED BY WHAT IS BEING WAITED ON.
  *
- * MEASURED (owner's session run_mueb52jm_5h9g6l): `npm run build` ran **216.6 s** inside one
+ * MEASURED (owner's session run_example_9bb1d5): `npm run build` ran **216.6 s** inside one
  * `run_command`, and because output is returned only at close the caller saw nothing at all for those
  * three and a half minutes — which reads as a hang, not as work. Meanwhile a `git status` gets the
  * same flat 120 s, so a genuinely stuck read blocks for two minutes before anyone finds out.
@@ -844,7 +844,7 @@ function spawnCaptured(
   /**
    * Pass `args` to Windows EXACTLY as written, skipping libuv's command-line quoting.
    *
-   * MEASURED (live `run_mus2zgiw_kjzeyo`, 2026-10-03T09:59:32, the NORDFIX workspace) — the defect this
+   * MEASURED (live `run_example_b4c545`, 2026-10-03T09:59:32, the NORDFIX workspace) — the defect this
    * exists for. `more +29 "src\components\AppShell.tsx"` came back
    * `run_command failed (exit 1): [stderr] Cannot access file C:\src\components\AppShell.tsx\`, i.e. a
    * RELATIVE path resolved against the DRIVE ROOT — which reads as a cwd bug and is not one (the same
@@ -1385,7 +1385,7 @@ export function registerShellTools(
       /**
        * THE SHELL MANGLED IT, RATHER THAN THE COMMAND FAILING.
        *
-       * Measured (run_mueb52jm_5h9g6l): three calls came back as `Unterminated string constant` and
+       * Measured (run_example_9bb1d5): three calls came back as `Unterminated string constant` and
        * `Invalid or unexpected token` with cmd's byte offsets, and the run could not act on any of
        * them — it composed more variants of the same broken shape. The command cannot be repaired
        * after the fact, so the hint names the RULE and the working alternative.

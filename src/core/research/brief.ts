@@ -6,6 +6,8 @@ import { SearchHit, webSearch, WebSearchResult } from "./web-search";
 
 export interface ResearchBriefOpts {
   question: string;
+  /** Local context for ranking already requested searches. */
+  designTask?: string;
   /** Optional seed URLs to fetch in addition to / instead of search. */
   urls?: string[];
   maxHits?: number;
@@ -226,7 +228,8 @@ export async function buildResearchBrief(
   const searchFn =
     opts.searchFn ??
     ((q: string, o?: { maxResults?: number }) =>
-      webSearch(q, { maxResults: o?.maxResults, browserSearch: opts.browserSearch }));
+      webSearch(q, { maxResults: o?.maxResults, browserSearch: opts.browserSearch,
+        designTask: opts.designTask, galleryHosts: opts.allowlist?.length ? opts.allowlist : undefined }));
   const fetchFn = opts.fetchFn ?? fetchUrlText;
   const allowlist = opts.allowlist ?? [];
   const gaps: string[] = [];
@@ -312,7 +315,14 @@ export async function buildResearchBrief(
     }
   }
 
-  const toFetch = hits.slice(0, maxPages);
+  // Filter before slicing. Otherwise denied results consume the page budget
+  // and a rejected HTTP read can fall through to an unscoped browser read.
+  const toFetch = hits.filter(hit => {
+    if (!allowlist.length) return true;
+    try { if (allowlist.includes(new URL(hit.url).hostname)) return true; } catch { /* invalid URL */ }
+    gaps.push(`${hit.url}: outside approved research hosts`);
+    return false;
+  }).slice(0, maxPages);
   const pageBlocks: string[] = [];
   const fetchedUrls: string[] = [];
   let pagesFetched = 0;
@@ -475,14 +485,12 @@ export function researchBriefCapsuleFooter(
   const bullets = extractTechniqueNudgeBullets(brief, 5);
   const lines = [
     "",
-    "## CAPSULE NEXT (required before invent/write on open UI)",
-    "Extract TECHNIQUES (rules, motion, layout, type, interaction) — not title lists or brand names.",
-    "If evidence is thin: browse_page mode=text on primary URLs (JS sites need Chromium);",
-    "add mode=shot+focus only when visual craft is the gap — then research_capsule_write.",
-    "Call research_capsule_write for lasting Exact cards from what you actually read.",
+    "## Applying the findings",
+    "Use the techniques and evidence that answer this question. If a durable finding will help future work, " +
+      "research_capsule_write can save it with its source.",
   ];
   if (bullets.length) {
-    lines.push("Candidate technique lines from evidence (rewrite into Cue/Grasp/Enact):");
+    lines.push("Potentially useful passages from the inspected sources");
     for (const b of bullets) lines.push(`- ${b}`);
   } else {
     lines.push(
@@ -493,23 +501,10 @@ export function researchBriefCapsuleFooter(
   const thinGaps = (opts?.gaps || []).some((g) => /thin|empty|fail|spa/i.test(g));
   if (opts?.visualAsk) {
     lines.push("");
-    lines.push("## VISUAL DIRECTED NEXT (this ask needs craft eyes)");
-    lines.push(
-      "Text fetch located pages — it does not settle composition. Pick ONE best related URL from the brief",
-    );
-    lines.push(
-      "(drop unrelated). Call browse_page with mode=shot (or both) and a tight focus if useful.",
-    );
-    lines.push(
-      "Vision will inspect the shot: related to THIS ask? hierarchy / type / color / motion techniques to transfer.",
-    );
-    lines.push("Then research_capsule_write — do not invent from SERP titles alone.");
-    if (urls[0]) lines.push(`Candidate URL: ${urls[0]}`);
-    if (thinGaps) {
-      lines.push(
-        "(Brief noted thin/failed extracts — prefer browse_page mode=both on that URL before writing UI.)",
-      );
-    }
+    lines.push("## Visual directed next steps");
+    lines.push("Where appearance matters, use browse_page with mode=shot or both to inspect relevant " +
+      "examples. Check behaviour through interactions. Describe only what you could observe.");
+    if (urls.length) lines.push(`Sources from this brief — ${urls.join(", ")}`);
   } else if (thinGaps && urls[0]) {
     lines.push("");
     lines.push(

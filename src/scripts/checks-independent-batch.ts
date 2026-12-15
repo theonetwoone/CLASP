@@ -7,7 +7,7 @@
  * changed state, and each drop costs a whole model turn: the call is answered with `deferred: <tool>
  * changed state; re-plan this call from the updated evidence on the next model turn` and the model
  * re-issues it. `node prototype/harness-refusal-audit.cjs
- * --roots="C:\Users\fotog\Desktop\Ny mappe (16)\Ny mappe\nordfix-1\.clasp\runs"` reads **seven** such
+ * --roots="C:\Users\example-user\Desktop\sample-project\.clasp\runs"` reads **seven** such
  * deferrals out of 24 ledgers / 3,871 events — and **six of the seven are `write_file`/`edit_file`
  * calls**, i.e. ordinary "write the next file" work with nothing to judge about the previous write:
  *
@@ -185,7 +185,7 @@ async function runBatchArm(input: {
      * A READ-ONLY NETWORK TOOL, declared the way a real one is — no mutation, `network` effect only,
      * and evidence-producing. `browse_page` is the real instance; the fixture cannot drive a browser,
      * so the stub carries the DECLARATION the rule reads. MEASURED live: a `browse_page` was deferred
-     * after an unrelated `edit_file` in the same batch (`run_mur69b4c_a1i2z0`, 2026-10-02, seq 368).
+     * after an unrelated `edit_file` in the same batch (`run_example_1372ea`, 2026-10-02, seq 368).
      */
     registry.register({
       name: "net_probe",
@@ -782,7 +782,7 @@ export async function runIndependentBatchCheck(checkFn: CheckFn): Promise<void> 
 
   // ── (network) A READ ACROSS THE NETWORK IS STILL A READ — measured live, and it cost a turn ──
   /**
-   * MEASURED (`run_mur69b4c_a1i2z0`, 2026-10-02, seq 368): `browse_page` was deferred after an
+   * MEASURED (`run_example_1372ea`, 2026-10-02, seq 368): `browse_page` was deferred after an
    * unrelated `edit_file` in the same batch, so the model waited a whole turn to look at a page whose
    * URL no workspace mutation can invalidate. The rule that dropped it was written for calls whose
    * JUDGEMENT depends on pre-mutation state — a `run_command` build, a `memory_write` conclusion — and

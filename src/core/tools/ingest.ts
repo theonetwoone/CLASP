@@ -4419,7 +4419,7 @@ export function registerIngestTool(
         // resolvable is ONE covered window, and the notebook needs a real count:
         // `expectedChunks: 0` is refused by finalize (correctly — coverageDone says
         // nothing about how much was covered), so a fully-read single-window source
-        // could never become a capsule. MEASURED in run_mub25yc8_va2v3z: a 989-byte
+        // could never become a capsule. MEASURED in run_example_a19272: a 989-byte
         // runbook loaded as one window, noted, coverageDone true, `expectedChunks 0`,
         // and no capsule stored for a source the run had read completely.
         totalChunks: Number(resolved.data?.chunks || covAfter?.totalChunks || 0) || (
@@ -4477,7 +4477,7 @@ export function registerIngestTool(
                 // failed, and the questions are things the source does not state.
                 // Accepting them lets a careful ingest produce a capsule that
                 // carries its uncertainty; refusing them stored NOTHING
-                // (run_mub25yc8_va2v3z). A pass the auditor actually rejected still
+                // (run_example_a19272). A pass the auditor actually rejected still
                 // refuses — that gate sits inside finalize.
                 acknowledgeUncertainty: true,
               });
@@ -4557,7 +4557,7 @@ export function registerIngestTool(
           notebookAutoFinalized,
           // THE MACHINE-READABLE NEXT STEP once the notebook is finalized.
           //
-          // MEASURED (run_mub3254l_yyluao): the tool's prose said "memory_propose can
+          // MEASURED (run_example_e4492c): the tool's prose said "memory_propose can
           // now draft reconstruction-tested capsules from the retained sourceHandle",
           // `memory_propose` was on the served schema on EVERY turn (toolCount 41/45,
           // verified per model.requested row), the capability `capsule-authoring` was

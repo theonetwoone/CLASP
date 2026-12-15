@@ -6,7 +6,11 @@ import { getExtraSecret } from "../secure-secrets";
 import type { Registry, ToolContext, ToolResult } from "./registry";
 import type { ChatContentPart } from "../providers/types";
 
-const InspectSchema = z.object({ windowId: z.string().min(1), target: DesktopTargetSchema.optional(), screenshot: z.boolean().optional(), continuation: z.string().optional() }).strict();
+const InspectSchema = z.object({
+  windowId: z.string().min(1), target: DesktopTargetSchema.optional(),
+  screenshot: z.boolean().optional(), continuation: z.string().optional(),
+  query: z.string().trim().min(1).max(120).optional().describe("Find controls by name, automationId or control type. Space-separated words must all match. Omits control values."),
+}).strict();
 const OpenSchema = z.object({ appId: z.string().optional(), documentPath: z.string().optional(), purpose: z.string().min(1) }).strict();
 const ActSchema = z.object({ action: DesktopActionSchema, purpose: z.string().min(1), impact: z.enum(["ordinary", "consequential"]), secretRef: z.string().regex(/^desktop:[a-f0-9-]{36}$/).optional() }).strict();
 const WaitSchema = z.object({ windowId: z.string().min(1), condition: z.enum(["window_closed", "element_present", "element_absent", "value_equals"]),
@@ -37,6 +41,58 @@ function resultContent(result: Record<string, unknown>, action: boolean): ToolRe
   return { ok: true, output: "", content: { parts, structuredContent: structured, evidenceRefs: [], interpretation: action ? "action-result" : "observation" } };
 }
 
+/** A bounded search of a single granted UI Automation snapshot. Keep the
+ * element IDs from that snapshot so the next native action can address them.
+ * Never match or return control values. Preserve a page token on partial scans. */
+export async function inspectDesktopControls(
+  args: z.infer<typeof InspectSchema>,
+  known: Record<string, unknown>,
+  inspect: (request: Record<string, unknown>) => Promise<Record<string, unknown>>,
+): Promise<Record<string, unknown>> {
+  const { query, ...request } = args;
+  const terms = query?.toLowerCase().split(/\s+/) ?? [];
+  const matches: Record<string, unknown>[] = [];
+  const deadline = Date.now() + 8_000;
+  let page = await inspect(request);
+  let snapshot = args.continuation;
+  let scanned = 0, pages = 0, total = 0;
+  let screenshot: unknown;
+  while (true) {
+    const target = DesktopTargetSchema.parse(page.target);
+    if (target.windowId !== args.windowId || target.processId !== known.processId ||
+        target.processStartedAt !== known.processStartedAt || (snapshot && snapshot !== target.snapshotId)) {
+      throw new Error("application or snapshot changed; rediscover and renew its grant");
+    }
+    if (!terms.length) return page;
+    snapshot = target.snapshotId;
+    if (page.screenshot) screenshot = page.screenshot;
+    pages++;
+    if (!Array.isArray(page.elements)) throw new Error("missing controls in desktop response");
+    for (const element of page.elements) {
+      scanned++;
+      if (!element || element.password || !element.elementId) continue;
+      const label = [element.name, element.automationId, element.controlType].join(" ").toLowerCase();
+      if (!terms.every(term => label.includes(term))) continue;
+      total++;
+      if (matches.length < 24) {
+        const { elementId, name, automationId, controlType, enabled, offscreen, patterns, bounds } = element;
+        matches.push({ elementId, name: String(name || "").slice(0, 180), automationId, controlType,
+          enabled, offscreen, patterns, bounds });
+      }
+    }
+    if (!page.continuation || matches.length >= 24 || pages >= 5 || Date.now() >= deadline) break;
+    if (page.continuation !== snapshot) throw new Error("unexpected desktop continuation, inspect again");
+    page = await inspect({ windowId: args.windowId, continuation: snapshot });
+  }
+  return {
+    target: page.target, elements: matches, continuation: page.continuation ?? null,
+    ...(screenshot ? { screenshot } : {}),
+    search: { query, scanned, pages, matched: total, omitted: total - matches.length,
+      complete: !page.continuation && total === matches.length,
+      ...(total > matches.length ? { hint: "Narrow the query and start a fresh inspection." } : {}) },
+  };
+}
+
 export function registerWindowsDesktopTools(registry: Registry): void {
   const add = (name: string, description: string, schema: z.ZodType, action: boolean,
     handler: (args: any, ctx: ToolContext) => Promise<ToolResult>) => {
@@ -44,7 +100,7 @@ export function registerWindowsDesktopTools(registry: Registry): void {
       availability: desktopAvailable, mutates: action,
       semantics: { purpose: description, prerequisites: ["Windows x64 helper compiled", "user enabled Windows control", "task-scoped application grant"],
         authority: ["read", "process", ...(action ? ["approval" as const] : [])], sideEffects: action ? ["process"] : ["none"],
-        evidenceType: ["tool", "render"], resultShape: "Typed observation/action receipt with target and snapshot identities, state and optional native image. Submission is not proof of task completion. Stale/uncertain actions must not be replayed." },
+        evidenceType: name === "desktop_inspect" ? ["tool", "render"] : ["tool"], resultShape: "Typed observation/action receipt with target and snapshot identities, state and optional native image. Submission is not proof of task completion. Stale/uncertain actions must not be replayed." },
       handler: async (args, ctx) => {
         if (!ctx.desktopEnabled) return { ok: false, output: "", error: "Windows control not enabled for this run" };
         const parsed = schema.safeParse(args);
@@ -68,11 +124,11 @@ export function registerWindowsDesktopTools(registry: Registry): void {
     if (!ctx.desktopFullAccess) await session.call("grant", {}, ctx.signal);
     return resultContent(await session.call("open", { path: destination }, ctx.signal), true);
   });
-  add("desktop_inspect", "Inspect an observed window/subtree with paginated controls and optional visible screenshot. Password values are never returned; screenshots may contain other sensitive content.", InspectSchema, false, async (args, ctx) => {
+  add("desktop_inspect", "Inspect a window/subtree. Use query to find a control across up to 5 pages, or omit it for a full page. Use continuation for more. Optional screenshot may contain sensitive content.", InspectSchema, false, async (args, ctx) => {
     await authorize(ctx, args.windowId);
-    const session = desktopSession(ctx.runId), result = await session.call("inspect", args, ctx.signal);
-    const target = DesktopTargetSchema.parse(result.target), known = session.windows.get(args.windowId)!;
-    if (target.processId !== known.processId || target.processStartedAt !== known.processStartedAt) throw new Error("application identity changed; rediscover and renew its grant");
+    const session = desktopSession(ctx.runId);
+    const result = await inspectDesktopControls(args, session.windows.get(args.windowId)!,
+      request => session.call("inspect", request, ctx.signal));
     return resultContent(result, false);
   });
   add("desktop_act", "Perform one task-relevant action against an observed target. UIA patterns are preferred where suitable; pointer coordinates require its current screenshot. Label consequential actions honestly. Never replay an uncertain result.", ActSchema, true, async (args, ctx) => {

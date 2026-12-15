@@ -3,12 +3,14 @@
 // from a SETUP baseline/benchmark folder via baseline_* + standard_save.
 // Compiler serves it verbatim as ## STANDARD; finish needs point-by-point
 // assessment. Files: .clasp/standard.md (default) and/or
-// .clasp/standards/<name>.md. Global copies live under ~/.clasp/ so a fresh
-// project folder still has a bar until re-distilled. Empty when none — never fabricated.
+// .clasp/standards/<name>.md. Global copies live under ~/.clasp/ and are served
+// in every project; a project standard of the same name overrides the global one.
+// Empty when none — never fabricated.
 
 import * as fs from "fs";
 import * as path from "path";
 import { claspHome } from "../paths";
+import { countRecipeLocks, standardStyleLeaks } from "./standard-quality";
 
 export interface Standard {
   name: string;
@@ -24,13 +26,21 @@ const CHARS_PER_TOKEN = 4;
 /** Never elide a file below this size, even when many standards exist. */
 const MIN_FILE_CHARS = 2400;
 
-/** The header the compiler puts above the served standard. */
+/**
+ * The header the compiler puts above the served standard.
+ *
+ * It used to call the bar a "QUALITY + COMPLEXITY contract ... calibrated from their baseline
+ * analysis across domains present" — which invited the model to reproduce the baseline's stacks,
+ * styles and surface complexity. The bar is outcome-based: the baseline is evidence of what good
+ * results look like, not a look, stack or feature list to copy.
+ */
 export const STANDARD_HEADER =
-  "This is the user's portable QUALITY + COMPLEXITY contract — calibrated from their " +
-  "baseline analysis across domains present (craft, systems/methods, imagery, documents, scale). " +
-  "A fresh instance must be able to use it from this text alone (without reopening the corpus). " +
-  "It is the floor: meet every applicable section, then exceed it where the ask allows; finishing at the bar is the minimum acceptable, not the goal. " +
-  "Before finish, assess point by point against the sections that apply to the ask.";
+  "All excerpts below are potential quality checks. Apply this portable QUALITY standard only " +
+  "where the current brief warrants it. A fresh instance can use it without reopening the corpus. " +
+  "The work is judged on outcomes. The user's intent and latest corrections control. Subject, " +
+  "form, material, style, stack and scope remain open unless the brief or project requires them. " +
+  "Never treat the corpus or this bar as a template. Test relevant claims on the actual result. " +
+  "A reference can raise the level of execution without deciding what to build.";
 
 function standardsDir(root: string): string {
   return path.join(root, ".clasp", "standards");
@@ -361,7 +371,7 @@ export interface StandardSliceSignals {
 }
 
 const ALWAYS_KEEP_SECTION =
-  /cross-cutting|anti-pattern|lived lessons|domains\s*&\s*scale|domains and scale/i;
+  /cross-cutting|anti-pattern|lived lessons|domains\s*&\s*scale|domains and scale|outcome bar|craft principles|verification\s*(?:&|and)\s*honesty|range\s*(?:&|and)\s*non[- ]?repetition/i;
 
 function parseH3Sections(body: string): Array<{ title: string; body: string }> {
   const text = String(body || "").replace(/\r\n/g, "\n");
@@ -393,7 +403,7 @@ function inferStandardHints(
     apiDb:
       /\b(api|rest|graphql|supabase|postgres|sql|database|schema|endpoint|backend|server)\b/.test(t),
     auth: /\b(auth|oauth|jwt|login|signup|session|rls)\b/.test(t),
-    documents: /\b(pdf|document|markdown|docs?|research paper|report)\b/.test(t),
+    documents: /\b(pdf|document|markdown|docs?|research paper|report|publication|print)\b/.test(t),
     visual:
       /\b(visual|design|imagery|composition|typography|motion|animation|webgl|canvas|shader|css)\b/.test(
         t,
@@ -417,6 +427,93 @@ function sectionMatchesHints(
   if (/auth|security|env|secret/i.test(t)) return !!hints.auth || !!hints.apiDb;
   // Unknown section: keep only if delivery looks broad (unknown delivery).
   return false;
+}
+
+/**
+ * Allocate a small prompt across an authored bar. Rank excerpts, never artifacts.
+ * The old equal-prefix slice repeated the same leading bullets even when the most
+ * useful standard for a correction appeared much later. Keep conditions, nested
+ * explanations and exceptions together. Only disk text may become a criterion.
+ */
+function projectStandard(
+  sections: Array<{ title: string; body: string }>,
+  task: string,
+  hints: NonNullable<StandardSliceSignals["hints"]>,
+  limit: number,
+): string {
+  const words = (value: string): Set<string> => new Set(
+    (value.normalize("NFKC").toLowerCase().match(/[\p{L}\d]{3,48}/gu) || [])
+      .filter(word => !/^(?:and|the|for|that|this|with|from|when|into|how|want|please|your|you|are|should|som|den|det|med|til|kan|skal|jeg|der|har)$/.test(word)),
+  );
+  const query = words(task);
+  // Existing surface hints are weak retrieval priors when the brief is sparse.
+  // They never supply examples, add requirements or grade the result.
+  const context = words([
+    hints.visual || hints.htmlCss ? "visual" : "",
+    hints.documents ? "document fidelity" : "",
+    hints.apiDb ? "integrity" : "",
+    hints.typescript ? "software" : "",
+    hints.auth ? "security" : "",
+  ].join(" "));
+  const df = new Map<string, number>();
+  const groups = sections.map(section => {
+    const prefix = section.title === "Preamble" ? "" : "### " + section.title + "\n";
+    // A standard_save footer describes its source. Never present it as a condition.
+    const body = section.body.replace(/\n---\s*\n_Source:[\s\S]*$/, "").trim();
+    const parts = body.split(/\n(?=[-*+]\s+)/).filter(Boolean);
+    const rows = parts.map(text => {
+      const title = words(text.match(/^[-*+]\s+\*\*([^*]+)\*\*/)?.[1] || "");
+      const terms = [...words(text)].filter(w => query.has(w) || context.has(w));
+      for (const w of terms) df.set(w, (df.get(w) || 0) + 1);
+      return { text: text.trim(), terms, title, chosen: false };
+    });
+    return { prefix, rows };
+  });
+  const count = groups.reduce((sum, group) => sum + group.rows.length, 0);
+  const hits = new Map<string, number>();
+  type Item = typeof groups[number]["rows"][number];
+  function score(item: Item): number {
+    return item.terms.reduce((sum, term) => {
+      const specificity = Math.log1p(count / (df.get(term) || 1));
+      return sum + specificity * (item.title.has(term) ? 2 : 1) *
+        (query.has(term) ? 1 : .35) / (1 + (hits.get(term) || 0));
+    }, 0);
+  }
+  // Cover headings first, then let relevant sections borrow the unused room.
+  // An omission marker is explicit even when the first or middle bullet is absent.
+  let room = limit - groups.reduce((n, group) => n + group.prefix.length + 6, 0);
+  function choose(rows: Item[], available: number, floor: boolean): boolean {
+    let pick: Item | undefined;
+    let best = -1;
+    for (const row of rows) {
+      if (row.chosen || row.text.length + 1 > available) continue;
+      const weight = score(row);
+      if (weight > best && (floor || weight > 0)) { best = weight; pick = row; }
+    }
+    if (!pick) return false;
+    pick.chosen = true;
+    room -= pick.text.length + 1;
+    for (const term of pick.terms) hits.set(term, (hits.get(term) || 0) + 1);
+    return true;
+  }
+  for (const [i, group] of groups.entries()) {
+    const remaining = groups.length - i;
+    const reserve = Math.floor(room / remaining);
+    if (!choose(group.rows, reserve, true) && remaining > 1) {
+      choose(group.rows, Math.min(room, Math.floor(reserve * 1.4)), true);
+    }
+  }
+  const rows = groups.flatMap(group => group.rows);
+  // Bound work for malformed or unusually dense user-authored files.
+  for (let i = 0; i < Math.min(rows.length, 64) && room > 0; i++) {
+    if (!choose(rows, room, false)) break;
+  }
+  const selected = groups.map(group => {
+    const chosen = group.rows.filter(row => row.chosen);
+    const omitted = chosen.length < group.rows.length;
+    return group.prefix + chosen.map(row => row.text).join("\n") + (omitted ? "\n…" : "");
+  });
+  return selected.join("\n\n").trim();
 }
 
 /**
@@ -446,8 +543,36 @@ export function selectStandardSections(
     .join("\n\n");
   const capTokens = Math.max(300, Math.min(1200, signals?.tokenCap ?? 700));
   const capChars = capTokens * CHARS_PER_TOKEN;
+  if (body.length > capChars && finalSecs.some(s => /^[-*+]\s+/m.test(s.body))) {
+    const projection = projectStandard(finalSecs, signals?.task || "", hints, capChars);
+    if (projection.length <= capChars && /^[-*+]\s+/m.test(projection)) return projection;
+  }
   if (body.length > capChars) body = elide(body, capChars);
   return body.trim();
+}
+
+/**
+ * Old distilled standards can still carry corpus recipes that would now be
+ * rejected at save time. Suppress that whole example at serve time. A scoped
+ * project standard remains authoritative, as does an explicit choice in the
+ * user's own request. Keep the original file available in the standards editor.
+ */
+function portableChecks(standard: Standard): string {
+  const raw = standard.content.replace(/\r\n/g, "\n").trim();
+  const clean = raw.replace(/\n---\s*\n_Source:[\s\S]*$/, "").trim();
+  if (standard.scope !== "global" && clean === raw) return clean;
+  // A mention in the request could also be a rejection. Never let a matching
+  // token reinstate an old recipe. The request remains available in full.
+  const inventory = /^(?:style families|style examples|example styles|named styles|reference designs)\b/im;
+  const leaks = (text: string) => countRecipeLocks(text) > 0 ||
+    standardStyleLeaks(text).some(leak => leak.kind !== "legacy-section");
+  if (!inventory.test(clean.replace(/^###\s+/gm, "")) && !leaks(clean)) return clean;
+  return parseH3Sections(clean).flatMap(({ title, body }) => {
+    if (inventory.test(title) || leaks(title)) return [];
+    const units = body.split(/\n(?=[-*+]\s+)|\n\s*\n/).filter(unit => unit.trim() && !leaks(unit));
+    if (!units.length) return [];
+    return [(title === "Preamble" ? "" : "### " + title + "\n") + units.join("\n")];
+  }).join("\n\n");
 }
 
 /** Render STANDARD with task-sliced section bodies (disk stays full). */
@@ -462,11 +587,14 @@ export function renderStandardBlockSliced(
   };
   const sections = standards.map((s) => {
     const scope = s.scope === "global" ? " (global)" : "";
-    const sliced = selectStandardSections(s.content, {
+    const checks = portableChecks(s);
+    if (!checks) return "";
+    const sliced = selectStandardSections(checks, {
       ...signals,
       hints: taskHints,
     });
-    return `### ${s.name}${scope}\n${sliced}`;
-  });
+    return `### ${s.name}${scope} · quality checks\n${sliced}`;
+  }).filter(Boolean);
+  if (!sections.length) return "";
   return `## STANDARD\n${STANDARD_HEADER}\n\n${sections.join("\n\n")}`;
 }

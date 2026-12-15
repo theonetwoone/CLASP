@@ -28,8 +28,13 @@ export async function runNativeReportsCheck(check:Check):Promise<void>{
   try{
     let renders=0;const tracked=new Set<string>();const ctx:ToolContext={root,runId:"report-check",approval:async()=>"allow",checkpoints:new CheckpointStore(root),renderReport:async options=>{renders++;if(options.pdfPath)fs.writeFileSync(options.pdfPath,"%PDF-1.7 fixture");return{ok:true,issues:[],sectionShots:{},viewports:["desktop","phone"]};},trackNativeReport:p=>tracked.add(p),nativeReportPaths:()=>[...tracked]};
     const registry=new Registry();registerReportTools(registry);const args={report:sample,path:"reports/overview.report.html",open:false};
-    const produced=await registry.dispatch("present_report",args,ctx);check("structured report produces real HTML, data and integrity receipts",produced.ok&&validateReportHandover(ctx,args.path).ok);
-    const second=await registry.dispatch("present_report",args,ctx);check("identical presentations acknowledge no effect and never re-render",second.ok&&second.data?.changed===false&&renders===1);
+    const produced=await registry.dispatch("present_report",args,ctx);
+    check("structured report produces real HTML, data and integrity receipts",produced.ok&&validateReportHandover(ctx,args.path).ok,produced.error);
+    const second=await registry.dispatch("present_report",args,ctx);
+    check("identical presentations acknowledge no effect and never re-render",second.ok&&second.data?.changed===false&&renders===1,second.error);
+    // Surface the original renderer error (e.g. missing adjacent assets/reports in an isolated
+    // build) before downstream reads can obscure it with a missing generated JSON error.
+    if(!produced.ok) throw new Error("present_report fixture failed: "+(produced.error||produced.output));
     const scenario=await registry.dispatch("report_export",{path:args.path,format:"csv",values:{customers:1600,price:18}},ctx);const stored=JSON.parse(fs.readFileSync(path.join(root,"reports/overview.report.json"),"utf8"));
     check("scenario export preserves arithmetic bindings and live interactivity",scenario.ok&&stored.sections[0].metrics[0].value==="customers * price"&&resolvedReport(stored).sections[0].metrics![0].value===28800);
     await registry.dispatch("report_export",{path:args.path,format:"pdf"},ctx);

@@ -13,6 +13,7 @@ import {
   normalizeCapsule,
 } from "../memory/capsule";
 import { appendArchiveLineage, serveArchive } from "../memory/archive";
+import { assessCapsuleApprovalClaims, stampClaimOrigins } from "../memory/claim-integrity";
 import { defaultContractForKind, enrichContractForCapsule, normalizeContract } from "../memory/contract";
 import {
   durableProvenance,
@@ -80,9 +81,11 @@ import { liveReconstructionProbe } from "../memory/live-probe";
 import { assessAndRepairReconstruction, assessCoalitionReconstruction, deriveSourceContract, type CapsuleBandEdge, type CapsuleSourceMap } from "../memory/reconstruction";
 import { makeReconstructionReceipt } from "../memory/reconstruction-receipt";
 import {
+  currentRunSourceHandles,
   mergeCapsuleSourceMaps,
   normalizeCapsuleSourceMap,
   resolveCurrentRunSourceHandle,
+  type RunSourceHandle,
 } from "../memory/source-map-ledger";
 import { notebookReceipt, readIngestNotebook } from "../memory/ingest-notebook";
 import { attachCapsuleIdsToProcessed } from "../media/processed-registry";
@@ -507,15 +510,46 @@ function retainedSourceText(
   runId: string,
   sourceHash: string,
   evidence: string,
-): { text: string; sourceRef: string } | undefined {
-  for (const lookup of [sourceHash, evidence]) {
-    const key = String(lookup ?? "").trim();
-    if (!key) continue;
-    const handle = resolveCurrentRunSourceHandle(root, runId, key);
-    const text = handle ? sourceTextFromEvidence(handle.sourceMap.evidence) : "";
-    if (text) return { text, sourceRef: handle!.sourceLabel || `ingest://${handle!.sourceHash}` };
+  title = "",
+  sourceLabel = "",
+): { text: string; sourceRef: string; handle: RunSourceHandle } | undefined {
+  const handles = currentRunSourceHandles(root, runId);
+  const usable = (handle: RunSourceHandle | undefined) => {
+    if (!handle) return undefined;
+    const text = sourceTextFromEvidence(handle.sourceMap.evidence);
+    return text
+      ? { text, sourceRef: handle.sourceLabel || `ingest://${handle.sourceHash}`, handle }
+      : undefined;
+  };
+  // An explicit identity beats proximity. Never replace a missing source with the
+  // only other book in the run, and never resolve collisions by insertion order.
+  const byKey = (key: string) => {
+    const value = key.trim().replace(/^(?:ingest:\/\/|sha256:)/i, "");
+    if (!value) return undefined;
+    const exact = handles.find(h => h.sourceHash === value);
+    if (exact) return exact;
+    if (!/^[\da-f]{16,64}$/i.test(value)) return undefined;
+    const matches = handles.filter(h => h.sourceHash.toLowerCase().startsWith(value.toLowerCase()));
+    return matches.length === 1 ? matches[0] : undefined;
+  };
+  if (sourceHash.trim()) return usable(byKey(sourceHash));
+  const keys = [...evidence.matchAll(/\bingest:\/\/([a-z0-9._-]+)|\b(?:sha256:)?([a-f0-9]{16,64})\b/gi)]
+    .map(m => (m[1] || m[2]).replace(/\.+$/, ""));
+  if (keys.length) {
+    const matches = keys.map(byKey);
+    if (matches.some(h => !h) || new Set(matches.map(h => h?.sourceHash)).size !== 1) return undefined;
+    return usable(matches[0]);
   }
-  return undefined;
+  const label = sourceLabel.trim();
+  if (label) {
+    const matches = handles.filter(h => h.sourceLabel.trim() === label);
+    return matches.length === 1 ? usable(matches[0]) : undefined;
+  }
+  const hay = title + "\n" + evidence;
+  const matches = handles.filter(h => h.sourceLabel && hay.includes(h.sourceLabel));
+  if (matches.length === 1) return usable(matches[0]);
+  if (matches.length > 1 || /https?:\/\/\S+/i.test(hay)) return undefined;
+  return handles.length === 1 ? usable(handles[0]) : undefined;
 }
 
 export interface MemoryToolOpts {
@@ -712,13 +746,22 @@ export function registerMemoryTools(
       // supplied band is preserved and reported as "preserved"), and an
       // unresolvable source produces an explicitly unavailable receipt rather than
       // inventing content.
+      // Resolve a retained current-run source once: it feeds multi-depth AND auto-fills the
+      // sourceHash/identity the caller omitted, so a capsule written after a successful ingest
+      // is source-linked instead of arriving source-less with "multi-depth NOT RUN".
+      const retainedForWrite = retainedSourceText(
+        ctx.root,
+        ctx.runId,
+        str(args.sourceHash),
+        str(args.evidence),
+        str(args.title),
+        str(args.sourceLabel),
+      );
+      const effectiveSourceHash = retainedForWrite?.handle.sourceHash || str(args.sourceHash) || "";
+      const effectiveSourceLabel = str(args.sourceLabel) || retainedForWrite?.handle.sourceLabel || "";
+      const autoLinkedSource = !str(args.sourceHash) && !!effectiveSourceHash;
       if (args.multiDepth !== false) {
-        const retained = retainedSourceText(
-          ctx.root,
-          ctx.runId,
-          str(args.sourceHash),
-          str(args.evidence),
-        );
+        const retained = retainedForWrite;
         if (!retained) {
           multiDepth = unavailableMultiDepthWiring(
             str(args.sourceLabel) || "memory_write",
@@ -762,6 +805,18 @@ export function registerMemoryTools(
         args.graph && typeof args.graph === "object"
           ? (args.graph as Capsule["graph"])
           : undefined;
+      /**
+       * Source-backed capsule with no declared capability identity → coalescing reported
+       * "card declares no capability identity, so nothing can be coalesced mechanically" and
+       * the capsule could not join later sources. Declare the identity the write already knows:
+       * the retained source plus the capsule's own title. Explicit caller values always win.
+       */
+      const autoIdentity = !str(args.sliceIdentity) &&
+        !strList(args.coversFamilies).length &&
+        !!retainedForWrite &&
+        !!str(args.title).trim()
+        ? `${effectiveSourceLabel || retainedForWrite?.handle.handle || `ingest://${effectiveSourceHash.slice(0, 16)}`} · owns capability: ${str(args.title).trim()}`
+        : "";
 
       let capsule: Capsule = normalizeCapsule(
         foldDeprecatedContext({
@@ -776,8 +831,8 @@ export function registerMemoryTools(
           exemplars: exemplars || undefined,
           evidence: durableProvenance({
             evidence: str(args.evidence),
-            sourceLabel: str(args.sourceLabel),
-            sourceHash: str(args.sourceHash),
+            sourceLabel: effectiveSourceLabel,
+            sourceHash: effectiveSourceHash,
           }),
           baseDependencies: strList(args.baseDependencies),
           relatedIds: strList(args.relatedIds),
@@ -787,7 +842,7 @@ export function registerMemoryTools(
           createdAt: now,
           updatedAt: now,
           status: "pending",
-          sourceHash: str(args.sourceHash) || undefined,
+          sourceHash: effectiveSourceHash || undefined,
           capsuleHint: str(args.capsuleHint) || undefined,
           // Required here as well as in the schema: this literal is explicit, so
           // a schema-only change would accept the flag and silently drop it.
@@ -796,7 +851,7 @@ export function registerMemoryTools(
           // proposal path already carry these; without them on the direct write
           // path the same capability arriving from a second source could not be
           // recognised as the same one (see memory/coalesce.ts).
-          sliceIdentity: str(args.sliceIdentity) || undefined,
+          sliceIdentity: str(args.sliceIdentity) || autoIdentity || undefined,
           coversFamilies: strList(args.coversFamilies),
           reconstructionContract: enrichContractForCapsule(
             normalizeContract(
@@ -906,6 +961,7 @@ export function registerMemoryTools(
       // complement. Preserve the model-authored capsule by its exact id; the
       // semantic relation mapper (or user) may connect it later.
       capsule.confidence = initialConfidenceFromQuality(quality);
+      stampClaimOrigins(capsule, ctx.runId);
       const id = upsertCapsule(capsule);
 
       const merged = id !== capsule.id;
@@ -913,6 +969,7 @@ export function registerMemoryTools(
         i.band ? `[${i.band}] ${i.message}` : i.message,
       );
 
+      if (capsule.claimOrigins?.length) warns.push("Saved as a pending claim only. A capsule write does not verify the stated result.");
       const archiveRoot =
         scope === "global" && isMerged(store) ? store.global.root : ctx.root;
       appendArchiveLineage(archiveRoot, id, {
@@ -955,6 +1012,10 @@ export function registerMemoryTools(
             ? "\n(global → ~/.clasp/memory.sqlite — available in every project once approved)"
             : "") +
           (warns.length ? `\nquality warnings: ${warns.join("; ")}` : "") +
+          (autoLinkedSource
+            ? `\nsource auto-linked to this run's ingest: ingest://${effectiveSourceHash}${effectiveSourceLabel ? ` (${effectiveSourceLabel})` : ""}`
+            : "") +
+          (autoIdentity ? `\ncapability identity auto-declared: ${autoIdentity}` : "") +
           (coalesceLines.length ? `\ncoalesced: ${coalesceLines.join("; ")}` : "") +
           (multiDepth ? `\n${multiDepth.receipt}` : ""),
         data: {
@@ -1181,6 +1242,8 @@ export function registerMemoryTools(
         throughBand: { type: "string", enum: ["B0", "B1", "B2", "B3", "E"], description: "band ceiling, default B0 (cheapest)" },
         includeLinks: { type: "boolean", description: "include typed coalition links, default true" },
         bandChars: { type: "integer", minimum: 200, maximum: 20000, description: "per-band char cap, default 4000" },
+        offset: { type: "integer", minimum: 0, description: "Page only throughBand, up to 4000 chars. Start at 0, then use the returned offset and revision." },
+        revision: { type: "string", description: "Copy the returned band revision when continuing after offset 0." },
       },
       required: ["id"],
       additionalProperties: false,
@@ -1206,14 +1269,22 @@ export function registerMemoryTools(
           data: { id, status },
         };
       }
-      const opened = renderCapsuleOpen(row, {
-        throughBand: BAND_ORDER.includes(String(args.throughBand) as never)
-          ? String(args.throughBand) as (typeof BAND_ORDER)[number]
-          : undefined,
-        includeLinks: args.includeLinks !== false,
-        bandChars: Number(args.bandChars) || undefined,
-        scope: row.scope,
-      });
+      let opened: ReturnType<typeof renderCapsuleOpen>;
+      try {
+        opened = renderCapsuleOpen(row, {
+          throughBand: BAND_ORDER.includes(String(args.throughBand) as never)
+            ? String(args.throughBand) as (typeof BAND_ORDER)[number]
+            : undefined,
+          includeLinks: args.includeLinks !== false,
+          bandChars: Number(args.bandChars) || undefined,
+          scope: row.scope,
+          ...(args.offset !== undefined ? { offset: Number(args.offset) } : {}),
+          ...(args.revision !== undefined ? { revision: str(args.revision) } : {}),
+        });
+      } catch (error) {
+        if (!(error instanceof RangeError)) throw error;
+        return { ok: false, output: "", error: error.message, data: { id, status } };
+      }
       return {
         ok: true,
         output: opened.text,
@@ -1224,6 +1295,8 @@ export function registerMemoryTools(
           deeperBands: opened.deeperBands,
           links: opened.links,
           chars: opened.chars,
+          ...(opened.cursors ? { cursors: opened.cursors } : {}),
+          ...(opened.page ? { page: opened.page } : {}),
         },
       };
     },
@@ -1365,10 +1438,11 @@ export function registerMemoryTools(
           const cfg = loadConfig(ctx.root);
           // 2.4: caps apply in live mode only; shadow/off serve stock depth.
           if (normalizeReceiverPeelMode(cfg) !== "live") return undefined;
-          // 2.1: fingerprint-first lookup (stale fallback still serves the cap;
-          // the drift warning surfaces via the compiler context_receipt).
+          // A drifted or incomplete profile is diagnostic only. Read at stock depth until recalibrated.
           const lookup = findReceiverProfileForRuntime(serveFingerprintInputs(cfg));
-          return maxLayerCapFromProfile(lookup.profile, serveIntent);
+          // A per-run override may use a different receiver than the saved project defaults.
+          if (ctx.getReceiverFingerprint && ctx.getReceiverFingerprint() !== lookup.fingerprintId) return undefined;
+          return maxLayerCapFromProfile(lookup.servableProfile, serveIntent);
         })(),
       });
       const field = served.field;
@@ -1495,7 +1569,7 @@ export function registerMemoryTools(
     name: "memory_update",
     description:
       "Edit an existing capsule (project or global) by id. Patch any of: title, trigger, essence, " +
-      "procedure, experience, evidence, kind, capsuleHint. Use when the user asks to revise memory, " +
+      "procedure, experience, exemplars, evidence, kind, capsuleHint. Use when the user asks to revise memory, " +
       "or when SETUP baseline work needs capsule cleanup. Prefer small precise patches.",
     parameters: {
       type: "object",
@@ -1561,14 +1635,17 @@ export function registerMemoryTools(
           return { ok: false, output: "", error: "approved-memory update denied" };
         }
       }
-      const updated = store.update(id, patch as Parameters<typeof store.update>[1]);
-      if (!updated) return { ok: false, output: "", error: `update failed for ${id}` };
+      const updated = store.update(id, patch as Parameters<typeof store.update>[1], ctx.runId);
+      if (!updated) return { ok: false, output: "", error: "update failed for " + id };
+      const review = assessCapsuleApprovalClaims(ctx.root, updated);
       return {
         ok: true,
-        output: updated.id === id
-          ? `updated pending capsule ${id}: ${Object.keys(patch).join(", ")}`
-          : `created pending revision ${updated.id} of approved capsule ${id}: ${Object.keys(patch).join(", ")}`,
-        data: { id: updated.id, revisionOf: updated.revisionOf, fields: Object.keys(patch) },
+        output: (updated.id === id
+          ? `updated ${capsuleStatus(updated)} capsule ${id}: ${Object.keys(patch).join(", ")}`
+          : `created pending revision ${updated.id} of approved capsule ${id}: ${Object.keys(patch).join(", ")}`) +
+          (review.ok ? "" : "\nA verification claim still conflicts with a user correction. Correct the affected claim with evidence or withdraw it before approval."),
+        data: { id: updated.id, status: capsuleStatus(updated), revisionOf: updated.revisionOf, fields: Object.keys(patch),
+          ...(review.ok ? {} : { approvalBlocked: true, qualityIssues: review.qualityIssues }) },
       };
     },
     toolsets: ["memory"],

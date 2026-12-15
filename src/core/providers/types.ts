@@ -149,6 +149,12 @@ export type StreamEvent =
 
 export interface ChatOpts {
   onRequestReceipt?: (receipt: ProviderRequestReceipt) => void;
+  /** Local adapter only. Receives digests of the final request per attempt, never the request itself. */
+  onNativePrefix?: (snapshot: import("../context/native-prefix").NativePrefixSnapshot | undefined) => void;
+  /** One local non-streaming recovery attempt. Do not retry its HTTP request again. */
+  localStreamRecovery?: boolean;
+  /** One local agent retry after a confirmed output limit. Recheck the live envelope. */
+  outputLimitRecovery?: boolean;
   signal?: AbortSignal;
   temperature?: number;
   maxTokens?: number;
@@ -186,6 +192,9 @@ export interface ProviderModelCapabilities {
   streaming: boolean;
   nativeTools: boolean;
   vision: boolean;
+  /** Optional, smaller receiver-specific image ceilings. */
+  maxImagePixels?: number;
+  maxImageEdge?: number;
   /** Real provider/model request window, including generated output. */
   contextWindow?: number;
   /** Largest supported generated output for one request. */

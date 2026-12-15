@@ -7,7 +7,9 @@ import * as path from "path";
 import { execFileSync } from "child_process";
 import {
   DESCRIPTION_CAP,
+  loadSkill,
   parseSkillMd,
+  readSkillReference,
   safeSkillName,
   saveSkill,
 } from "./skills";
@@ -101,18 +103,92 @@ export function parseAnySkillMd(raw: string): {
   return { name: title, description: desc, body: raw.trim(), format: "plain" };
 }
 
+/** lstat every existing component. realpath alone would silently follow a
+ * linked skill, documentation subtree or destination outside the chosen root. */
+function checkImportPath(candidate: string): fs.Stats | undefined {
+  const full = path.resolve(candidate);
+  const base = path.parse(full).root;
+  let current = base;
+  let info: fs.Stats | undefined;
+  for (const part of full.slice(base.length).split(path.sep).filter(Boolean)) {
+    current = path.join(current, part);
+    info = fs.lstatSync(current, { throwIfNoEntry: false });
+    if (!info) return undefined;
+    if (info.isSymbolicLink() || (info.isFile() && info.nlink > 1)) {
+      throw new Error("Skill import does not follow linked files or directories.");
+    }
+    if (current !== full && !info.isDirectory()) throw new Error("Expected a skill directory.");
+  }
+  return info;
+}
+
+function importTarget(folder: string, key: string): string {
+  const parts = key.split("/");
+  if (parts.some(part => !part || part.startsWith(".") || /[\\:\x00-\x1f]|[. ]$/.test(part))) {
+    throw new Error("Invalid skill reference path.");
+  }
+  const file = path.resolve(folder, ...parts);
+  const rel = path.relative(folder, file);
+  if (!rel || path.isAbsolute(rel) || rel === ".." || rel.startsWith(".." + path.sep)) {
+    throw new Error("Skill reference leaves its folder.");
+  }
+  const existing = checkImportPath(file);
+  if (existing && !existing.isFile()) throw new Error("Expected a regular skill file.");
+  return file;
+}
+
+/** Expand only names advertised by loadSkill. Store inert text, never permission
+ * bits or an executable command. Preflight every destination before publishing. */
+function publishImport(destDir: string, name: string, description: string, body: string,
+    references: Map<string, string>): string {
+  const base = path.resolve(destDir);
+  const folder = path.join(base, name);
+  if (path.dirname(folder) !== base || name === "_archive") throw new Error("Invalid skill folder.");
+  const existing = checkImportPath(folder);
+  if (existing && !existing.isDirectory()) throw new Error("Expected a skill directory.");
+  const keys = [...references.keys(), "SKILL.md"];
+  for (const key of keys) importTarget(folder, key);
+  fs.mkdirSync(base, { recursive: true });
+  checkImportPath(base);
+  const staging = fs.mkdtempSync(path.join(base, ".clasp-import-"));
+  try {
+    const staged = saveSkill(staging, name, description, body);
+    for (const [key, text] of references) {
+      const file = importTarget(staged, key);
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, text, { flag: "wx" });
+    }
+    if (!checkImportPath(folder)) {
+      fs.renameSync(staged, folder);
+    } else {
+      // Retain unrelated local notes and publish the descriptor last. Rename
+      // replaces the directory entry without opening an existing file for write.
+      for (const key of keys) {
+        const file = importTarget(folder, key);
+        fs.mkdirSync(path.dirname(file), { recursive: true });
+        fs.renameSync(importTarget(staged, key), importTarget(folder, key));
+      }
+    }
+    return folder;
+  } finally {
+    fs.rmSync(staging, { recursive: true, force: true });
+  }
+}
+
 function findSkillMdFiles(root: string): string[] {
   const out: string[] = [];
   const walk = (dir: string, depth: number) => {
     if (depth > 6 || out.length >= 80) return;
     let entries: fs.Dirent[];
     try {
+      if (!checkImportPath(dir)?.isDirectory()) return;
       entries = fs.readdirSync(dir, { withFileTypes: true });
     } catch {
       return;
     }
     for (const e of entries) {
-      if (e.name === ".git" || e.name === "node_modules" || e.name === "_archive") continue;
+      if (out.length >= 80) break;
+      if (e.isSymbolicLink() || e.name === ".git" || e.name === "node_modules" || e.name === "_archive") continue;
       const full = path.join(dir, e.name);
       if (e.isDirectory()) walk(full, depth + 1);
       else if (e.isFile() && /^skill\.md$/i.test(e.name)) out.push(full);
@@ -126,7 +202,7 @@ function findSkillMdFiles(root: string): string[] {
     path.join(root, ".claude", "skills"),
   ];
   for (const p of preferred) {
-    if (fs.existsSync(p)) walk(p, 0);
+    walk(p, 0);
   }
   if (!out.length) walk(root, 0);
   return out;
@@ -136,6 +212,14 @@ function materializeSource(
   source: string,
   opts?: { gitToken?: string },
 ): { root: string; cleanup?: string; note: string } {
+  // A local path may contain spaces. CLI syntax splitting is only meaningful
+  // for the remote installer forms, never a selected local file or directory.
+  const local = source.trim();
+  if (path.isAbsolute(local) || (/\s/.test(local) && !/^npx\s+skills\s+add\s+/i.test(local) && fs.existsSync(local))) {
+    const root = path.resolve(local);
+    if (!checkImportPath(root)) throw new Error("Local skill path is unavailable.");
+    return { root, note: "local " + root };
+  }
   const norm = normalizeSkillImportSource(source);
   if (!norm.resolved) throw new Error("source is empty");
 
@@ -143,7 +227,7 @@ function materializeSource(
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "clasp-skill-git-"));
     const authUrl = injectGitAuthToken(norm.resolved, opts?.gitToken);
     try {
-      execFileSync("git", ["clone", "--depth", "1", authUrl, tmp], {
+      execFileSync("git", ["clone", "--depth", "1", "--", authUrl, tmp], {
         stdio: ["ignore", "pipe", "pipe"],
         windowsHide: true,
         timeout: 180_000,
@@ -167,7 +251,7 @@ function materializeSource(
       } catch {
         /* ignore */
       }
-      const msg = err instanceof Error ? err.message : String(err);
+      const msg = opts?.gitToken ? "authenticated clone failed" : err instanceof Error ? err.message : String(err);
       throw new Error(
         `git clone failed for ${norm.label}: ${msg}` +
           (opts?.gitToken
@@ -202,7 +286,8 @@ export function importSkillsFromSource(opts: {
     const mat = materializeSource(opts.source, { gitToken: opts.gitToken });
     cleanup = mat.cleanup;
     const root = mat.root;
-    const st = fs.statSync(root);
+    const st = checkImportPath(root);
+    if (!st) throw new Error("Skill source is unavailable.");
     let files: string[] = [];
     if (st.isFile()) {
       if (!/^skill\.md$/i.test(path.basename(root))) {
@@ -211,7 +296,7 @@ export function importSkillsFromSource(opts: {
       files = [root];
     } else {
       const direct = path.join(root, "SKILL.md");
-      if (fs.existsSync(direct)) files = [direct];
+      if (checkImportPath(direct)?.isFile()) files = [direct];
       else files = findSkillMdFiles(root);
     }
     if (!files.length) {
@@ -229,7 +314,14 @@ export function importSkillsFromSource(opts: {
     const imported: ImportedSkill[] = [];
     const skipped: string[] = [];
     for (const file of files) {
-      const raw = fs.readFileSync(file, "utf8");
+      const srcFolder = path.dirname(file);
+      if (!checkImportPath(file)?.isFile()) throw new Error("Missing skill descriptor.");
+      const skill = loadSkill(srcFolder);
+      if (!skill) {
+        skipped.push(file + " (missing or oversized SKILL.md)");
+        continue;
+      }
+      const raw = skill.raw;
       const parsed = parseAnySkillMd(raw);
       const folderHint = path.basename(path.dirname(file));
       const name = safeSkillName(parsed.name || folderHint);
@@ -238,20 +330,19 @@ export function importSkillsFromSource(opts: {
         continue;
       }
       const desc = (parsed.description || name).slice(0, DESCRIPTION_CAP);
-      const folder = saveSkill(opts.destDir, name, desc, parsed.body || raw);
-      // Copy sibling reference files (non-SKILL.md) from source skill folder.
-      const srcFolder = path.dirname(file);
-      try {
-        for (const sib of fs.readdirSync(srcFolder)) {
-          if (/^skill\.md$/i.test(sib)) continue;
-          const from = path.join(srcFolder, sib);
-          if (!fs.statSync(from).isFile()) continue;
-          if (sib.startsWith(".")) continue;
-          fs.copyFileSync(from, path.join(folder, sib));
+      const references = new Map<string, string>();
+      for (const key of skill.references) {
+        try {
+          const info = checkImportPath(path.resolve(srcFolder, ...key.split("/")));
+          if (!info?.isFile()) throw new Error("Expected a regular text file.");
+          const text = readSkillReference(skill, key);
+          if (text.includes("\0") || text.includes("\uFFFD")) throw new Error("Expected UTF-8 text.");
+          references.set(key, text);
+        } catch {
+          skipped.push(name + "/" + key + " (unavailable, linked, oversized or non-text reference)");
         }
-      } catch {
-        /* optional */
       }
+      const folder = publishImport(opts.destDir, name, desc, parsed.body || raw, references);
       imported.push({
         name,
         description: desc,
@@ -302,7 +393,8 @@ export interface ImportedSkillCapsuleDraft {
 
 function importedSkillBody(skill: ImportedSkill): string {
   try {
-    return fs.readFileSync(path.join(skill.folder, "SKILL.md"), "utf8");
+    if (!checkImportPath(path.join(skill.folder, "SKILL.md"))?.isFile()) return skill.description;
+    return loadSkill(skill.folder)?.raw || skill.description;
   } catch {
     return skill.description;
   }

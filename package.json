@@ -1,6 +1,6 @@
 {
   "name": "clasp",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "private": true,
   "license": "SEE LICENSE IN LICENSE",
   "description": "CLASP — model-driven coding/agent framework (Electron desktop)",
@@ -14,8 +14,8 @@
     "sync:installed": "node scripts/sync-installed.js",
     "shortcut": "node scripts/ensure-icon-ico.js && powershell -NoProfile -ExecutionPolicy Bypass -File scripts/install-shortcuts.ps1",
     "install:shell": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/install-shell.ps1",
-    "dist": "npm run build && node scripts/ensure-icon-ico.js && electron-builder --win && npm run install:shell",
-    "pack": "npm run build && node scripts/ensure-icon-ico.js && electron-builder --dir && npm run install:shell && node scripts/sync-installed.js",
+    "dist": "npm run build && node scripts/ensure-icon-ico.js && electron-builder --win --publish never",
+    "pack": "npm run build && node scripts/ensure-icon-ico.js && electron-builder --dir --publish never",
     "icon": "node scripts/build-icon-svg.js && tsc -p tsconfig.json && electron dist/scripts/render-icon.js && node scripts/ensure-icon-ico.js",
     "smoke": "node dist/scripts/smoke.js",
     "verify:harness": "node scripts/verify-harness.js",
@@ -93,6 +93,7 @@
       "icon": "assets/icon.ico"
     },
     "nsis": {
+      "preCompressedFileExtensions": null,
       "oneClick": false,
       "perMachine": false,
       "allowToChangeInstallationDirectory": true,

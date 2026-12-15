@@ -449,11 +449,10 @@ export async function runToolTiersCheck(checkFn: CheckFn): Promise<void> {
     );
     /**
      * THE DEFECT CLASS, IN THE TABLE: a row served under a tier that requires MORE access than its own
-     * declaration implies. Before this change it had thirteen rows — the eleven named ones below plus
-     * `find_references` and `run_notes`, which were pinned by nothing but the default. The named rows
-     * stay exactly where the map puts them (deliberately: `verify_ui`/`inspect_artifact` are the briefed
-     * example); the two unnamed rows now resolve to their own declaration, so this class has no unnamed
-     * member left.
+     * declaration implies. The named rows stay pinned by the map. The two
+     * previously unnamed rows now resolve to their own declaration.
+     * The capture tools declare process authority and belong in the other
+     * direction below, with their original workspace tier still pinned.
      */
     const servedBroaderThanDeclared = rows.filter(
       (row) => row.strictDerived !== undefined && tierBroadnessRank(row.strictDerived) < tierBroadnessRank(row.tier),
@@ -462,7 +461,7 @@ export async function runToolTiersCheck(checkFn: CheckFn): Promise<void> {
       "(d) the defect class — served under MORE access than declared — has no unnamed member left",
       servedBroaderThanDeclared.filter((row) => !row.named).length === 0 &&
         servedBroaderThanDeclared.map((row) => row.name).sort().join(",") ===
-          "delegate_tasks,inspect_artifact,processed_reconcile,scout_recon,standard_amend,standard_delete,standard_save,todo,tool_list_custom,tool_propose,verify_ui" &&
+          "delegate_tasks,processed_reconcile,scout_recon,standard_amend,standard_delete,standard_save,todo,tool_list_custom,tool_propose" &&
         servedBroaderThanDeclared.every((row) => row.named && row.verdict === "UNCHANGED") &&
         // The two unnamed rows that WERE in this class now resolve to their declaration.
         ["find_references", "run_notes"].every((name) => {
@@ -499,7 +498,12 @@ export async function runToolTiersCheck(checkFn: CheckFn): Promise<void> {
       "(d) the opposite class — served under LESS access than declared — is reported and unchanged",
       servedNarrowerThanDeclared.every((row) => row.verdict === "UNCHANGED") &&
         servedNarrowerThanDeclared.map((row) => row.name).sort().join(",") ===
-          "capsule_ingest,memory_map,memory_usage,research_capsule_set_status,research_capsule_write,research_query,research_source_list,research_source_set_status",
+          "capsule_ingest,inspect_artifact,memory_map,memory_usage,research_capsule_set_status,research_capsule_write,research_query,research_source_list,research_source_set_status,verify_ui" &&
+        ["inspect_artifact", "verify_ui"].every(name => {
+          const row = rows.find(entry => entry.name === name);
+          return row?.named && [...row.authority].sort().join("+") === "process+read" &&
+            row.strictDerived === "shell" && row.today === "workspace" && row.tier === "workspace";
+        }),
       JSON.stringify({
         rows: servedNarrowerThanDeclared.map((row) => `${row.name}:declared=${row.strictDerived}/served=${row.tier}`),
         note: "a restriction is a separate decision; every one of these rows is UNCHANGED, and the unnamed one is held by the clamp.",

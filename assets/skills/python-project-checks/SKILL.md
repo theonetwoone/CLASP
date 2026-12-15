@@ -1,24 +1,19 @@
 # SKILL: python-project-checks
-description: compileall → pytest chain and venv pitfalls
+description: Interpreter, imports and tests
 
-## Order
-1. `python -m compileall -q .` — syntax only, seconds, imports nothing.
-2. `python -m pytest -q` — run it AS A MODULE so the project's interpreter and sys.path are used.
-3. Configured linter last (`ruff check .`, `flake8`): style-only.
-4. In a venv, call the interpreter explicitly — `.venv/Scripts/python.exe -m pytest` (Windows) or
-   `.venv/bin/python -m pytest` (POSIX) — and repeat 1–2. Never mix interpreters in one chain.
-
-## A pass proves
-1: every file parses. 2: the collected tests pass under that interpreter.
-
-## A pass does NOT prove
-compileall never imports or executes anything, so dependencies, import-time errors and side effects
-are unproven. pytest covers collected tests only; a badly named file or a package missing
-`__init__.py` is silently absent from the run.
-
-## Failures that happen
-- `ModuleNotFoundError` for a local package: a bare `pytest` binary does not put the project root on
-  sys.path — use `python -m pytest` from the root, or set `pythonpath`.
-- Wrong interpreter: `python` is the system one while the packages live in `.venv`, so the run proves
-  nothing about the project.
-- Zero tests collected exits 5: that is not a pass — report it as unverified.
+## Exercise the same installation the user runs
+1. Read the project's test command, Python version, environment files and CI setup. Use its
+   existing environment and runner. For a virtual environment, invoke `.venv/Scripts/python.exe`
+   on Windows or `.venv/bin/python` on POSIX. Check `sys.executable` and the imported module's
+   path when a different checkout or installed copy could shadow the change.
+2. Reproduce the failure on representative input. For pytest, run the chosen interpreter with
+   `-m pytest -q tests/test_parser.py::test_empty` using the real node ID. For unittest use the
+   corresponding dotted test name. Check assertions, counts and skips. Use `--collect-only -q`
+   to diagnose pytest discovery. Exit 5 means no tests were collected.
+3. Rerun the same case after the fix, then relevant callers and configured checks.
+   `python -m compileall -q src` checks syntax and can write bytecode. Scope it to changed
+   sources. Imports, fixtures and runtime behaviour need separate evidence. Use the project's
+   linter or type checker for the issues each can detect.
+4. For packaging or CLI changes, exercise the actual entry point outside the source directory
+   in an existing test environment. A root-directory import can hide missing package data.
+   Preserve dependency pins and report environment gaps separately from failing assertions.

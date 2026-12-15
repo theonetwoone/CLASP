@@ -90,6 +90,7 @@
   .result-meta .button { margin-left: auto; min-height: 28px; padding: 4px 7px; font-size: 8px; }
   .gallery { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 8px; }
   .thumb { border: 1px solid #3a4632; background: #090d07; cursor: pointer; }
+  .thumb[aria-pressed="true"] { border-color: var(--lime); }
   .thumb img { display: block; width: 100%; height: 110px; object-fit: cover; }
   .thumb span { display: block; padding: 4px 6px; color: var(--muted); font-size: 7px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .hint { color: #87937a; font-size: 8px; line-height: 1.5; }
@@ -177,7 +178,7 @@
       <div class="plate">
         <div class="plate-body">
           <button class="button primary" id="generateBtn" type="button">GENERATE IMAGE</button>
-          <div class="status" id="status">Ready. Uses the Gemini key already stored in CLASP.</div>
+          <div class="status" id="status" role="status">Checking the project and Gemini key…</div>
         </div>
       </div>
     </aside>
@@ -205,6 +206,8 @@
   let mode = "create";
   let lastFiles = [];
   let busy = false;
+  let reading = false;
+  let keyState = "";
 
   const shapes = [
     { id: "card", label: "CARD", draw: (ctx, w, h) => {
@@ -285,7 +288,7 @@
       const label = document.createElement("span"); label.textContent = shape.label;
       button.append(canvas, label);
       button.addEventListener("click", () => {
-        selectedShape = selectedShape === shape.id ? "" : shape.id;
+        selectedShape = selectedShape === shape.id || shape.id === "none" ? "" : shape.id;
         if (mode !== "ui" && selectedShape) setMode("ui");
         buildShapeGrid(); renderShapePreview();
       });
@@ -300,15 +303,16 @@
   }
   function renderShapePreview() {
     $("shapeLabel").textContent = selectedShape ? selectedShape.toUpperCase() : "NONE";
-    $("shapePlate").style.display = mode === "ui" || selectedShape ? "" : "";
+    $("shapePlate").style.display = mode === "ui" ? "" : "none";
     const state = $("outputState");
-    if (state && selectedShape && !lastFiles.length) state.textContent = "SHAPE SELECTED";
+    if (state && !lastFiles.length) state.textContent = selectedShape ? "SHAPE SELECTED" : "NO IMAGE";
   }
   function setMode(next) {
     mode = next;
     document.querySelectorAll(".mode").forEach((button) => button.classList.toggle("active", button.dataset.mode === next));
     $("modeLabel").textContent = next === "ui" ? "UI ELEMENT" : next === "edit" ? "EDIT REF" : "CREATE";
-    $("shapePlate").style.display = next === "ui" || selectedShape ? "" : "none";
+    if (next !== "ui" && selectedShape) { selectedShape = ""; buildShapeGrid(); }
+    renderShapePreview();
     $("promptHint").textContent = next === "ui"
       ? "The base shape is sent as a reference. Describe the material, palette and detail — not a generic card."
       : next === "edit"
@@ -355,10 +359,23 @@
     });
   }
   async function addFiles(files) {
-    for (const file of Array.from(files || []).slice(0, 6 - refs.length)) {
-      try { refs.push(await readFile(file)); } catch (error) { setStatus(error.message, true); }
+    if (reading || busy) return;
+    const batch = Array.from(files || []);
+    if (!batch.length) return;
+    reading = true;
+    $("generateBtn").disabled = $("addRefBtn").disabled = true;
+    try {
+      const failures = [];
+      if (batch.length > 6 - refs.length) failures.push("Up to six reference images can be attached.");
+      for (const file of batch.slice(0, 6 - refs.length)) {
+        try { refs.push(await readFile(file)); } catch (error) { failures.push(error.message); }
+      }
+      renderRefs();
+      if (failures.length) setStatus(failures.join(" "), true);
+    } finally {
+      reading = false;
+      $("generateBtn").disabled = $("addRefBtn").disabled = false;
     }
-    renderRefs();
   }
   function setStatus(text, bad) {
     const node = $("status"); node.textContent = String(text || ""); node.className = "status" + (bad ? " bad" : "");
@@ -376,12 +393,12 @@
     return `${prompt}\n\n${tail.join(" ")}`;
   }
   async function generate() {
-    if (busy) return;
+    if (busy || reading) return;
     const prompt = buildPrompt();
     if (!prompt) { setStatus("Write a prompt first.", true); $("prompt").focus(); return; }
     if (!api || typeof api.generate !== "function") { setStatus("Image Studio bridge unavailable. Relaunch CLASP.", true); return; }
     const shape = shapeCanvas();
-    busy = true; $("generateBtn").disabled = true; $("generateBtn").textContent = "GENERATING…"; setStatus("Generating with Gemini…");
+    busy = true; $("generateBtn").disabled = $("addRefBtn").disabled = true; $("generateBtn").textContent = "GENERATING…"; setStatus("Generating with Gemini…");
     try {
       const result = await api.generate({
         prompt,
@@ -401,7 +418,7 @@
     } catch (error) {
       setStatus(error instanceof Error ? error.message : String(error), true);
     } finally {
-      busy = false; $("generateBtn").disabled = false; $("generateBtn").textContent = "GENERATE IMAGE";
+      busy = false; $("generateBtn").disabled = $("addRefBtn").disabled = false; $("generateBtn").textContent = "GENERATE IMAGE";
     }
   }
   function renderResults(files, note) {
@@ -409,16 +426,22 @@
     const gallery = $("gallery"); gallery.replaceChildren();
     if (!files.length) return;
     $("empty").style.display = "none";
-    const first = files[0];
+    let selected = files[0];
     const card = document.createElement("div"); card.className = "result";
-    const image = document.createElement("img"); image.src = first.dataUrl; image.alt = first.relPath;
+    const image = document.createElement("img"); image.src = selected.dataUrl; image.alt = selected.relPath;
     const meta = document.createElement("div"); meta.className = "result-meta";
-    const name = document.createElement("b"); name.textContent = first.relPath;
+    const name = document.createElement("b"); name.textContent = selected.relPath;
     const reveal = document.createElement("button"); reveal.className = "button"; reveal.type = "button"; reveal.textContent = "REVEAL";
-    reveal.addEventListener("click", () => { if (api && api.reveal) void api.reveal(first.relPath); });
+    reveal.addEventListener("click", async () => {
+      try {
+        const result = await api.reveal(selected.relPath);
+        if (!result?.ok) setStatus(result?.error || "Could not reveal this image.", true);
+      } catch (error) { setStatus(error.message, true); }
+    });
     const use = document.createElement("button"); use.className = "button"; use.type = "button"; use.textContent = "USE AS REF";
     use.addEventListener("click", () => {
-      refs.length = 0; refs.push({ name: "generated reference", dataUrl: first.dataUrl }); renderRefs(); setMode("edit");
+      if (reading || busy) return;
+      refs.length = 0; refs.push({ name: selected.relPath, dataUrl: selected.dataUrl }); renderRefs(); setMode("edit");
     });
     meta.append(name, reveal, use, note ? (() => { const span = document.createElement("span"); span.textContent = "· " + note; return span; })() : document.createElement("span"));
     card.append(image, meta); host.append(card);
@@ -427,7 +450,13 @@
       const img = document.createElement("img"); img.src = file.dataUrl; img.alt = file.relPath;
       const label = document.createElement("span"); label.textContent = file.relPath;
       thumb.append(img, label);
-      thumb.addEventListener("click", () => { image.src = file.dataUrl; name.textContent = file.relPath; $("outputState").textContent = "1 IMAGE"; });
+      thumb.setAttribute("aria-pressed", String(file === selected));
+      thumb.addEventListener("click", () => {
+        selected = file;
+        image.src = file.dataUrl;
+        image.alt = name.textContent = file.relPath;
+        for (const button of gallery.children) button.setAttribute("aria-pressed", String(button === thumb));
+      });
       gallery.append(thumb);
     });
   }
@@ -442,19 +471,29 @@
     if ((event.ctrlKey || event.metaKey) && event.key === "Enter") { event.preventDefault(); void generate(); }
   });
 
-  async function init() {
-    buildShapeGrid(); renderRefs(); setMode("create");
+  async function refreshProject() {
     if (!api) { setStatus("Image Studio bridge unavailable. Relaunch CLASP.", true); return; }
     try {
       const state = await api.root();
       const root = String(state && state.root || "");
       $("rootLabel").textContent = root ? "WORKDIR · " + root : "No project";
-      $("keyState").textContent = "GEMINI KEY / READY IN CLASP";
+      $("rootLabel").title = root;
+      const next = state?.keyStatus || "missing";
+      $("keyState").textContent = "GEMINI KEY / " + next.toUpperCase();
+      if (!busy && next !== keyState) {
+        if (next === "ready") setStatus("Ready. Images will be saved in this project.");
+        else if (next === "unavailable") setStatus("CLASP cannot access the saved Gemini key. Check it in SETUP.", true);
+        else setStatus("Add a Gemini API key in SETUP to generate images.", true);
+      }
+      keyState = next;
     } catch (error) {
       setStatus(error instanceof Error ? error.message : String(error), true);
     }
   }
-  void init();
+  buildShapeGrid(); renderRefs(); setMode("create");
+  api?.onRefresh?.(refreshProject);
+  window.addEventListener("focus", refreshProject);
+  void refreshProject();
 })();
 </script>
 </body>

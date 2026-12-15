@@ -1,22 +1,4 @@
-// UI throughput checks — the work a long run must NOT do per event.
-//
-// WHY THIS MODULE EXISTS
-//
-// The owner's report: *"after Clasp has been running for a while it becomes very slow and sluggish in
-// the ui"*. Two measured causes were found, both proportional to the session, and both invisible in
-// behaviour (so only a wiring guard keeps them from coming back):
-//
-//  1. The host built the FULL context-capsule snapshot — `outlineMessages` over every message, each
-//     body kept up to 14,000 chars, plus `loadStickyNotes()` and `ensureInit()`'s config read — for
-//     ONE number on every `status` event while the capsule window was closed. Benchmarked at 4.6ms /
-//     ~3.6MB of allocations at a 300×12KB transcript and 8.7ms / ~8.4MB at 600×20KB, all discarded.
-//  2. With the capsule open, that same snapshot was structured-cloned over IPC on every status and
-//     every tool_result, and the capsule's MESSAGES pane rebuilt one `renderRich()` card per message
-//     for each push.
-//
-// Plus a leak: the RUN screen's llama-down poll (a 2.5s RPC loop) was not cleared on leaving RUN, so
-// each remount added another live poller, and the per-chunk chrome work (mascot + stage + chrome
-// state) ran once per streamed token delta instead of once per frame.
+// Test that per-event work stays bounded as the conversation grows.
 
 import * as fs from "fs";
 import * as path from "path";

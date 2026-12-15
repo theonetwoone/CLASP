@@ -214,6 +214,12 @@ async function modelsReady(baseUrl: string): Promise<boolean> {
   }
 }
 
+/** Reuse the managed launch receipt for calibration without a network or GPU status probe. */
+export function llamaManagedConfigDrift(cfg: LlamaCppConfig): boolean {
+  const runtime = readRuntime();
+  return !!(runtime && runtime.pid > 0 && pidAlive(runtime.pid) && runtime.launchFingerprint !== llamaLaunchFingerprint(cfg));
+}
+
 export function llamaLaunchFingerprint(cfg?: LlamaCppConfig): string {
   const n = normalizeLlamaConfig(cfg);
   const model = resolveModelPath(n.modelPath || "", n);

@@ -1,23 +1,42 @@
 !include "nsDialogs.nsh"
 !include "LogicLib.nsh"
 !include "WinMessages.nsh"
-!include "StrFunc.nsh"
 !include "FileFunc.nsh"
 
-; StrFunc requires each function to be declared (inserted with no arguments)
-; before it can be called with arguments; installer and uninstaller variants are
-; separate symbols (StrRep vs UnStrRep).
-!ifndef BUILD_UNINSTALLER
-  ${StrStr}
-!else
-  ${UnStrRep}
-!endif
+; This is an electron-builder 24 assisted, embedded NSIS package. Its normal
+; upgrade first executes an arbitrary earlier uninstaller, which used to
+; remove the *entire* install tree (including user models and source files).
+; Extract to a private stage and replace only paths in the incoming payload.
+!macro ClaspRunHelper ACTION
+  InitPluginsDir
+  File /oname=$PLUGINSDIR\clasp-upgrade.ps1 "${PROJECT_DIR}\installer\upgrade.ps1"
+  nsExec::ExecToLog '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoLogo -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File "$PLUGINSDIR\clasp-upgrade.ps1" -Action ${ACTION} -Target "$INSTDIR" -Stage "$PLUGINSDIR\clasp-stage"'
+  Pop $R8
+  ${If} $R8 == 32
+    SetErrorLevel 32
+    MessageBox MB_OK|MB_ICONEXCLAMATION "CLASP or one of its files is in use. Save your work, close CLASP and its local tools, then run setup again. No process has been stopped." /SD IDOK
+    Quit
+  ${ElseIf} $R8 != 0
+    SetErrorLevel 2
+    MessageBox MB_OK|MB_ICONSTOP "CLASP could not safely ${ACTION} the selected folder. Check file permissions, free space and the setup details, then retry. Existing recovery copies are in .clasp-upgrades under the install folder." /SD IDOK
+    Quit
+  ${EndIf}
+!macroend
 
-; electron-builder compiles this include twice: first to generate its temporary
-; uninstaller, then again for the installer. Keep the whole custom page out of
-; the uninstaller pass because NSIS treats unused variables/functions as errors
-; and electron-builder builds with -WX.
+; Disable electron-builder's process termination fallback in both passes.
+; The helper checks the final directory just before changing any files.
+!macro customCheckAppRunning
+  !ifndef BUILD_UNINSTALLER
+    ; installUtil.nsh has finished compiling. All subsequent install and
+    ; uninstall registration instructions must use the actual registry key.
+    !define /redef UNINSTALL_REGISTRY_KEY "${CLASP_REAL_UNINSTALL_KEY}"
+  !endif
+  ClearErrors
+!macroend
+
 !ifndef BUILD_UNINSTALLER
+Var ClaspTarget
+Var ClaspDataHome
 Var ClaspOptionalDialog
 Var ClaspInstallMode
 Var ClaspQwen
@@ -27,56 +46,93 @@ Var ClaspMedia
 Var ClaspLlama
 Var ClaspInstatic
 
-; Update-vs-fresh is automatic:
-;   * an existing HKCU install marker or a same-directory /D target => update
-;   * otherwise fresh install
-; On update we force $INSTDIR to the registered install location, so a user
-; double-clicking the new setup upgrades in place instead of creating a second
-; install. An explicit /D always wins (used by portable/test installs).
-; Stop a running CLASP before the old uninstaller/update section runs. Without
-; this, a manual update while the app is open fails with "could not uninstall
-; old application files" because Windows still has CLASP.exe locked.
-!macro ClaspStopRunningApp
-  nsExec::ExecToLog '"$SYSDIR\taskkill.exe" /F /IM "${APP_EXECUTABLE_FILENAME}" /T'
-  nsExec::ExecToLog 'powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "$$p=''$INSTDIR''; Get-CimInstance Win32_Process | Where-Object { $$_.ExecutablePath -and $$_.ExecutablePath.StartsWith($$p,[StringComparison]::OrdinalIgnoreCase) } | ForEach-Object { Stop-Process -Id $$_.ProcessId -Force -ErrorAction SilentlyContinue }"'
-  Sleep 1200
-!macroend
-
-; Replace electron-builder's default process check: it only looks for
-; CLASP.exe, but a source/dev install runs electron.exe from the same folder.
-; This closes both forms before the uninstaller/update section touches files.
-!macro customCheckAppRunning
-  !insertmacro ClaspStopRunningApp
-!macroend
+Function ClaspDetectMode
+  StrCpy $ClaspInstallMode "fresh"
+  ${If} ${isUpdated}
+  ${OrIf} ${FileExists} "$INSTDIR\CLASP.exe"
+  ${OrIf} ${FileExists} "$INSTDIR\resources\app.asar"
+  ${OrIf} ${FileExists} "$INSTDIR\Uninstall CLASP.exe"
+    StrCpy $ClaspInstallMode "update"
+  ${EndIf}
+FunctionEnd
 
 !macro customInit
-  StrCpy $ClaspInstallMode "fresh"
-  ${GetParameters} $R0
-  ${GetOptions} $R0 "/D=" $R1
-  ReadRegStr $R2 HKCU "Software\CLASP" "InstallLocation"
-  ${If} $R1 != ""
-    ${If} $R2 == $INSTDIR
-      StrCpy $ClaspInstallMode "update"
-    ${EndIf}
-  ${ElseIf} $R2 != ""
-    StrCpy $INSTDIR "$R2"
-    StrCpy $ClaspInstallMode "update"
-  ${Else}
-    ${If} ${isUpdated}
-      StrCpy $ClaspInstallMode "update"
+  ; Prefer the builder's existing scope and /D selection. Use the CLI
+  ; marker only for legacy per-user installs missing a builder marker.
+  ${StdUtils.GetParameter} $R0 "D" ""
+  ${If} $R0 == ""
+  ${AndIf} $installMode == "CurrentUser"
+  ${AndIf} $perUserInstallationFolder == ""
+    ReadRegStr $R2 HKCU "Software\CLASP" "InstallLocation"
+    ${If} $R2 != ""
+    ${AndIf} ${FileExists} "$R2\CLASP.exe"
+      StrCpy $INSTDIR "$R2"
     ${EndIf}
   ${EndIf}
-  WriteRegStr HKCU "Software\CLASP" "InstallMode" "$ClaspInstallMode"
+  ReadEnvStr $ClaspDataHome "CLASP_HOME"
+  ${If} $ClaspDataHome == ""
+    StrCpy $ClaspDataHome "$PROFILE\.clasp"
+  ${EndIf}
+  Call ClaspDetectMode
+  StrCpy $ClaspTarget "$INSTDIR"
+
+  ; Redirect *only* installUtil.nsh's old-version lookup at compile time to a
+  ; per-invocation empty key. Never delete or blank an ARP entry to bypass it.
+  ; Cancellation, locks and staging failures leave the original key intact.
+  !define CLASP_REAL_UNINSTALL_KEY "${UNINSTALL_REGISTRY_KEY}"
+  !define /redef UNINSTALL_REGISTRY_KEY "Software\${APP_GUID}\Overlay\$PLUGINSDIR"
+  !ifdef UNINSTALL_REGISTRY_KEY_2
+    !undef UNINSTALL_REGISTRY_KEY_2
+  !endif
+!macroend
+
+; Called for SHELL_CONTEXT immediately before installApplicationFiles, even
+; in the elevated inner instance where customCheckAppRunning is skipped.
+!macro customUnInstallCheck
+  ; The directory-page sanitizer can append the product name to an existing
+  ; custom folder. Reuse an existing installation at the selected location.
   ${If} $ClaspInstallMode == "update"
-    !insertmacro ClaspStopRunningApp
-    ; Do not run the previous version's uninstaller during an in-place update.
-    ; electron-builder treats a non-zero old-uninstaller exit as "could not
-    ; uninstall old application files" and aborts before it ever gets to copy the
-    ; new files. Removing the old add/remove entry here makes the update section
-    ; a clean overlay; the new installer writes its own uninstall entry and
-    ; uninstaller, and user files (models, projects, ~/.clasp) are preserved.
-    DeleteRegKey HKCU "${UNINSTALL_REGISTRY_KEY}"
+  ${AndIf} $INSTDIR == "$ClaspTarget\${APP_FILENAME}"
+  ${AndIf} ${FileExists} "$ClaspTarget\${APP_EXECUTABLE_FILENAME}"
+    StrCpy $INSTDIR "$ClaspTarget"
+    StrCpy $appExe "$INSTDIR\${APP_EXECUTABLE_FILENAME}"
   ${EndIf}
+  Call ClaspDetectMode
+  StrCpy $ClaspTarget "$INSTDIR"
+  StrCpy $INSTDIR "$PLUGINSDIR\clasp-stage"
+  ClearErrors
+!macroend
+!macro customUnInstallCheckCurrentUser
+  ClearErrors
+!macroend
+
+!macro ClaspApplyOverlay
+  ${If} $ClaspTarget == ""
+  ${OrIf} $INSTDIR != "$PLUGINSDIR\clasp-stage"
+    SetErrorLevel 2
+    Quit
+  ${EndIf}
+  ; Stage the new uninstaller in the same transaction as the application.
+  SetOutPath "$PLUGINSDIR\clasp-stage"
+  File "/oname=${UNINSTALL_FILENAME}" "${UNINSTALLER_OUT_FILE}"
+  SetOutPath "$PLUGINSDIR"
+  StrCpy $INSTDIR "$ClaspTarget"
+  !insertmacro ClaspRunHelper Install
+  ; Keep the correct working directory for shortcuts and skip a duplicate
+  ; uninstaller overwrite outside the helper's transaction.
+  SetOutPath "$INSTDIR"
+  SetOverwrite off
+!macroend
+
+; preCompressedFileExtensions=null keeps every app asset in this archive.
+!macro customFiles_x64
+  !insertmacro ClaspApplyOverlay
+!macroend
+!macro customFiles_ia32
+  !insertmacro ClaspApplyOverlay
+!macroend
+!macro customFiles_arm64
+  !insertmacro ClaspApplyOverlay
 !macroend
 
 !macro customPageAfterChangeDir
@@ -84,7 +140,10 @@ Var ClaspInstatic
 !macroend
 
 Function ClaspOptionalComponentsCreate
+  Call ClaspDetectMode
+  StrCpy $ClaspTarget "$INSTDIR"
   ${If} $ClaspInstallMode == "update"
+  ${OrIf} ${FileExists} "$ClaspDataHome\optional-components.ini"
     Abort
   ${EndIf}
   nsDialogs::Create 1018
@@ -121,28 +180,15 @@ Function ClaspOptionalComponentsLeave
   ${NSD_GetState} $ClaspMedia $3
   ${NSD_GetState} $ClaspLlama $4
   ${NSD_GetState} $ClaspInstatic $5
-  CreateDirectory "$PROFILE\.clasp"
-  FileOpen $6 "$PROFILE\.clasp\optional-components.ini" w
-  FileWrite $6 "qwen3-embedding-0.6b-q8=$0$\r$\n"
-  FileWrite $6 "tesseract=$1$\r$\n"
-  FileWrite $6 "libretranslate=$2$\r$\n"
-  FileWrite $6 "media-helpers=$3$\r$\n"
-  FileWrite $6 "llama.cpp=$4$\r$\n"
-  FileWrite $6 "instatic=$5$\r$\n"
-  FileClose $6
+  ; Save the selections only after the actual installation succeeds.
+  StrCpy $ClaspQwen "$0"
+  StrCpy $ClaspTesseract "$1"
+  StrCpy $ClaspLibre "$2"
+  StrCpy $ClaspMedia "$3"
+  StrCpy $ClaspLlama "$4"
+  StrCpy $ClaspInstatic "$5"
 FunctionEnd
 !endif
-
-; ---------------------------------------------------------------------------
-; Windows shell integration (per-user; the installer installs for the current
-; user by default):
-;   * HKCU\Software\CLASP                      install marker for the CLI shim
-;   * HKCU\Software\Classes\Directory\shell    "Open with CLASP" on a folder
-;   * ...\Directory\Background\shell           "Open with CLASP" in folder bg
-;   * %LOCALAPPDATA%\CLASP\bin\clasp.cmd       `clasp [folder]` CLI shim
-;   * user PATH gets %LOCALAPPDATA%\CLASP\bin  once (idempotent)
-; All of it is removed again by customUnInstall.
-; ---------------------------------------------------------------------------
 
 !macro ClaspBroadcastEnvironment
   SendMessage ${HWND_BROADCAST} ${WM_SETTINGCHANGE} 0 "STR:Environment" /TIMEOUT=5000
@@ -160,50 +206,30 @@ FunctionEnd
   WriteRegStr HKCU "Software\Classes\Directory\Background\shell\CLASP\command" "" '"$INSTDIR\${APP_EXECUTABLE_FILENAME}" --project "%V"'
 !macroend
 
-!macro ClaspInstallCliShim
-  CreateDirectory "$LOCALAPPDATA\CLASP\bin"
-  Delete "$LOCALAPPDATA\CLASP\bin\clasp.cmd"
-  CopyFiles /SILENT "$INSTDIR\resources\clasp-cli.cmd" "$LOCALAPPDATA\CLASP\bin"
-  Rename "$LOCALAPPDATA\CLASP\bin\clasp-cli.cmd" "$LOCALAPPDATA\CLASP\bin\clasp.cmd"
-!macroend
-
-!macro ClaspAddUserPath
-  ReadRegStr $0 HKCU "Environment" "Path"
-  StrCpy $2 "%LOCALAPPDATA%\CLASP\bin"
-  StrCpy $1 "$0"
-  ExpandEnvStrings $1 "$1"
-  StrCpy $3 "$2"
-  ExpandEnvStrings $3 "$3"
-  StrCpy $4 ";$1;"
-  ${StrStr} $5 "$4" ";$3;"
-  ${If} $5 == ""
-    ${If} $0 == ""
-      StrCpy $6 "$2"
-    ${Else}
-      StrCpy $7 "$0" 1 -1
-      ${If} $7 == ";"
-        StrCpy $6 "$0$2"
-      ${Else}
-        StrCpy $6 "$0;$2"
-      ${EndIf}
-    ${EndIf}
-    WriteRegExpandStr HKCU "Environment" "Path" "$6"
-    !insertmacro ClaspBroadcastEnvironment
-  ${EndIf}
-!macroend
-
 !macro customInstall
-  ; Install marker: the CLI shim and repair flows resolve CLASP.exe through it.
-  ; InstallMode is written by customInit so the update log and finish page can
-  ; distinguish an in-place upgrade from a fresh installation.
+  SetOverwrite on
+  SetOutPath "$INSTDIR"
+  ; This is intentionally late. No marker or setup selection changes on cancel.
   WriteRegStr HKCU "Software\CLASP" "InstallLocation" "$INSTDIR"
   WriteRegStr HKCU "Software\CLASP" "ProductName" "${PRODUCT_NAME}"
   WriteRegStr HKCU "Software\CLASP" "Version" "${VERSION}"
   WriteRegStr HKCU "Software\CLASP" "InstallMode" "$ClaspInstallMode"
-
+  ${If} $ClaspInstallMode == "fresh"
+  ${AndIf} $ClaspQwen != ""
+  ${AndIfNot} ${FileExists} "$ClaspDataHome\optional-components.ini"
+    CreateDirectory "$ClaspDataHome"
+    FileOpen $6 "$ClaspDataHome\optional-components.ini" w
+    FileWrite $6 "qwen3-embedding-0.6b-q8=$ClaspQwen$\r$\n"
+    FileWrite $6 "tesseract=$ClaspTesseract$\r$\n"
+    FileWrite $6 "libretranslate=$ClaspLibre$\r$\n"
+    FileWrite $6 "media-helpers=$ClaspMedia$\r$\n"
+    FileWrite $6 "llama.cpp=$ClaspLlama$\r$\n"
+    FileWrite $6 "instatic=$ClaspInstatic$\r$\n"
+    FileClose $6
+  ${EndIf}
   !insertmacro ClaspWriteContextMenus
-  !insertmacro ClaspInstallCliShim
-  !insertmacro ClaspAddUserPath
+  !insertmacro ClaspRunHelper Register
+  !insertmacro ClaspBroadcastEnvironment
 !macroend
 
 ; Optional post-install action: the finish-page "Run CLASP" checkbox starts the
@@ -212,7 +238,7 @@ FunctionEnd
 ; workbench. Unchecking it just leaves the app closed.
 !macro customFinishPage
   Function StartApp
-    ${if} ${isUpdated}
+    ${if} $ClaspInstallMode == "update"
       StrCpy $1 "--updated"
     ${else}
       StrCpy $1 "--setup=downloads"
@@ -221,39 +247,36 @@ FunctionEnd
   FunctionEnd
 
   !define MUI_FINISHPAGE_RUN
-  !define MUI_FINISHPAGE_RUN_TEXT "Run CLASP now (opens the Download Center)"
+  !define MUI_FINISHPAGE_RUN_TEXT "Run CLASP now"
   !define MUI_FINISHPAGE_RUN_FUNCTION "StartApp"
   !insertmacro MUI_PAGE_FINISH
 !macroend
 
+!macro customRemoveFiles
+  ; Replacing the default recursive removal leaves the template's two
+  ; internal functions unused. Keep their symbols for the -WX NSIS build.
+  GetFunctionAddress $0 un.atomicRMDir
+  GetFunctionAddress $0 un.restoreFiles
+  ${IfNot} ${isUpdated}
+    SetOutPath "$TEMP"
+    !insertmacro ClaspRunHelper Remove
+  ${EndIf}
+!macroend
+
 !macro customUnInstall
-  DeleteRegKey HKCU "Software\Classes\Directory\shell\CLASP"
-  DeleteRegKey HKCU "Software\Classes\Directory\Background\shell\CLASP"
-  DeleteRegKey HKCU "Software\CLASP"
-
-  ; Remove exactly the PATH entry this installer added (and nothing else).
-  ReadRegStr $0 HKCU "Environment" "Path"
-  StrCpy $2 "%LOCALAPPDATA%\CLASP\bin"
-  StrCpy $1 "$0"
-  ExpandEnvStrings $1 "$1"
-  StrCpy $3 "$2"
-  ExpandEnvStrings $3 "$3"
-  ${UnStrRep} $1 "$1" ";$3" ""
-  ${UnStrRep} $1 "$1" "$3;" ""
-  ${If} $1 == "$3"
-    StrCpy $1 ""
-  ${EndIf}
-  ${If} $1 != "$0"
-    WriteRegExpandStr HKCU "Environment" "Path" "$1"
+  ReadRegStr $R2 HKCU "Software\CLASP" "InstallLocation"
+  ${IfNot} ${isUpdated}
+  ${AndIf} $R2 == "$INSTDIR"
+    !insertmacro ClaspRunHelper Unregister
     !insertmacro ClaspBroadcastEnvironment
+    DeleteRegKey HKCU "Software\Classes\Directory\shell\CLASP"
+    DeleteRegKey HKCU "Software\Classes\Directory\Background\shell\CLASP"
+    DeleteRegValue HKCU "Software\CLASP" "InstallLocation"
+    DeleteRegValue HKCU "Software\CLASP" "ProductName"
+    DeleteRegValue HKCU "Software\CLASP" "Version"
+    DeleteRegValue HKCU "Software\CLASP" "InstallMode"
+    DeleteRegKey /ifempty HKCU "Software\CLASP"
   ${EndIf}
-
-  Delete "$LOCALAPPDATA\CLASP\bin\clasp.cmd"
-  RMDir "$LOCALAPPDATA\CLASP\bin"
-  RMDir "$LOCALAPPDATA\CLASP"
-
-  ; Leave no empty $INSTDIR behind; running from a different CWD is required
-  ; because Windows keeps a handle on the uninstaller's working directory.
   SetOutPath "$TEMP"
   RMDir "$INSTDIR"
 !macroend

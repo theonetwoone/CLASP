@@ -7,7 +7,6 @@ import { normalizeReasoningConfig, type ReasoningConfig } from "../kernel/contra
 import { postJson, postSse, withRetry } from "./http";
 import { parseNativeToolArguments, parseToolCalls, renderToolsPrompt } from "./toolparse";
 import {
-  FRONTIER_DEFAULT_TEMPERATURE,
   anthropicThinkingBudget,
   normalizeReasoningEffort,
   resolveNativeReasoning,
@@ -140,13 +139,15 @@ export class AnthropicProvider implements Provider {
         const content: ContentBlock[] = [];
         for (const stored of m.parts) {
           const native = stored.type === "opaque" ? stored.value : stored.providerMeta;
-          if (native && typeof native === "object" && !Array.isArray(native)) {
+          // Foreign Gemini parts have no block type. Fall back to the neutral
+          // content rather than replaying another provider's wire or signatures.
+          const blockType = (native as ContentBlock | undefined)?.type;
+          if (typeof blockType === "string" && (stored.type === "opaque" ||
+              ["text","thinking","redacted_thinking","tool_use"].includes(blockType))) {
             content.push({ ...(native as ContentBlock) });
             continue;
           }
-          if (stored.type === "reasoning" && stored.text) {
-            content.push({ type: "thinking", thinking: stored.text });
-          } else if (stored.type === "text" && stored.text) {
+          if (stored.type === "text" && stored.text) {
             content.push({ type: "text", text: stored.text });
           } else if (stored.type === "tool_call") {
             content.push({
@@ -157,7 +158,12 @@ export class AnthropicProvider implements Provider {
             });
           }
         }
-        out.push({ role: "assistant", content: content.length ? content : m.content });
+        if (!content.some(b => b.type === "tool_use")) {
+          for (const tc of m.toolCalls ?? []) {
+            content.push({ type: "tool_use", id: tc.id, name: tc.name, input: tc.arguments });
+          }
+        }
+        if (content.length || m.content) out.push({ role: "assistant", content: content.length ? content : m.content });
         continue;
       }
       if (m.role === "assistant" && (m.toolCalls?.length || m.reasoningMeta)) {
@@ -185,7 +191,8 @@ export class AnthropicProvider implements Provider {
       const opaque = m.providerMeta && typeof m.providerMeta === "object" && !Array.isArray(m.providerMeta)
         ? m.providerMeta as Record<string, unknown>
         : {};
-      out.push({ ...opaque, role: m.role, content: m.content });
+      const { finish_reason, incompleteToolCalls, ...replay } = opaque;
+      out.push({ ...replay, role: m.role, content: m.content });
     }
     return out;
   }
@@ -254,13 +261,8 @@ export class AnthropicProvider implements Provider {
       }
       body.tools = apiTools;
     }
-    // No constrained-output field exists in this API: the table row for every
-    // Claude model is "none" for both mechanisms, and this adapter invents
-    // nothing. A JSON sub-task still gets an honest answer about why its reply
-    // was not constrained; an ordinary tool call gets no report at all, so its
-    // result shape is exactly what it was before. (`wire` only names where a
-    // fragment WOULD go, and nothing is ever applied on this resolution, so no
-    // fragment is built.)
+    // This adapter only emits constraints declared by CLASP's capability
+    // table. Unknown or untested model/endpoint combinations remain opt-in.
     const structuredResolution = resolveStructuredOutput({
       provider: this.name,
       model: this.config.model,
@@ -292,13 +294,55 @@ export class AnthropicProvider implements Provider {
     return structured ? { ...result, structured } : result;
   }
 
-  private applyTextParse(result: ChatResult, tools: ToolSpec[], native: boolean): ChatResult {
-    if (native || !tools.length) return result;
-    const parsed = parseToolCalls(result.text, tools.map((t) => t.name));
-    result.text = parsed.residual;
-    result.toolCalls = parsed.calls;
-    result.textToolParse = { attempted: parsed.attempted, parseFailures: parsed.parseFailures };
+  private finishCalls(result: ChatResult, tools: ToolSpec[], native: boolean, incomplete?: string): ChatResult {
+    if (!native && tools.length) {
+      const parsed = parseToolCalls(result.text, tools.map(t => t.name));
+      result.text = parsed.residual;
+      result.toolCalls = parsed.calls;
+      result.textToolParse = { attempted: parsed.attempted, parseFailures: parsed.parseFailures };
+    }
+    const reason = (result.providerMeta as ContentBlock | undefined)?.stop_reason;
+    const stopped = incomplete || (reason && reason !== (native ? "tool_use" : "end_turn") ? String(reason) : "");
+    // Keep an interrupted tool turn as a rejected batch for the existing
+    // correction loop. A partial prose answer has no call to carry that error.
+    if (incomplete && !result.toolCalls.length &&
+        !["max_tokens","model_context_window_exceeded","refusal"].includes(String(reason))) {
+      throw Object.assign(new Error("Claude " + incomplete + ". No tools executed."),
+        { code: "CLASP_INCOMPLETE_STREAM" });
+    }
+    const finish = reason === "model_context_window_exceeded" ? "max_tokens" :
+      incomplete && reason !== "max_tokens" && reason !== "refusal" ? "incomplete" : reason;
+    result.providerMeta = {
+      ...(result.providerMeta as ContentBlock | undefined),
+      ...(finish ? { finish_reason: finish } : {}),
+      ...(stopped && result.toolCalls.length ? { incompleteToolCalls: true } : {}),
+    };
+    const ids = new Set<string>();
+    for (const call of result.toolCalls) {
+      if (ids.has(call.id) && !stopped) throw new Error("Claude returned duplicate tool IDs. No tools executed.");
+      ids.add(call.id);
+      if (stopped) call.argumentError ??= {
+        message: "Claude did not complete this tool turn (" + stopped + ")",
+        raw: JSON.stringify(call.arguments),
+      };
+    }
     return result;
+  }
+
+  private static readCall(block: ContentBlock, raw: unknown, reason?: unknown): ParsedToolCall {
+    if (typeof block.name !== "string" || !block.name || typeof block.id !== "string" || !block.id) {
+      if (reason === "max_tokens" || reason === "model_context_window_exceeded") {
+        // A capped block may end in the header itself. It has no valid
+        // identity to dispatch. The host can still regenerate this turn.
+        return { id: String(block.id ?? ""), name: String(block.name ?? ""), arguments: {},
+          argumentError: { message: "Claude reached its limit before completing the tool header.", raw: "" } };
+      }
+      throw new Error("Claude returned tool_use without an ID or name. No tools executed.");
+    }
+    return parseNativeToolArguments({
+      provider: "anthropic", id: block.id, name: block.name,
+      raw: Array.isArray(raw) ? JSON.stringify(raw) : raw,
+    });
   }
 
   /** Collect thinking blocks + UI text from Anthropic content array. */
@@ -336,34 +380,22 @@ export class AnthropicProvider implements Provider {
       .map((b) => String(b.text ?? ""))
       .join("");
     const { reasoningText, reasoningMeta } = AnthropicProvider.extractThinking(content);
-    const toolCalls: ParsedToolCall[] = content
-      .filter((b) => b.type === "tool_use")
-      .map((b, i) =>
-        parseNativeToolArguments({
-          provider: "anthropic",
-          id: String(b.id ?? `call_${i}`),
-          name: String(b.name ?? ""),
-          // Anthropic returns `input` as an object. Anything else (a JSON string
-          // from a relay, null, an array) is carried as an argument failure rather
-          // than coerced to {} — the loop refuses it before any tool is dispatched.
-          raw: typeof b.input === "string" ? b.input : JSON.stringify(b.input ?? {}),
-        }),
-      )
-      .filter((tc) => tc.name);
+    const toolCalls: ParsedToolCall[] = [];
     const usage = (data.usage ?? {}) as Record<string, number>;
-    const orderedParts: ChatContentPart[] = content.map((block, index) => {
+    const orderedParts: ChatContentPart[] = content.map((block) => {
       if (block.type === "text") return { type: "text", text: String(block.text || ""), providerMeta: block };
       if (block.type === "thinking" || block.type === "redacted_thinking") {
         return { type: "reasoning", text: typeof block.thinking === "string" ? block.thinking : undefined, providerMeta: block };
       }
       if (block.type === "tool_use") {
-        const call = toolCalls.find((item) => item.id === String(block.id || `call_${index}`)) || toolCalls[index];
-        if (call) return { type: "tool_call", call, providerMeta: block };
+        const call = AnthropicProvider.readCall(block, block.input, data.stop_reason);
+        toolCalls.push(call);
+        return { type: "tool_call", call, providerMeta: { ...block, input: call.arguments } };
       }
       return { type: "opaque", value: block };
     });
     return AnthropicProvider.withStructured(
-      this.applyTextParse(
+      this.finishCalls(
         {
           text,
           toolCalls,
@@ -392,6 +424,8 @@ export class AnthropicProvider implements Provider {
   ): AsyncIterable<StreamEvent> {
     const { body, native, structured } = this.buildBody(messages, tools, opts, true);
     let text = "";
+    let messageStopped = false;
+    const endedBlocks = new Set<number>();
     const thinkingByIndex = new Map<number, ContentBlock>();
     const toolBlocks = new Map<number, { id: string; name: string; inputJson: string }>();
     const nativeByIndex = new Map<number, ContentBlock>();
@@ -406,7 +440,14 @@ export class AnthropicProvider implements Provider {
     )) {
       const ev = event as Record<string, unknown>;
       const type = String(ev.type ?? "");
-      if (type === "message_start") {
+      if (type === "error" || ev.error) {
+        const error = ev.error as ContentBlock | undefined;
+        throw new Error("Claude stream error (" + String(error?.type || "unknown").slice(0, 80) + "). No tools executed.");
+      } else if (type === "message_stop") {
+        messageStopped = true;
+      } else if (type === "content_block_stop") {
+        endedBlocks.add(Number(ev.index));
+      } else if (type === "message_start") {
         const msg = ev.message as Record<string, unknown> | undefined;
         if (msg) {
           providerMeta = {
@@ -426,7 +467,11 @@ export class AnthropicProvider implements Provider {
         const block = ev.content_block as Record<string, unknown> | undefined;
         const idx = Number(ev.index ?? 0);
         if (block) nativeByIndex.set(idx, { ...block });
-        if (block?.type === "tool_use") {
+        if (block?.type === "text" && typeof block.text === "string" && block.text) {
+          text += block.text;
+          yield { type: "token", text: block.text };
+        } else if (block?.type === "tool_use") {
+          if (toolBlocks.has(idx)) throw new Error("Claude repeated a tool block index. No tools executed.");
           toolBlocks.set(idx, {
             id: String(block.id ?? ""),
             name: String(block.name ?? ""),
@@ -470,19 +515,16 @@ export class AnthropicProvider implements Provider {
         if (u) usage.completion = u.output_tokens ?? 0;
       }
     }
-    const toolCalls: ParsedToolCall[] = [...toolBlocks.entries()]
-      .sort((a, b) => a[0] - b[0])
-      .map(([idx, slot]) =>
-        parseNativeToolArguments({
-          provider: "anthropic",
-          id: slot.id || `call_${idx}`,
-          name: slot.name,
-          // A stream cut mid-`input_json_delta` leaves truncated JSON here. It must
-          // surface as an argument error, not as an empty-argument call.
-          raw: slot.inputJson,
-        }),
-      )
-      .filter((tc) => tc.name);
+    // Accept the completed initial input (including an intentional {}) when
+    // there were no JSON fragments. A fragment always takes precedence.
+    const callsByIndex = new Map<number, ParsedToolCall>();
+    for (const [idx, slot] of [...toolBlocks.entries()].sort((a,b) => a[0] - b[0])) {
+      const block = nativeByIndex.get(idx)!;
+      callsByIndex.set(idx, AnthropicProvider.readCall(block, slot.inputJson || block.input, providerMeta?.stop_reason));
+    }
+    const toolCalls = [...callsByIndex.values()];
+    const incomplete = !messageStopped ? "stream ended before message_stop"
+      : [...toolBlocks.keys()].some(idx => !endedBlocks.has(idx)) ? "incomplete tool block" : undefined;
     const reasoningMeta = [...thinkingByIndex.entries()]
       .sort((a, b) => a[0] - b[0])
       .map(([, b]) => b);
@@ -491,11 +533,6 @@ export class AnthropicProvider implements Provider {
       .map((b) => String(b.thinking))
       .join("\n\n")
       .trim();
-    const callsByIndex = new Map<number, ParsedToolCall>();
-    [...toolBlocks.keys()].sort((a, b) => a - b).forEach((index, offset) => {
-      const call = toolCalls[offset];
-      if (call) callsByIndex.set(index, call);
-    });
     const orderedParts: ChatContentPart[] = [...nativeByIndex.entries()]
       .sort((a, b) => a[0] - b[0])
       .map(([index, block]) => {
@@ -519,7 +556,7 @@ export class AnthropicProvider implements Provider {
     yield {
       type: "result",
       result: AnthropicProvider.withStructured(
-        this.applyTextParse(
+        this.finishCalls(
           {
             text,
             toolCalls,
@@ -528,9 +565,11 @@ export class AnthropicProvider implements Provider {
             reasoningMeta: reasoningMeta.length ? reasoningMeta : undefined,
             parts: orderedParts,
             providerMeta,
+            raw: { stop_reason: providerMeta?.stop_reason },
           },
           tools,
           native,
+          incomplete,
         ),
         structured,
       ),

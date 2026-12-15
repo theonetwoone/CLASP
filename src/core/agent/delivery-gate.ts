@@ -27,6 +27,14 @@ import {
   assessDesignLanguageFidelity,
   type DesignLanguageRecord,
 } from "../research/design-language";
+import {
+  analyzeHtmlFingerprint,
+  compareFingerprints,
+  fingerprintFromEvidence,
+  renderReskinRefusal,
+  RESKIN_SIMILARITY_THRESHOLD,
+  type FingerprintComparison,
+} from "../research/design-fingerprint";
 import { registrableDomain } from "../research/satisfaction";
 
 /**
@@ -47,6 +55,8 @@ import {
 } from "./host-verification";
 
 export interface DeliveryEvidence {
+  /** Optional bounded evidence from the current revision, assembled only for the reviewer. */
+  reviewContext?: import("./review-evidence").ReviewContext;
   /** Relative baseline paths successfully read this run. */
   baselineReads: string[];
   /** Project paths written/edited that look like UI surfaces. */
@@ -247,30 +257,26 @@ export interface DeliveryEvidence {
   /** How many times the run was told to close open research needs before finishing. */
   researchNeedsAttempts?: number;
   /**
-   * The design language measured from the sources this run opened (fonts, sizes, colours, grid, motion),
-   * with the commitments the build has to realise. Written by the loop from each research read that
-   * produced measurable values, and checked against the delivery at finish.
+   * How many times finish was refused because the run was shown specific candidate sites and
+   * opened fewer than the breadth the ask invited (bounded deny; see research-breadth.ts).
    */
-  designLanguage?: {
-    sources: Array<{
-      url: string;
-      domain: string;
-      class: "primary" | "secondary" | "aggregator" | "unusable";
-      title?: string;
-      fonts: string[];
-      sizes: string[];
-      colors: string[];
-      layout: string[];
-      motion: string[];
-      interaction: string[];
-      /** Transferable mechanisms and effects measured on the source (animations, scroll, media). */
-      effects: string[];
-      techniques: string[];
-      quote?: string;
-      basis: "page-css" | "reported-read";
-    }>;
-    commitments: { fonts: string[]; colors: string[]; motion: string[]; layout: string[]; effects: string[] };
-  };
+  researchBreadthAttempts?: number;
+  /**
+   * How many times finish was refused because the delivery did not name which observed source
+   * informed which design decision (bounded deny; see agent/design-direction.ts).
+   */
+  directionAttempts?: number;
+  /**
+   * Structural fingerprint of the prior delivery when the ask is a NEW artifact: what the old
+   * page is, so an avoid copy can be served and a reskin can be refused. Read-only host data.
+   */
+  priorDeliveryFingerprint?: unknown;
+  /** Workspace path of that prior delivery (for the refusal text, never rewritten). */
+  priorArtifactPath?: string;
+  /** How many times finish was refused for reproducing the prior delivery's page architecture (bounded). */
+  reskinAttempts?: number;
+  /** Per-source measurements stay available to the render reviewer. */
+  designLanguage?: DesignLanguageRecord;
   /** How many times the delivery was told to realise its design commitments (advisory now; kept for the receipt). */
   designLanguageAttempts?: number;
   /** The last design-language traceability finding (advisory — recorded, never a block). */
@@ -372,7 +378,7 @@ export interface DeliveryEvidence {
 /**
  * A shell command whose only effect is to print a sentence.
  *
- * MEASURED (`run_muy9sjn4_uhbb7z`, 2026-10-07): a "full redesign" run did its research by running
+ * MEASURED (`run_example_0fc308`, 2026-10-07): a "full redesign" run did its research by running
  * `echo "Researching impressive portfolio designs..."` — three times. Each returned exit 0, each was
  * recorded as `tool.succeeded`, and each counted as a NOVEL ACQUISITION, so the anti-thrash metronome
  * treated theatre as progress and the ledger read like work had happened. The run then designed from
@@ -545,7 +551,7 @@ export function noteResearchBriefUseful(ev: DeliveryEvidence): void {
  *
  * `listing` = a discovery surface (gallery/index/round-up) that points at other sites;
  * `reference` = a page about one thing, including a gallery's single-site case page.
- * MEASURED (`run_mukzppg6_9pfm66`): the run's whole look-reference step was the hit list of a search
+ * MEASURED (`run_example_75b74c`): the run's whole look-reference step was the hit list of a search
  * whose first hit was a gallery index, and no candidate site was opened — nothing recorded the
  * difference, so nothing could refuse it at finish. Candidate URLs from a listing are kept so the
  * refusal can name what to open instead of only saying "research more".
@@ -597,17 +603,7 @@ export function noteResearchCapsuleWritten(ev: DeliveryEvidence): void {
   ev.researchCapsuleWritten = true;
 }
 
-/**
- * DID THE DELIVERY REALISE THE DESIGN LANGUAGE IT RESEARCHED?
- *
- * The handover in `research/design-language.ts` measures what the opened sources actually do (fonts, type
- * sizes, colours, grid, motion) and states the commitments. A handover nobody verifies is a suggestion: the
- * measured run built an invented palette while the references it read had different, measurable design
- * languages. This checks that the committed values appear in the delivered UI files, and names what is
- * missing rather than judging taste — taste stays the model's job, traceability does not.
- *
- * Bounded like every other finish gate: two corrective passes, then the run proceeds with the gap stated.
- */
+/** Literal CSS similarities can inform review but cannot establish intent or visual quality. */
 export function assessDesignLanguageGate(
   ev: DeliveryEvidence,
   files: Record<string, string> | Map<string, string>,
@@ -615,7 +611,7 @@ export function assessDesignLanguageGate(
   const record = ev.designLanguage;
   if (!record) return { ok: true };
   const fidelity = assessDesignLanguageFidelity({
-    record: record as unknown as DesignLanguageRecord,
+    record,
     files: files instanceof Map ? Object.fromEntries(files) : files,
   });
   /**
@@ -629,19 +625,6 @@ export function assessDesignLanguageGate(
     missing: fidelity.missing,
     matched: fidelity.matched,
   };
-  /**
-   * ONE REFUSAL, NARROWLY SCOPED. The values check stays advisory for the reason above — it once refused
-   * a legitimate build that kept the project's own identity. The EFFECTS gap is a different failure and
-   * is refused: the served handover demands at least two committed mechanisms, and a delivery that
-   * carries the sources' fonts, palette, grid and one duration while implementing none of their
-   * behaviour is the measured "blandest white design that still passed" case (owner report, 2026-10).
-   * The refusal is bounded and correctable in a single write.
-   */
-  const recordEffects = (record as unknown as DesignLanguageRecord).commitments?.effects ?? [];
-  const effectsGap = fidelity.missing.find((entry) => entry.startsWith("effects:"));
-  if (effectsGap && recordEffects.length >= 2) {
-    return { ok: false, code: "design-effects-unrealised", message: effectsGap };
-  }
   return { ok: true };
 }
 
@@ -656,8 +639,56 @@ export function designLanguageFinding(ev: DeliveryEvidence): string | null {
     "Design-language traceability (advisory, not a block): " +
     finding.missing.join("; ") +
     (finding.matched.length ? ` | present: ${finding.matched.join("; ")}` : "") +
-    " — state which source values you adopted, or which project values you kept instead."
+    " — evaluate which observed relationships helped this brief and why the solution differs."
   );
+}
+
+// Check for prior structures and effects under different filenames while preserving intentional
+// revisions.
+export const RESKIN_GATE_REVERT_ENV = "CLASP_REVERT_RESKIN_GATE";
+/** Two corrective refusals, then allow (bounded deny — the gap becomes a stated limitation). */
+export const RESKIN_MAX_REFUSALS = 2;
+
+export function assessReskinGate(
+  ev: DeliveryEvidence,
+  files: Map<string, string>,
+): DeliveryGateResult {
+  if (process.env[RESKIN_GATE_REVERT_ENV] === "1") return { ok: true, code: "reskin-reverted" };
+  if (!ev.freshBuildAsk) return { ok: true };
+  const prior = fingerprintFromEvidence(ev.priorDeliveryFingerprint);
+  const priorPath = String(ev.priorArtifactPath || "").trim();
+  if (!prior || !priorPath) return { ok: true };
+  // Bounded: after the second refusal, the run may finish with the limitation stated rather than
+  // being refused forever (same shape as the research-needs and listing-only bounds).
+  if ((ev.reskinAttempts ?? 0) >= RESKIN_MAX_REFUSALS) return { ok: true, code: "reskin-bounded" };
+  let closest: { path: string; comparison: FingerprintComparison } | null = null;
+  for (const [rawPath, rawHtml] of files) {
+    const rel = String(rawPath || "").replace(/\\/g, "/").replace(/^\.\//, "").trim();
+    const html = String(rawHtml || "");
+    if (!rel || !/\.html?$/i.test(rel) || !html.trim()) continue;
+    const comparison = compareFingerprints(prior, analyzeHtmlFingerprint(html));
+    if (!closest || comparison.score > closest.comparison.score) closest = { path: rel, comparison };
+  }
+  // No delivered HTML this run (CSS-only or no UI write) — nothing to compare.
+  if (!closest) return { ok: true };
+  if (closest.comparison.score < RESKIN_SIMILARITY_THRESHOLD) {
+    return { ok: true, code: "reskin-distinct" };
+  }
+  return {
+    ok: false,
+    code: "reskin-prior-delivery",
+    message:
+      renderReskinRefusal({
+        score: closest.comparison.score,
+        shared: {
+          sharedSections: closest.comparison.sharedSections,
+          sharedEffects: closest.comparison.sharedEffects,
+          sharedFonts: closest.comparison.sharedFonts,
+          sharedHeadings: closest.comparison.sharedHeadings,
+        },
+        priorPath,
+      }) + `\nDelivered page measured: ${closest.path}.`,
+  };
 }
 
 /** Tools that ground an open UI ask before the first write (memory OR research). */
@@ -831,51 +862,7 @@ function unopenedDiscoveryCandidates(ev: DeliveryEvidence): number {
   return unopened.size;
 }
 
-/**
- * Cap open-UI research thrash after grounding.
- *
- * 5c — THE BUDGET IS A FUNCTION OF THE DELIVERABLE KIND, not a constant with a comment claiming it
- * is one. Before this it read: explicit research ask → 3; otherwise `eager || deep` → 2; otherwise
- * 2 — so every non-explicit ask got 2 regardless of what was being built, and the `eager || deep`
- * branch was dead weight (it returned the same 2 as the fallthrough).
- *
- * The kind comes from signals the run ALREADY carries, and the budget moves in BOTH directions,
- * because a budget that only grows is not a budget:
- *
- *   · an EXPLICIT research ask, or a DEEP stance, keeps the most (3) — the user asked for depth, or
- *     the run decided the claim needs primary sources;
- *   · a build that must be VISUALLY COMPARED against a living before (a paired render) gets 3:
- *     proving a delta needs more than one skim;
- *   · a small REVISION of a page that already exists gets **1** — the technique map is partly on
- *     disk already, and a second arc was pure thrash;
- *   · a fresh or eager single-surface build keeps 2: search→brief, then write.
- *
- * After a write, the same budget governs the next denial window (unchanged).
- *
- * ---
- *
- * THE DELIVERABLE KIND IS THE DEPTH FLOOR, NOT THE WHOLE ANSWER. The kind budget above is unchanged
- * and still governs when nothing was discovered; what is added is the breadth the run was SHOWN.
- *
- * MEASURED, owner's own run `run_mus2zgiw_kjzeyo` (NORDFIX redesign, 2026-10-03): the run searched,
- * landed on a gallery, was shown the specific candidate sites that gallery named — and the lanes it
- * needed to open them with (`web_search` / `research_brief` / `fetch_url`) were refused from the
- * third arc on. The owner's report: *"i want it to browse around for the best not just the first or
- * random thing, and we dont limit ourselfs to only a few pages if they dont yield any good results."*
- * A budget of 2 cannot answer "which of the eight candidates fits this ask best" — the run is shown
- * the options and then told to stop looking. That is the budget silently contradicting the research
- * its own listings produced.
- *
- * So the breadth the run was SHOWN is added to the depth the deliverable NEEDS, and the addition is
- * bounded by the number of candidates that EXIST rather than by a constant chosen in advance: no
- * invented figure, and nothing left to research when the candidate pool is exhausted. Some tasks are
- * naturally unbounded (a long research session, a brief that keeps naming new subjects), and scaling
- * on the run's own findings is what keeps the harness from truncating them on a pre-chosen number.
- *
- * `browse_page` is deliberately NOT in the thrash-blocked tool set (see the call site in `loop.ts`),
- * so opening an already-known candidate was always permitted; what this restores is the SEARCH lane
- * that finds new candidates once the shown ones are exhausted.
- */
+// Scale the research allowance with the deliverable and number of relevant candidates.
 export function openUiResearchArcBudget(ev: DeliveryEvidence): number {
   // THE REVERT PROOF'S OWN EXIT for 5c's second half of the BUDGET change. A separate switch from
   // the state recording's, for the reason stated there.
@@ -1067,7 +1054,7 @@ export function assessResearchHonestyGate(
           ? "finish not accepted yet: research is required for this run (user asked to research). " +
             "Call research_brief (preferred) or browse_page / fetch_url on primary sources — " +
             "web_search alone and research_query of an old peel do not count as depth. " +
-            "Deep-read ≥2 pages when the ask is craft/open UI. " +
+            "For design, inspect a relevant rendered candidate and resolve the material questions. " +
             "Do NOT substitute baseline_list/read. Attach/clone asks are exempt."
           : "finish not accepted yet: research is required for this run (eager stance). " +
             "Call web_search or research_brief / browse_page / fetch_url before finish " +
@@ -1088,7 +1075,13 @@ export function assessResearchHonestyGate(
         !ev.attachmentComposeAsk &&
         !ev.cloneFromReference &&
         !!ev.researchBriefUseful);
-    if (wantsMultiPage && usedBriefOnly && pages > 0 && pages < 2) {
+    if (wantsMultiPage && usedBriefOnly && !ev.designLanguage?.sources.length && pages > 0 && pages < 2) {
+      if (ev.openUiAsk && !ev.attachmentComposeAsk && !ev.cloneFromReference) {
+        return {
+          ok: false, code: "research-listing-only",
+          message: "The brief alone does not establish a visual design. Inspect the live example with browse_page mode=both and explain the relationship that actually informs this project. If access is blocked, report the gap.",
+        };
+      }
       return {
         ok: false,
         message:
@@ -1099,22 +1092,8 @@ export function assessResearchHonestyGate(
       };
     }
   }
-  /**
-   * AN INDEX IS NOT A SOURCE. Reading a page that LISTS other sites is discovery; it is never an
-   * observation of any design, source or product, and a run whose only external reads are such pages
-   * has not done reference research however many preview cards it saw.
-   *
-   * MEASURED (`run_mukzppg6_9pfm66`, 2026-09-28): the run's look-reference step was a search whose
-   * first hit was the gallery index `awwwards.com/websites/developer/`; no candidate site was ever
-   * opened, and its own record still reported the research as done. The owner's report: *"just looked
-   * at instead of finding the best candidates and really looking into matching the requested design
-   * to research more in depth the design language from the inspiration"*.
-   *
-   * The rule is deliberately shape-based, not domain-based: it fires whenever this run read at least
-   * one listing and NO page about a single subject, so it holds for any theme. Attachments and clone
-   * asks are exempt (the attachment IS the reference), and a run that cannot open a candidate is told
-   * to finish blocked rather than to pretend.
-   */
+  // Count opened candidates separately from a listing. Report any gaps if a candidate is
+  // inaccessible.
   const readSources = ev.researchSources ?? [];
   const listingReads = readSources.filter((entry) => entry.kind === "listing");
   const referenceReads = readSources.filter((entry) => entry.kind === "reference");
@@ -1134,29 +1113,14 @@ export function assessResearchHonestyGate(
         `${listingReads.slice(0, 3).map((entry) => entry.url).join(", ")} ` +
         "list other sites, and a listing is not evidence about any design, source or product. " +
         (candidates.length
-          ? `Open 2–4 of the candidates those pages named (${candidates.join(", ")}) with browse_page — `
-          : "Find and open 2–4 specific candidate sites with browse_page — ") +
-        "for each one report what it does that bears on this ask, its type scale, its palette/contrast, " +
-        "its layout/grid, how its motion behaves, and one verbatim quote from that page. " +
+          ? `Open the best-fit live candidate from these leads (${candidates.join(", ")}) with browse_page — `
+          : "Find and open a specific relevant site with browse_page — ") +
+        "inspect whatever drives the result, such as type scale, layout, contrast, media or interaction. " +
         "A preview image on an index is not an observation. If a candidate cannot be opened, finish " +
         "with blocked=true and name what blocked it.",
     };
   }
-  /**
-   * ONE WEAK SOURCE IS NOT EVIDENCE, AND A LISTING IS NOT A SOURCE — the class-aware depth rule.
-   *
-   * MEASURED (audit, 2026-09-29): `reference` meant "≥1500 chars of prose that is not a link wall", so a
-   * 2000-word SEO round-up scored as a reference, one such read defeated the listing-only refusal above,
-   * and NOTHING in the run required a second, independent source. The owner's requirement: research must
-   * "never just be done based on poor first sources".
-   *
-   * The rule counts what CLOSES a research conclusion: a primary source (the subject's own docs, spec,
-   * release, dataset or filing), or two independent secondary sources on different domains. Aggregators
-   * and stubs close nothing — they are leads. It fires only when this run actually required external
-   * research and did read something; a run with no reads is already covered by the gates above, and the
-   * honest escape stays open (blocked=true, or state the gap), because a hard block on a MECHANISM is
-   * what produced the peel-ON failure mode this file already documents.
-   */
+  // Distinguish discovery listings from evidence supplied by independent sources.
   if (RESEARCH_GATE_ENFORCES && researchRequired && !ev.attachmentComposeAsk && !ev.cloneFromReference && !isIngestAsk(task)) {
     const closing = readSources.filter(
       (entry) => entry.class === "primary" || entry.class === "secondary",
@@ -1494,7 +1458,7 @@ export function noteVerifyUi(
     };
   },
 ): void {
-  ev.verifyUiAfterLastWrite = true;
+  ev.verifyUiAfterLastWrite = !!opts?.shotPaths?.some(p=>String(p||"").trim());
   ev.verifyUiSinceLastWrite = (ev.verifyUiSinceLastWrite || 0) + 1;
   if (opts?.path) ev.lastVerifyUiPath = String(opts.path).replace(/\\/g, "/");
   ev.verifyCoverageGap = !!opts?.coverageGap;
@@ -1706,6 +1670,40 @@ function normalizeRelPath(rel: string): string {
     .replace(/^\.\//, "")
     .replace(/\/+$/, "")
     .trim();
+}
+
+/**
+ * Only narrow automatic hints. A path in the user's instructions or a selected
+ * file is evidence of scope, never permission to read it or a command to edit it.
+ * A second, unrelated page on disk must not become the implicit edit_file target.
+ * Keep implicit follow-ups intact when no concrete workspace file is named.
+ */
+export function deliveryHintScope(root: string, instruction: string, selectedFiles: string[]): (candidate: string) => boolean {
+  const key = (item: string) => {
+    const rel = normalizeRelPath(item);
+    return process.platform === "win32" ? rel.toLowerCase() : rel;
+  };
+  const names = new Set(selectedFiles.filter(Boolean).map(key));
+  // Match file-shaped tokens, including quoted paths with spaces. Inspect only
+  // directory metadata under root. Reject symlinks, parent traversal and URLs.
+  const paths = /(?:^|[\s([<{])@?(?:["'`]([^"'`\r\n]{1,260})["'`]|([^\s"'`()<>{}\[\],;:!?]{1,260}))(?=[\s)\]}>.,;:!?]|$)/gu;
+  let checked = 0;
+  for (const match of instruction.matchAll(paths)) {
+    const rel = normalizeRelPath((match[1] || match[2]).replace(/[.]+$/, ""));
+    if (!/\.[\p{L}\d_-]+$/u.test(rel) || /[:\x00]/.test(rel) || path.isAbsolute(rel)) continue;
+    const parts = rel.split("/");
+    if (parts.length > 12 || parts.some(p => !p || p === ".." || p === ".")) continue;
+    if (++checked > 48) break;
+    let absolute = root;
+    try {
+      if (parts.every((part, i) => {
+        absolute = path.join(absolute, part);
+        const info = fs.lstatSync(absolute);
+        return i === parts.length - 1 ? info.isFile() : info.isDirectory();
+      })) names.add(key(rel));
+    } catch { /* Missing or inaccessible files cannot define scope. */ }
+  }
+  return candidate => !names.size || names.has(key(candidate));
 }
 
 /** Probe/scratch HTML is not the product delivery, even if Live is showing it. */
@@ -2061,12 +2059,10 @@ export function isNamedHtmlDeliveryAsk(task: string): boolean {
   return false;
 }
 
-/**
- * User forbids reusing / continuing the existing workdir delivery — must write new (or
- * overwrite with a real rewrite). Previewing the old file is not delivery.
- */
+// Recognize requests for a separate artifact even with spelling errors. Distinguish a new project
+// from a revision.
 export function isFreshBuildAsk(task: string): boolean {
-  const t = String(task ?? "").toLowerCase().trim();
+  const t = String(task ?? "").toLowerCase().replace(/\s+/g, " ").trim();
   if (!t) return false;
   return (
     /\bnew\s+file\b/.test(t) ||
@@ -2077,7 +2073,40 @@ export function isFreshBuildAsk(task: string): boolean {
     ) ||
     /\b(not|no)\s+(continued|continuing)\s+from\b/.test(t) ||
     /\bignore\s+(the\s+)?(existing|current)\s+(files?|dir|directory|index)\b/.test(t) ||
-    /\breplace\s+(the\s+)?(existing|current)\b/.test(t)
+    /\breplace\s+(the\s+)?(existing|current)\b/.test(t) ||
+    // Named fresh artifact: new / brand-new / separate (and the measured misspelling "seperate") /
+    // standalone / another <site|page|file|project>. Up to two qualifier words are allowed
+    // ("new seperate site", "brand-new landing page"), never a version/iteration noun.
+    /\b(?:brand[\s-]?new|new|separate|seperate|standalone|another)\s+(?!version\b|iteration\b|take\b|pass\b|draft\b|revision\b)(?:[\w'/-]+\s+){0,2}(?:site|web\s*site|webpage|web\s*page|page|file|project)\b/.test(
+      t,
+    ) ||
+    // "start fresh", "from a blank page" — a greenfield surface, not an edit of what exists.
+    /\bstart(?:ing)?\s+(?:over\s+)?fresh\b/.test(t) ||
+    /\bfrom\s+(?:a\s+)?(?:blank|empty|clean)\s+(?:page|slate|canvas|file|dir|directory|folder)\b/.test(
+      t,
+    ) ||
+    // The existing delivery is explicitly to be left alone while the new artifact is built.
+    /\b(?:leave|keep)\b[\s\S]{0,40}\b(?:existing|old|current|previous|[\w./\\-]+\.html?)\b[\s\S]{0,20}\b(?:untouched|intact|as\s+is|alone|where\s+it\s+is)\b/.test(
+      t,
+    ) ||
+    /\b(?:do\s+not|don't|dont|never)\s+(?:touch|edit|modify|change|alter|overwrite)\b[\s\S]{0,40}\b(?:existing|old|current|previous|[\w./\\-]+\.html?)\b/.test(
+      t,
+    ) ||
+    /\bwithout\s+(?:touching|editing|modifying|changing|altering|overwriting)\b[\s\S]{0,40}\b(?:existing|old|current|previous|[\w./\\-]+\.html?)\b/.test(
+      t,
+    ) ||
+    // From-scratch creation ask that names a deliverable without using the word "new":
+    // "make a single file index html with great and extremely impressive webdesign..." (owner
+    // run 2026-12-14 17:32, the same prompt family as the Vitrea runs). In a workspace that
+    // already held index.html the old classifier called this a revision, served the prior page
+    // as the anchor, and the next generation inherited the previous layout. "Make it better",
+    // "redesign / improve / update / make a better version" stay revisions via the negative guard.
+    (/\b(?:make|build|create|write|design|code|produce)\b[\s\S]{0,60}\b(?:a|an|one|single[\s-]?file|one[\s-]?file)\b[\s\S]{0,80}\b(?:index(?:\s*\.\s*|\s+)html|html\s+(?:page|file)|landing\s+page|web\s*page|webpage|website|web\s*site|site|portfolio|showcase(?:\s+page)?)\b/.test(
+      t,
+    ) &&
+      !/\b(?:better|improve|improved|redesign|redesigned|update|updated|revise|polish|fix|tweak|change|modify|existing|current|continue|again|more\s+original|new\s+version|version|iteration|v2|makeover|refresh)\b/.test(
+        t,
+      ))
   );
 }
 
@@ -2118,6 +2147,7 @@ export function freshBuildAskConstraint(): string {
     "The user asked for a NEW delivery (new file / not continued from existing dir files).",
     "Do NOT treat the current index.html (or other existing pages) as already done.",
     "On open UI: ground (memory/research) then invent original — then write_file a real new surface.",
+    "Work from this brief's content, audience and purpose. Check that the result stands on its own even if the branding changes.",
     "finish with noWorkspaceChange after only list_files / read_file / open_preview is REJECTED.",
   ].join("\n");
 }

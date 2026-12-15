@@ -24,6 +24,32 @@ try {
     },
     rpc: (method: string, params?: Record<string, unknown>): Promise<unknown> =>
       ipcRenderer.invoke("clasp:rpc", { method, params: params ?? {} }),
+    previewEditState: () => ipcRenderer.invoke("clasp:preview-edit-state"),
+    previewEditSubmit: (request: unknown) => ipcRenderer.invoke("clasp:preview-edit-submit", request),
+    onPreviewEdit: (cb: (request: unknown) => unknown): (() => void) => {
+      const receive = async (_event: IpcRendererEvent, request: { id: string }) => {
+        let reply;
+        try { reply = await cb(request); }
+        catch (error) { reply = { ok: false, error: error instanceof Error ? error.message : String(error) }; }
+        ipcRenderer.send("clasp:preview-edit-result", request.id, reply);
+      };
+      ipcRenderer.on("clasp:preview-edit", receive);
+      return () => { ipcRenderer.removeListener("clasp:preview-edit", receive); };
+    },
+    onPreviewLoadError: (cb: EventCallback): (() => void) => {
+      const wrapped = (_event: IpcRendererEvent, details: unknown) => cb(details);
+      ipcRenderer.on("clasp:preview-load-error", wrapped);
+      return () => { ipcRenderer.removeListener("clasp:preview-load-error", wrapped); };
+    },
+    onPreviewFrame: (cb: EventCallback): (() => void) => {
+      const wrapped = (_event: IpcRendererEvent, frame: unknown) => cb(frame);
+      ipcRenderer.on("clasp:preview-frame", wrapped);
+      ipcRenderer.send("clasp:preview-follow", true);
+      return () => {
+        ipcRenderer.removeListener("clasp:preview-frame", wrapped);
+        if (!ipcRenderer.listenerCount("clasp:preview-frame")) ipcRenderer.send("clasp:preview-follow", false);
+      };
+    },
     onEvent: (cb: EventCallback): (() => void) => {
       const wrapped = (_e: IpcRendererEvent, event: unknown): void => cb(event);
       listeners.set(cb, wrapped);

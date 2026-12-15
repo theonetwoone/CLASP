@@ -17,6 +17,7 @@
 import * as fs from "fs";
 import * as path from "path";
 import { claspHome } from "../paths";
+import { isSecretPath } from "../security/secrets";
 
 export type SkillLocation = "global" | "project" | "builtin";
 
@@ -125,7 +126,8 @@ export function parseSkillMd(raw: string): { name: string; description: string; 
 
 /** List active skills across roots (archive excluded). Project shadows
  *  global on name collision. */
-export function listSkills(roots: SkillRoot[]): SkillSummary[] {
+export function listSkills(roots: SkillRoot[], requested?:string): SkillSummary[] {
+  const safe=requested===undefined ? undefined : safeSkillName(requested);
   const seen = new Set<string>();
   const out: SkillSummary[] = [];
   for (const root of roots) {
@@ -136,18 +138,22 @@ export function listSkills(roots: SkillRoot[]): SkillSummary[] {
       continue; // No skills dir — fine.
     }
     for (const entry of entries) {
+      if (requested!==undefined && entry.name!==safe && entry.name!==requested) continue;
       if (!entry.isDirectory() || entry.name === ARCHIVE_DIR || seen.has(entry.name)) continue;
       const folder = path.join(root.dir, entry.name);
       const file = path.join(folder, "SKILL.md");
       if (!fs.existsSync(file)) continue;
       let description = "";
       try {
-        description = parseSkillMd(fs.readFileSync(file, "utf8")).description;
+        const info=fs.lstatSync(file);
+        if (!info.isFile() || info.isSymbolicLink() || info.size > 2*1024*1024) continue;
+        description = parseSkillMd(fs.readFileSync(file, "utf8")).description.replace(/\s+/g," ").slice(0,DESCRIPTION_CAP);
       } catch {
         // Unparseable skill still lists — with an empty description.
       }
       seen.add(entry.name);
       out.push({ name: entry.name, description, location: root.location, path: folder });
+      if(requested!==undefined)return out;
     }
   }
   return out;
@@ -155,20 +161,62 @@ export function listSkills(roots: SkillRoot[]): SkillSummary[] {
 
 /** Find one skill by name, project first. */
 export function findSkill(roots: SkillRoot[], name: string): SkillSummary | undefined {
-  const safe = safeSkillName(name);
-  return listSkills(roots).find((s) => s.name === safe || s.name === name);
+  return listSkills(roots,name)[0];
 }
 
-/** Load a skill folder: full SKILL.md + sibling reference listing. */
+/** Flat siblings and explicit documentation subtrees only. Return slash paths
+ * on every platform so the model can reuse a listed name verbatim. */
+function listReferences(folder:string):string[] {
+  const refs:string[]=[];
+  let nodes=0;
+  function walk(rel:string,depth:number):void {
+    if(depth>4 || nodes>=512 || refs.length>=96)return;
+    let entries:fs.Dirent[];
+    try { entries=fs.readdirSync(path.join(folder,rel),{withFileTypes:true}); } catch {return;}
+    for(const entry of entries.sort((a,b)=>a.name.localeCompare(b.name))){
+      if(++nodes>512 || refs.length>=96)break;
+      const name=entry.name;
+      if(name.startsWith(".") || /[\\/:]|[\x00-\x1f]/.test(name) || entry.isSymbolicLink())continue;
+      const key=rel ? rel+"/"+name : name;
+      if(key.length>360 || isSecretPath(key))continue;
+      if(entry.isDirectory()){
+        if(depth || /^(references|docs)$/i.test(name))walk(key,depth+1);
+      }else if(entry.isFile() && name.toLowerCase()!=="skill.md" &&
+          (!depth || /\.(?:md|txt|rst|csv|json|ya?ml)$/i.test(name)))refs.push(key);
+    }
+  }
+  walk("",0);
+  return refs.sort();
+}
+
+export function readSkillReference(skill: SkillContent, reference:string):string {
+  const parts=reference.split("/");
+  if (!skill.references.includes(reference) || isSecretPath(reference) ||
+      parts.some(p=>!p || p.startsWith(".") || /[\\:]/.test(p)))throw new Error("Use a reference path listed by this skill");
+  const base=fs.realpathSync(skill.path);
+  let file=base;
+  for(const part of parts){
+    const target=path.join(file,part);
+    if(fs.lstatSync(target).isSymbolicLink())throw new Error("Linked skill references are not supported");
+    file=fs.realpathSync(target);
+    const rel=path.relative(base,file);
+    if(!rel || rel===".." || rel.startsWith(".."+path.sep) || path.isAbsolute(rel) || isSecretPath(rel))
+      throw new Error("Reference is outside the skill documentation");
+  }
+  const stat=fs.statSync(file);
+  if(!stat.isFile() || stat.nlink>1 || stat.size>512*1024)throw new Error("Expected a regular, unlinked text document up to 512 KiB");
+  return fs.readFileSync(file,"utf8");
+}
+
+/** Load one skill, leaving reference contents cold until requested. */
 export function loadSkill(folder: string): SkillContent | null {
   const file = path.join(folder, "SKILL.md");
   if (!fs.existsSync(file)) return null;
+  const info=fs.lstatSync(file);
+  if(!info.isFile() || info.isSymbolicLink() || info.size>2*1024*1024)return null;
   const raw = fs.readFileSync(file, "utf8");
   const parsed = parseSkillMd(raw);
-  const references = fs
-    .readdirSync(folder)
-    .filter((f) => f !== "SKILL.md" && fs.statSync(path.join(folder, f)).isFile())
-    .sort();
+  const references = listReferences(folder);
   return {
     name: parsed.name || path.basename(folder),
     description: parsed.description,
@@ -243,7 +291,7 @@ export function materializeCapsuleAsSkill(
   if (String(capsule.kind || "") !== "skill") {
     return { ok: false, skipped: "not-skill" };
   }
-  const st = String(capsule.status || "approved");
+  const st = String(capsule.status || "");
   if (st !== "approved") {
     return { ok: false, skipped: "not-approved" };
   }
@@ -324,10 +372,8 @@ export function renderSkillIndex(skills: SkillSummary[]): string {
   );
   return (
     "## SKILLS\n" +
-    "Reusable procedures (index only). Load matching skills before implementing their subject; " +
-    "use skill_load from the live schema (capability_open skills if not currently exposed). " +
-    "Create another with skill_save (user approval). Global skills live under ~/.clasp/skills; " +
-    "built-in ones ship with CLASP and are shadowed by a project or global skill of the same name.\n" +
+    "Use skill_load from the live schema when useful (capability_open skills if needed). The brief decides form and scope. Check current tool availability. " +
+    "Project overrides global, then built-in. Save with approval.\n" +
     lines.join("\n")
   );
 }

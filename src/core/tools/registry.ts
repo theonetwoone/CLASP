@@ -87,6 +87,8 @@ export interface CaptureShot {
   documentHeight?: number;
   /** The frame was capped: the document is taller than this shot reaches. */
   truncated?: boolean;
+  /** Position relative to the action sequence, separate from a requested label. */
+  phase?: "before-actions" | "after-actions";
 }
 
 /** One browser interaction. The vocabulary is deliberately real control, not a
@@ -147,6 +149,51 @@ export interface CaptureActionEvidence {
   error?: string;
 }
 
+export interface InteractionPair {
+  viewport: string;
+  beforePath: string;
+  afterPath: string;
+  width: number;
+  height: number;
+  pixelsChanged?: boolean;
+  changedFraction?: number;
+}
+
+/** Transport, observation and the user's intended result are three different questions. */
+export function interactionEvidence(
+  actions: CaptureAction[], trace: CaptureActionEvidence[] = [], refused: string[] = [],
+  pairs: InteractionPair[] = [], viewports?: string[],
+) {
+  const steps = actions.filter(a => a.type !== "waitFor");
+  const seen = trace.filter(a => a.type !== "waitFor");
+  const result = {
+    requested: 0, submitted: 0, failed: 0, missing: 0, unaligned: 0, observedChanges: 0,
+    refused: refused.length, verdict: "unassessed" as const, pairs,
+  };
+  const grouped = viewports?.length && (viewports.length > 1 || seen.some(t => !!t.state?.viewport));
+  const groups = grouped ? viewports! : [""];
+  for (const viewport of groups) {
+    const actual = grouped ? seen.filter(t => t.state?.viewport === viewport) : seen;
+    result.requested += steps.length;
+    result.missing += Math.max(0, steps.length - actual.length);
+    result.unaligned += Math.max(0, actual.length - steps.length);
+    for (let i = 0; i < Math.min(steps.length, actual.length); i++) {
+      const step = steps[i], entry = actual[i];
+      if (step.type !== entry.type || String(step.selector || "").trim() !== String(entry.selector || "").trim()) {
+        result.unaligned++;
+      } else if (entry.ok !== true || entry.state?.actionSubmitted === false || entry.state?.outcome === "refused") {
+        result.failed++;
+      } else {
+        result.submitted++;
+        if (entry.state?.observation === "changed" && Array.isArray(entry.state.changedFields) &&
+            entry.state.changedFields.length && entry.state.before && entry.state.after) result.observedChanges++;
+      }
+    }
+  }
+  if (grouped) result.unaligned += seen.filter(t => !groups.includes(String(t.state?.viewport))).length;
+  return result;
+}
+
 export type DelegatedTaskRole = "analyze" | "implement";
 
 /** One bounded child-agent work package. The host owns execution/isolation. */
@@ -172,7 +219,7 @@ export interface DelegatedTaskResult {
   /**
    * `blocked` is the DELEGATION CIRCUIT BREAKER's own outcome: the host refused the batch before any child
    * ran, so there is no error, no budget and no partial work to report — only the refusal's reason, which
-   * travels in `summary`. MEASURED (live `run_murejt47_hbk8i1` batch 3): reporting this as `error` made a
+   * travels in `summary`. MEASURED (live `run_example_1355cf` batch 3): reporting this as `error` made a
    * designed refusal read as five crashed children.
    */
   stopReason: "finished" | "cancelled" | "error" | "budget" | "incomplete" | "under-informed" | "handoff" | "blocked";
@@ -282,6 +329,8 @@ export interface AskChildResult {
 
 export interface CapturePageResult {
   shots: CaptureShot[];
+  actionPairs?: InteractionPair[];
+  designObservation?: string;
   coverage?: CaptureCoverage;
   actionTrace?: CaptureActionEvidence[];
   runtime?: {
@@ -305,6 +354,7 @@ export interface CapturePageResult {
 }
 
 export interface ToolContext {
+  getVisionBudget?: () => import("../media/image-resize").VisionBudget;
   /**
    * True when this run is served by the managed local llama.cpp provider.
    *
@@ -338,6 +388,10 @@ export interface ToolContext {
   baselineDir?: string;
   /** Live task text for research brain / delivery gates. */
   getTask?: () => string;
+  /** Resolved same-session visual brief, local discovery ranking only. */
+  getDesignBrief?: () => string;
+  /** Opaque identity of the receiver for this run, including per-turn user settings. */
+  getReceiverFingerprint?: () => string | undefined;
   /** Host-resolved workflow authority. Source text cannot enable it. */
   canIngestFromTask?: () => boolean;
   /** Resolved RUN effort for effort-scaled tools. */
@@ -354,6 +408,7 @@ export interface ToolContext {
   } | undefined;
   /** Electron (or test) HTML screenshot capture for verify_ui. */
   capturePage?: (opts: {
+    observeDesign?: boolean;
     settleMs?: number;
     htmlPath: string;
     /** Hash/query from the inspect locator (e.g. #/models). Loaded with the file URL. */
@@ -381,6 +436,7 @@ export interface ToolContext {
     sessionId?: string;
     /** Skip PNG capture (text/outline only). */
     captureShots?: boolean;
+    observeDesign?: boolean;
     /** Capture the whole document rather than the first viewport (default true). */
     fullPage?: boolean;
     /** Scroll matching region into view before shot. */
@@ -422,6 +478,7 @@ export interface ToolContext {
     }>;
     /** What each declared interaction did (real pointer vs DOM fallback, refusals). */
     actionTrace?: CaptureActionEvidence[];
+    actionPairs?: InteractionPair[];
     /** Declared interactions that were refused, with the reason. */
     refusedActions?: string[];
     /** Whether this call continued the run's live page or loaded fresh, and why. */
@@ -445,6 +502,9 @@ export interface ToolContext {
     documentBlocksPath?: string;
     /** Measured design values from the live document (CSS-declaration shaped), when any were found. */
     designProbe?: string;
+    designObservation?: string;
+    designPending?: string;
+    statusCode?: number;
     documentSections?: Array<{ id: string; heading: string; kind: string; chars: number }>;
     extractionQuality?: { quality: "good" | "degraded" | "blocked"; diagnostics: string[]; relevantLinks: string[] };
   }>;
@@ -556,6 +616,8 @@ export interface ScoutReconResult {
 }
 
 export interface ToolResult {
+  /** Classification of the host result, independent of inline excerpt size. */
+  evidenceKind?: ReturnType<typeof evidenceKindForTool>;
   content?: ToolResultContent;
   ok: boolean;
   /** Model-facing text (kept concise; the model reads this verbatim). */
@@ -681,6 +743,7 @@ export interface ToolCapabilityRoute {
   capabilityIds: string[];
   /** True when one of them is leased, so opening is not the fix. */
   active: boolean;
+  lazy?: { id: string; description: string };
 }
 
 /** How the live composition answers "which capability serves this tool?". */
@@ -872,7 +935,7 @@ function capPurpose(purpose: string, budget: number): { text: string; omitted: n
 /** The omission marker has to earn its own characters back. */
 const MIN_OMISSION_GAIN = 160;
 
-function renderToolSemantics(value: ToolSemantics): string {
+export function renderToolSemantics(value: ToolSemantics): string {
   const prerequisites = value.prerequisites.length
     ? ` Requires: ${value.prerequisites.join("; ")}.`
     : "";
@@ -1043,6 +1106,15 @@ export class Registry {
    * serves it, the exact call that puts it on the next turn's schema, and that
    * `tool_help` explains it without opening or leasing anything.
    */
+  deferredToolHint(name: string): string | undefined {
+    if (this.tools.has(name) || !this.scopedExposure) return undefined;
+    const route = this.capabilityRouter?.(name);
+    if (!route?.lazy || route.active) return undefined;
+    const {id, description} = route.lazy;
+    return `Tool "${name}" belongs to capability "${id}". ${description} ` +
+      `If permitted, call capability_open ${JSON.stringify({id})}, then tool_help ${JSON.stringify({name})} for its loaded schema.`;
+  }
+
   private unservedToolRefusal(name: string): string {
     const help =
       `tool_help {"name":"${name}"} returns its full contract without opening or leasing anything.`;
@@ -1110,8 +1182,8 @@ export class Registry {
    * the pre-existing name list otherwise. The registry is the one place that holds both, so it is the
    * one place that can answer without a second lookup — see `tool-classes.ts` for the mapping.
    */
-  evidenceKindFor(name: string): ReturnType<typeof evidenceKindForTool> {
-    return evidenceKindForTool(name, declaredEvidenceKindsOf(this.toolSemantics(name)));
+  evidenceKindFor(name: string, content?: ToolResult["content"]): ReturnType<typeof evidenceKindForTool> {
+    return evidenceKindForTool(name, declaredEvidenceKindsOf(this.toolSemantics(name)), content);
   }
 
   names(): string[] {
@@ -1205,6 +1277,8 @@ export class Registry {
   private async dispatchPrepared(name: string, args: Record<string, unknown>, ctx: ToolContext, internal: boolean): Promise<ToolResult> {
     const def = this.tools.get(name);
     if (!def) {
+      const hint = this.deferredToolHint(name);
+      if (hint) return { ok: false, output: "", error: hint };
       const available = (await this.availableSpecs()).map((spec) => spec.name);
       return {
         ok: false,
@@ -1249,7 +1323,7 @@ export class Registry {
       /**
        * EMPTY ARGUMENTS ARE A TRANSPORT SYMPTOM, NOT A MISSING FIELD.
        *
-       * MEASURED (`run_muyacbto_71ir2f`, 2026-10-07): `write_file` arrived as `{}` — no arguments at
+       * MEASURED (`run_example_bf6feb`, 2026-10-07): `write_file` arrived as `{}` — no arguments at
        * all — five times in a row. The result said "content required", which reads as "you forgot a
        * field", so the model replayed the same unterminated payload five times. Everything else that
        * could have corrected it had ALREADY fired and been ignored:
@@ -1301,21 +1375,44 @@ export class Registry {
       let typedRef: ReturnType<EvidenceStore["putContent"]> | undefined;
       // The registrar is the one place that holds BOTH the name and the registered definition, so it
       // passes the tool's own declaration to the kind reader — see `evidenceKindFor`.
-      const kind = this.evidenceKindFor(name);
+      let kind = this.evidenceKindFor(name, result.content);
       if (result.content) {
         typedRef = name === "evidence_open" && typeof args.ref === "string"
           ? { ref: args.ref, path: "", sha256: "", chars: result.output.length }
           : new EvidenceStore(ctx.root, ctx.runId).putContent(name, result.content, { kind });
         result.content = { ...result.content, evidenceRefs: [...new Set([...result.content.evidenceRefs, typedRef.ref])] };
+        // A text receipt and a typed image are separate bodies. Include the
+        // actual ordered pixel indices in the model-facing text, so a detail
+        // request can use the typed ref even on text-only tool transports.
+        // Preserve the original content and order on disk.
+        const imageIndices = name === "evidence_open" ? [] :
+          result.content.parts.flatMap((part, i) => part.type === "image" ? [i] : []);
+        const imageHint = imageIndices.length
+          ? `Image detail via evidence_open ref=${typedRef.ref} with region. Image partIndex: ${imageIndices.slice(0, 24).join(", ")}${imageIndices.length > 24 ? " …" : "."}`
+          : "";
+        if (imageHint && result.output.length + imageHint.length + 2 <= inlineCap) {
+          const annotated = { ...result.content, parts: [...result.content.parts, { type: "text" as const, text: imageHint }] };
+          const withHint = contentText(annotated);
+          // A locator must never displace pixels that already fit.
+          if (estimateMessageEnvelopeTokens([{ role: "tool", content: withHint, parts: annotated.parts }]) * 3 <= inlineCap) {
+            result.content = annotated;
+            result.output = withHint;
+          }
+        }
         // The original stays on disk; a media-heavy payload may not fit this request.
         if (estimateMessageEnvelopeTokens([{ role: "tool", content: result.output, parts: result.content.parts }]) * 3 > inlineCap) {
           result.content = {
             ...result.content, structuredContent: undefined,
-            parts: [{ type: "text", text: `Result not inspected in full: reopen ${typedRef.ref} with evidence_open (partIndex selects an ordered part).` }],
+            parts: [{ type: "text", text: imageHint ? "Pixels omitted. " + imageHint :
+              `Result not inspected in full: reopen ${typedRef.ref} with evidence_open (partIndex selects an ordered part).` }],
           };
           result.output = contentText(result.content);
         }
       }
+      // A reference-only desktop inspection has not supplied any pixels in
+      // this exchange. Keep the original kind on its reopenable typed body.
+      if (name === "desktop_inspect") kind = this.evidenceKindFor(name, result.content);
+      result.evidenceKind = kind;
       const exactBody = result.output;
       let stored = null as ReturnType<EvidenceStore["put"]> | null;
       if (result.ok && exactBody && name !== "evidence_open") {

@@ -51,7 +51,7 @@ export interface ListedCandidate {
    * the only moment the shape is known:
    *   · `discovery-only` — it came off a LISTING page's own external link list: the page named it and
    *                        the run read the index instead of what it points at. (The measured
-   *                        `run_mukzppg6_9pfm66` shape.)
+   *                        `run_example_75b74c` shape.)
    *   · `snippet-only`   — it came off a search result set: a title, a URL and a snippet were held,
    *                        and no page was ever read.
    */

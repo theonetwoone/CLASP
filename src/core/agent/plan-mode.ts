@@ -128,8 +128,9 @@ export const PLAN_FINISH_REQUIRED_MESSAGE =
   "finish not accepted yet: PLAN MODE requires plan_write this run before finish. " +
   "Resolve material unknowns, save a proportional plan, then finish.";
 
-/** Required plan sections (matched loosely against ## headings). */
-export const PLAN_REQUIRED_SECTION_KEYS = [
+/** Keep the required plan in sync with renderPlanModeBlock and plan_write. */
+export const PLAN_REQUIRED_SECTION_KEYS = ["goal", "work", "acceptance"] as const;
+const PLAN_SECTION_KEYS = [
   "goal",
   "constraint",
   "unknown",
@@ -141,7 +142,7 @@ export const PLAN_REQUIRED_SECTION_KEYS = [
   "risk",
 ] as const;
 
-export type PlanSectionKey = (typeof PLAN_REQUIRED_SECTION_KEYS)[number];
+export type PlanSectionKey = (typeof PLAN_SECTION_KEYS)[number];
 
 export interface PlanQualityResult {
   ok: boolean;
@@ -161,7 +162,7 @@ const SECTION_ALIASES: Record<PlanSectionKey, RegExp> = {
   research: /\bresearch\b|\bevidence\b|\bfindings?\b|\binvestigation\b|\bsources?\b/i,
   current: /\bcurrent state\b|\bexisting\b|\bas-?is\b|\bworkspace\b|\bstatus quo\b|\bbaseline\b/i,
   approach: /\bapproach\b|\btrade-?offs?\b|\bstrategy\b|\barchitecture\b|\bdesign\b|\bsolution\b/i,
-  work: /\bwork breakdown\b|\bbreakdown\b|\bsteps?\b|\btasks?\b|\broadmap\b|\bimplementation\b|\bexecution\b|\brollout\b/i,
+  work: /^work\b|\bwork breakdown\b|\bbreakdown\b|\bsteps?\b|\btasks?\b|\broadmap\b|\bimplementation\b|\bexecution\b|\brollout\b/i,
   acceptance: /\bacceptance\b|\bverify\b|\bverification\b|\bdone when\b|\bvalidation\b|\bsuccess criteria\b|\bdefinition of done\b|\btest plan\b/i,
   risk: /\brisks?\b|\bfailure modes?\b|\bmitigations?\b|\bconcerns?\b|\bpitfalls?\b/i,
 };
@@ -330,6 +331,23 @@ export function planForcesLazySingleFile(markdown: string, task?: string): boole
   return true;
 }
 
+function planSectionBodies(md: string): Map<PlanSectionKey, string> {
+  const byKey = new Map<PlanSectionKey, string>();
+  for (const sec of parsePlanSections(md)) {
+    const heading = normalizePlanHeading(sec.heading);
+    for (const key of PLAN_SECTION_KEYS) {
+      if (!SECTION_ALIASES[key].test(heading)) continue;
+      const prior = byKey.get(key);
+      // A title containing a section word must not hide a later actual section.
+      if (prior === undefined || isHollowBody(prior, key) ||
+          (key === "work" && countWorkSteps(prior) === 0 && countWorkSteps(sec.body) > 0)) {
+        byKey.set(key, sec.body);
+      }
+    }
+  }
+  return byKey;
+}
+
 /**
  * Hard quality gate for plan_write — rejects sketches that BUILD cannot execute.
  */
@@ -346,19 +364,8 @@ export function assessPlanMarkdownQuality(
     };
   }
 
-  const sections = parsePlanSections(md);
-  const foundKeys: string[] = [];
-  const byKey = new Map<PlanSectionKey, string>();
-  for (const sec of sections) {
-    const heading = normalizePlanHeading(sec.heading);
-    for (const key of PLAN_REQUIRED_SECTION_KEYS) {
-      if (SECTION_ALIASES[key].test(heading) && !byKey.has(key)) {
-        byKey.set(key, sec.body);
-        foundKeys.push(key);
-      }
-    }
-  }
-
+  const byKey = planSectionBodies(md);
+  const foundKeys = [...byKey.keys()];
   const requiredKeys: PlanSectionKey[] = [...PLAN_REQUIRED_SECTION_KEYS];
   const missing = requiredKeys.filter((k) => !byKey.has(k));
   if (missing.length) {
@@ -367,14 +374,14 @@ export function assessPlanMarkdownQuality(
       message:
         "plan missing required sections: " +
         missing.join(", ") +
-        ". Use headings for Goal, Constraints, Unknowns, Research, Current state, Approach, Work, Acceptance, and Risks.",
+        ". Use Goal, Work and Acceptance headings. Add other sections only if they affect the work.",
       missingSections: [...missing],
       stats: { chars: md.length, steps: 0, sectionsFound: foundKeys },
     };
   }
 
   const hollow: string[] = [];
-  for (const key of PLAN_REQUIRED_SECTION_KEYS) {
+  for (const key of PLAN_SECTION_KEYS) {
     const body = byKey.get(key);
     if (body == null) continue;
     if (isHollowBody(body, key)) hollow.push(key);
@@ -385,7 +392,7 @@ export function assessPlanMarkdownQuality(
       message:
         "plan sections too hollow (need concrete detail): " +
         hollow.join(", ") +
-        ". Expand each with mapped specifics — not placeholders like 'None.'",
+        ". Supply concrete details or remove optional sections that do not apply.",
       stats: { chars: md.length, steps: 0, sectionsFound: foundKeys },
     };
   }
@@ -415,21 +422,12 @@ export function assessPlanMarkdownQuality(
 // complete, while unreadably thin or mechanically corrupt plans stay hard.
 // ---------------------------------------------------------------------------
 
-/** Required-section keys found in the plan (normalized headings + aliases). */
+/** Recognized required and optional sections, using the same aliases as the validator. */
 export function planSectionKeysFound(markdown: string): string[] {
-  const sections = parsePlanSections(String(markdown || ""));
-  const found = new Set<string>();
-  for (const sec of sections) {
-    const heading = normalizePlanHeading(sec.heading);
-    for (const key of PLAN_REQUIRED_SECTION_KEYS) {
-      if (SECTION_ALIASES[key].test(heading)) found.add(key);
-    }
-  }
-  return [...found];
+  return [...planSectionBodies(String(markdown || "")).keys()];
 }
 
-/** Count sequenced steps anywhere in the plan (breaker tolerance: the model
- *  may list steps outside the exact "work" section the strict gate scans). */
+/** Quick rejection check. Material completeness still requires work steps. */
 export function planWorkStepCount(markdown: string): number {
   return countWorkSteps(String(markdown || "").replace(/\r\n/g, "\n"));
 }
@@ -444,10 +442,10 @@ export function planMateriallyComplete(
 ): boolean {
   const md = String(markdown || "").trim();
   if (!md) return false;
-  if (planWorkStepCount(md) < 1) return false;
-  const sections = planSectionKeysFound(md);
-  if (!["goal", "work", "acceptance"].every((key) => sections.includes(key))) return false;
-  return true;
+  const byKey = planSectionBodies(md);
+  // A retry can relax a hollow optional section, never missing required content.
+  return PLAN_REQUIRED_SECTION_KEYS.every(key => !isHollowBody(byKey.get(key) || "", key)) &&
+    countWorkSteps(byKey.get("work") || "") > 0;
 }
 
 /**

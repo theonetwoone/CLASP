@@ -168,24 +168,75 @@ function partThoughtSignature(p: Part): string | undefined {
  */
 const SKIP_THOUGHT_SIGNATURE = "skip_thought_signature_validator";
 
-function toolCallFromPart(p: Part, id: string): ParsedToolCall | null {
-  const fc = p.functionCall as Record<string, unknown> | undefined;
+function toolCallFromPart(p: Part, fallbackId: string, tools: ToolSpec[]): ParsedToolCall | null {
+  const fc = p.functionCall as Part | undefined;
   if (!fc) return null;
   const name = String(fc.name ?? "");
-  if (!name) return null;
+  if (!name) throw new Error("Gemini returned a function call without a name");
   const thoughtSignature = partThoughtSignature(p);
-  // `args` is a JSON object by contract. A string, array or null means the payload
-  // did not arrive intact, so it is carried as an argument failure instead of being
-  // coerced to {} (which would dispatch the tool with empty arguments).
-  return {
-    ...parseNativeToolArguments({
-      provider: "gemini",
-      id,
-      name,
-      raw: typeof fc.args === "string" ? fc.args : JSON.stringify(fc.args ?? {}),
-    }),
-    ...(thoughtSignature ? { meta: { thoughtSignature } } : {}),
-  };
+  const nativeId = typeof fc.id === "string" && fc.id.trim() ? fc.id : undefined;
+  // The API permits omitted args for no-parameter functions. Explicit null,
+  // incomplete argument streams and missing required parameters are not {}.
+  const schema = tools.find(t => t.name === name)?.parameters;
+  const noRequired = schema && (schema.required === undefined || (Array.isArray(schema.required) && !schema.required.length));
+  const absent = fc.args === undefined && noRequired && !fc.partialArgs && !fc.willContinue;
+  const raw = absent ? {} : fc.args;
+  const call = parseNativeToolArguments({
+    provider: "gemini", id: nativeId || fallbackId, name,
+    raw: Array.isArray(raw) ? JSON.stringify(raw) : raw,
+    meta: { ...(thoughtSignature ? { thoughtSignature } : {}), ...(nativeId ? { geminiCallId: nativeId } : {}) },
+  });
+  if (fc.partialArgs != null || fc.willContinue) {
+    throw new Error("Gemini returned incremental function arguments without a complete call");
+  }
+  return call;
+}
+
+function replayCall(call: ParsedToolCall): Part {
+  const id = call.meta?.geminiCallId;
+  return { name: call.name, args: call.arguments, ...(typeof id === "string" && id ? { id } : {}) };
+}
+
+/** A Gemini parallel step requires one user turn, with every response in
+ * model order. Synthetic CLASP correlation IDs must never be sent as native IDs. */
+function responseParts(messages: ChatMessage[], model: Part[], calls: ParsedToolCall[], vision: boolean, nestedMedia: boolean): Part[] {
+  const nativeCalls = model.filter(p => p.functionCall).map(p => p.functionCall as Part);
+  const ordered = messages.map((message, index) => {
+    const target = message.toolCallId;
+    const nativeIndex = target ? nativeCalls.findIndex(fc => fc.id === target) : -1;
+    const match = nativeIndex >= 0 ? nativeIndex : target ? calls.findIndex(c => c.id === target) : -1;
+    return { message, order: match >= 0 ? match : index };
+  }).sort((a,b) => a.order - b.order);
+  const parts: Part[] = [];
+  const media: Part[] = [];
+  for (const { message, order } of ordered) {
+    const observed = geminiContent(message, vision);
+    const text = observed.filter(p => typeof p.text === "string").map(p => p.text).join("\n");
+    let value: unknown = text;
+    try { value = JSON.parse(text); } catch { /* ordinary tool output */ }
+    const response = value && typeof value === "object" && !Array.isArray(value) ? value : { result: value };
+    const fc = nativeCalls[order];
+    const images = observed.filter(p => !!p.inlineData);
+    parts.push({ functionResponse: {
+      name: fc?.name || message.name || "tool",
+      ...(typeof fc?.id === "string" && fc.id ? { id: fc.id } : {}),
+      response,
+      ...(nestedMedia && images.length ? { parts: images } : {}),
+    } });
+    if (!nestedMedia) media.push(...images);
+  }
+  return parts.concat(media);
+}
+
+function checkGeminiResponse(data: Part, candidate: Part): void {
+  const error = data.error as Part | undefined;
+  if (error) throw new Error("Gemini API stream error (" + String(error.status || error.code || "unknown").slice(0, 80) + ")");
+  const blocked = (data.promptFeedback as Part | undefined)?.blockReason;
+  if (blocked && blocked !== "BLOCK_REASON_UNSPECIFIED") throw new Error("Gemini prompt blocked (" + String(blocked).slice(0, 80) + ")");
+  const finish = candidate.finishReason;
+  if (finish && !["STOP","MAX_TOKENS","FINISH_REASON_UNSPECIFIED"].includes(String(finish))) {
+    throw new Error("Gemini generation stopped (" + String(finish).slice(0, 80) + "). No tools executed.");
+  }
 }
 
 export class GeminiProvider implements Provider {
@@ -230,24 +281,21 @@ export class GeminiProvider implements Provider {
 
   private toContents(messages: ChatMessage[]): Array<Record<string, unknown>> {
     const out: Array<Record<string, unknown>> = [];
-    for (const m of messages) {
-      if (m.role === "system") continue; // systemInstruction
+    let calls: ParsedToolCall[] = [];
+    for (let i = 0; i < messages.length; i++) {
+      const m = messages[i];
+      if (m.role === "system") continue;
       if (m.role === "tool") {
-        const observed = geminiContent(m, this.capabilities().vision);
-        const resultText = observed.filter(part => typeof part.text === "string").map(part => part.text).join("\n");
-        let response: unknown = {};
-        try {
-          response = JSON.parse(resultText);
-        } catch {
-          response = { result: resultText };
-        }
-        out.push({
-          role: "user",
-          parts: [{ functionResponse: { name: m.name ?? "tool", response } },
-            ...observed.filter(part => !!part.inlineData)],
-        });
+        const batch = [m];
+        while (messages[i + 1]?.role === "tool") batch.push(messages[++i]);
+        const prior = out.at(-1);
+        const model = prior?.role === "model" ? prior.parts as Part[] : [];
+        const nestedMedia = /^gemini-(?:3|4)(?:[.-]|$)/i.test(this.config.model);
+        out.push({ role: "user", parts: responseParts(batch, model, calls, this.capabilities().vision, nestedMedia) });
+        calls = [];
         continue;
       }
+      calls = m.role === "assistant" ? m.toolCalls || [] : [];
       if (m.role === "user" && (m.parts?.length || m.attachments?.length)) {
         out.push({ role: "user", parts: geminiContent(m, this.capabilities().vision) });
         continue;
@@ -262,20 +310,23 @@ export class GeminiProvider implements Provider {
           const native = stored.type === "opaque"
             ? stored.value
             : stored.providerMeta;
-          if (native && typeof native === "object" && !Array.isArray(native)) {
+          // A copied conversation may contain Claude/OpenAI content blocks.
+          // Keep foreign signatures out of this API and replay the neutral call.
+          if (native && typeof native === "object" && !Array.isArray(native) && !("type" in native) &&
+              (stored.type === "opaque" || "functionCall" in native || "text" in native ||
+               "inlineData" in native || "fileData" in native)) {
             parts.push({ ...(native as Part) });
             continue;
           }
-          if (stored.type === "reasoning" && stored.text) {
-            parts.push({ text: stored.text, thought: true });
-          } else if (stored.type === "text" && stored.text) {
+          if (stored.type === "text" && stored.text) {
             parts.push({ text: stored.text });
           } else if (stored.type === "tool_call") {
             const part: Part = {
-              functionCall: { name: stored.call.name, args: stored.call.arguments },
+              functionCall: replayCall(stored.call),
             };
             const sig = stored.call.meta?.thoughtSignature;
             if (typeof sig === "string" && sig) part.thoughtSignature = sig;
+            else if (!parts.some(p => p.functionCall)) part.thoughtSignature = SKIP_THOUGHT_SIGNATURE;
             parts.push(part);
           }
         }
@@ -298,7 +349,7 @@ export class GeminiProvider implements Provider {
       }
       if (m.role === "assistant" && m.toolCalls?.length && !replayedCalls) {
         m.toolCalls.forEach((tc, i) => {
-          const part: Part = { functionCall: { name: tc.name, args: tc.arguments } };
+          const part: Part = { functionCall: replayCall(tc) };
           const sig = tc.meta?.thoughtSignature;
           if (typeof sig === "string" && sig) {
             part.thoughtSignature = sig;
@@ -309,7 +360,7 @@ export class GeminiProvider implements Provider {
           parts.push(part);
         });
       }
-      out.push({ role: m.role === "assistant" ? "model" : "user", parts });
+      if (parts.length) out.push({ role: m.role === "assistant" ? "model" : "user", parts });
     }
     return out;
   }
@@ -410,26 +461,36 @@ export class GeminiProvider implements Provider {
     return structured ? { ...result, structured } : result;
   }
 
-  private fromResponse(data: Record<string, unknown>, tools: ToolSpec[], native: boolean): ChatResult {
+  private fromResponse(data: Record<string, unknown>, tools: ToolSpec[], native: boolean, streamed = false): ChatResult {
     const candidate = (data.candidates as Array<Record<string, unknown>>)?.[0] ?? {};
+    checkGeminiResponse(data, candidate);
     const parts = ((candidate.content as Record<string, unknown>)?.parts ?? []) as Part[];
     // Skip thought-only parts for the user-visible text; keep non-thought text.
     const text = parts
       .filter((p) => typeof p.text === "string" && p.thought !== true)
       .map((p) => String(p.text))
       .join("");
-    let toolCalls: ParsedToolCall[] = parts
-      .map((p, i) => toolCallFromPart(p, `call_${i}`))
-      .filter((tc): tc is ParsedToolCall => tc !== null);
-    // Orphan thoughtSignature on a non-FC part → attach to first FC (Gemini 2.5).
-    if (toolCalls.length && !toolCalls[0].meta?.thoughtSignature) {
-      const orphan = parts.map(partThoughtSignature).find((s) => !!s);
-      if (orphan) {
-        toolCalls = toolCalls.map((tc, i) =>
-          i === 0 ? { ...tc, meta: { ...tc.meta, thoughtSignature: orphan } } : tc,
-        );
+    const byIndex = new Map<number, ParsedToolCall>();
+    const ids = new Set<string>();
+    const capped = candidate.finishReason === "MAX_TOKENS";
+    const interrupted = streamed && !capped && candidate.finishReason !== "STOP";
+    let clippedHeader = false;
+    for (const [index, part] of parts.entries()) {
+      const fc = part.functionCall as Part | undefined;
+      if ((capped || interrupted) && fc && (!fc.name || fc.partialArgs != null || fc.willContinue ||
+          (typeof fc.id === "string" && ids.has(fc.id)))) {
+        // There is no complete call to replay. Preserve the cap and the
+        // failed action signal even if it ended before the function name.
+        clippedHeader = true;
+        continue;
       }
+      const call = toolCallFromPart(part, "call_" + index, tools);
+      if (!call) continue;
+      if (ids.has(call.id)) throw new Error("Gemini returned duplicate function call IDs. No tools executed.");
+      ids.add(call.id);
+      byIndex.set(index, call);
     }
+    const toolCalls = [...byIndex.values()];
     const usageMeta = (data.usageMetadata ?? {}) as Record<string, number>;
     const reasoningParts = parts.filter((part) => typeof part.text === "string" && part.thought === true);
     const reasoningText = reasoningParts.map((part) => String(part.text)).join("");
@@ -442,24 +503,38 @@ export class GeminiProvider implements Provider {
       parts: parts.map((part, index): ChatContentPart => {
         if (typeof part.text === "string" && part.thought === true) return { type: "reasoning", text: part.text, providerMeta: part };
         if (typeof part.text === "string") return { type: "text", text: part.text, providerMeta: part };
-        const call = toolCalls.find((candidate) => candidate.id === `call_${index}`) || toolCallFromPart(part, `call_${index}`);
+        const call = byIndex.get(index);
         if (call) {
-          const signature = call.meta?.thoughtSignature;
-          const nativePart = typeof signature === "string" && signature
-            ? { ...part, thoughtSignature: signature }
-            : part;
+          // A signature belongs only to its original Part, even when that
+          // Part contains empty text. Never copy a sibling signature here.
+          const fc = part.functionCall as Part;
+          const nativePart = call.argumentError || typeof fc.args === "string"
+            ? { ...part, functionCall: { ...fc, args: call.arguments } } : part;
           return { type: "tool_call", call, providerMeta: nativePart };
         }
         return { type: "opaque", value: part };
       }),
-      providerMeta: candidate,
-      raw: data,
+      providerMeta: { ...candidate, ...(candidate.finishReason ? { finish_reason: candidate.finishReason } : {}) },
+      raw: { ...data, ...(candidate.finishReason ? { finish_reason: candidate.finishReason } : {}) },
     };
     if (!native && tools.length) {
       const parsed = parseToolCalls(text, tools.map((t) => t.name));
       result.text = parsed.residual;
       result.toolCalls = parsed.calls;
       result.textToolParse = { attempted: parsed.attempted, parseFailures: parsed.parseFailures };
+    }
+    if (interrupted && !result.toolCalls.length) {
+      throw Object.assign(new Error("Gemini stream ended before finishReason. No tools executed."),
+        { code: "CLASP_INCOMPLETE_STREAM" });
+    }
+    if ((result.toolCalls.length || clippedHeader) && (capped || interrupted)) {
+      result.providerMeta = { ...candidate, finish_reason: capped ? "MAX_TOKENS" : "incomplete", incompleteToolCalls: true };
+      for (const call of result.toolCalls) {
+        call.argumentError ??= {
+          message: "Gemini did not complete this tool turn (" + String(candidate.finishReason || "stream ended before finishReason") + ")",
+          raw: JSON.stringify(call.arguments),
+        };
+      }
     }
     return result;
   }
@@ -484,13 +559,9 @@ export class GeminiProvider implements Provider {
     opts?: ChatOpts,
   ): AsyncIterable<StreamEvent> {
     const { body, native, structured } = this.buildBody(messages, tools, opts);
-    let text = "";
-    let reasoningText = "";
-    const contentParts: ChatContentPart[] = [];
-    const toolCalls: ParsedToolCall[] = [];
-    let orphanSignature: string | undefined;
-    let providerMeta: Record<string, unknown> | undefined;
-    let usage = { prompt: 0, completion: 0 };
+    const parts: Part[] = [];
+    let metadata: Part = {};
+    let usageMetadata: Part | undefined;
     for await (const chunk of postSse(
       this.endpoint("streamGenerateContent", true),
       {},
@@ -498,79 +569,32 @@ export class GeminiProvider implements Provider {
       opts?.signal,
       opts?.timeoutMs,
     )) {
-      const data = chunk as Record<string, unknown>;
-      const usageMeta = data.usageMetadata as Record<string, number> | undefined;
-      if (usageMeta) {
-        usage = geminiUsageFromMeta(usageMeta);
-      }
-      const candidate = (data.candidates as Array<Record<string, unknown>>)?.[0];
-      if (candidate) providerMeta = { ...candidate };
-      const parts = ((candidate?.content as Record<string, unknown>)?.parts ?? []) as Part[];
-      for (const p of parts) {
-        const sig = partThoughtSignature(p);
-        if (sig && !orphanSignature) orphanSignature = sig;
-        if (typeof p.text === "string" && p.text && p.thought !== true) {
-          text += p.text;
-          contentParts.push({ type: "text", text: p.text, providerMeta: { ...p } });
-          yield { type: "token", text: p.text };
-        } else if (typeof p.text === "string" && p.text && p.thought === true) {
-          reasoningText += p.text;
-          contentParts.push({ type: "reasoning", text: p.text, providerMeta: { ...p } });
-          yield { type: "reasoning", text: p.text };
-        } else if (p.functionCall) {
-          const tc = toolCallFromPart(p, `call_${toolCalls.length}`);
-          if (tc) {
-            toolCalls.push(tc);
-            contentParts.push({ type: "tool_call", call: tc, providerMeta: { ...p } });
-            yield { type: "tool_progress", id: tc.id, name: tc.name, argumentCharacters: JSON.stringify(tc.arguments).length };
-          }
-        } else {
-          contentParts.push({ type: "opaque", value: { ...p } });
+      const data = chunk as Part;
+      if (data.usageMetadata) usageMetadata = data.usageMetadata as Part;
+      const candidate = (data.candidates as Part[] | undefined)?.[0] ?? {};
+      checkGeminiResponse(data, candidate);
+      const { content, ...meta } = candidate;
+      metadata = { ...metadata, ...meta };
+      for (const part of ((content as Part | undefined)?.parts ?? []) as Part[]) {
+        const index = parts.push(part) - 1;
+        if (typeof part.text === "string" && part.text) {
+          yield { type: part.thought === true ? "reasoning" : "token", text: part.text };
+        } else if (part.functionCall) {
+          const fc = part.functionCall as Part;
+          const id = typeof fc.id === "string" && fc.id.trim() ? fc.id : "call_" + index;
+          yield { type: "tool_progress", id, name: String(fc.name ?? ""),
+            argumentCharacters: JSON.stringify(fc.args ?? {}).length };
         }
       }
     }
-    if (toolCalls.length && orphanSignature && !toolCalls[0].meta?.thoughtSignature) {
-      toolCalls[0] = {
-        ...toolCalls[0],
-        meta: { ...toolCalls[0].meta, thoughtSignature: orphanSignature },
-      };
-      const firstPart = contentParts.findIndex((part) => part.type === "tool_call");
-      if (firstPart >= 0) {
-        const stored = contentParts[firstPart];
-        if (stored.type === "tool_call") {
-          const native = stored.providerMeta && typeof stored.providerMeta === "object"
-            ? stored.providerMeta as Part
-            : {};
-          contentParts[firstPart] = {
-            ...stored,
-            call: toolCalls[0],
-            providerMeta: { ...native, thoughtSignature: orphanSignature },
-          };
-        }
-      }
-    }
-    let result: ChatResult = {
-      text,
-      toolCalls: toolCalls.filter((tc) => tc.name),
-      usage,
-      reasoningText: reasoningText || undefined,
-      reasoningMeta: reasoningText
-        ? contentParts
-            .filter((part) => part.type === "reasoning")
-            .map((part) => part.providerMeta)
-        : undefined,
-      parts: contentParts,
-      providerMeta,
-    };
-    if (!native && tools.length) {
-      const parsed = parseToolCalls(text, tools.map((t) => t.name));
-      result.text = parsed.residual;
-      result.toolCalls = parsed.calls;
-      result.textToolParse = { attempted: parsed.attempted, parseFailures: parsed.parseFailures };
-    }
+    // Parse once after the terminal event, using the same ordered Part mapping
+    // and ID rules as non-streaming requests.
+    let result = this.fromResponse({
+      candidates: [{ ...metadata, content: { role: "model", parts } }], usageMetadata,
+    }, tools, native, true);
     // Empty stream after tool turns is a known Gemini thinking/stream failure —
     // retry once with non-stream generateContent (real call, not a mock).
-    if (!result.text.trim() && result.toolCalls.length === 0) {
+    if (!result.text.trim() && result.toolCalls.length === 0 && metadata.finishReason !== "MAX_TOKENS" && !opts?.signal?.aborted) {
       // The retry is its own generateContent request and carries its own report;
       // only a result that has none takes this stream's.
       result = await this.chat(messages, tools, opts);

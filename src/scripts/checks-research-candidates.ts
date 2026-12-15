@@ -9,7 +9,7 @@
  * `deepExternalResearchDone`, `researchWalkCompleted`, per-tool counts) and `grep` for
  * `never opened|unopened|snippet-only` returned NOTHING anywhere in `src/core`. So a run can take eight
  * candidates from one search, open two, and finish while its receipt implies the search was the
- * research — the shape `run_mukzppg6_9pfm66` was measured in.
+ * research — the shape `run_example_75b74c` was measured in.
  *
  * WHAT THIS MEASURES
  *
@@ -783,7 +783,10 @@ async function runResearchCandidatesCheckBody(checkFn: CheckFn): Promise<void> {
   // `const observeCandidates = (observation: {` is the definition, so the call syntax appears once.
   const feedCalls = (loopSrc.match(/observeCandidates\(\{/g) || []).length;
   const rowAt = loopSrc.indexOf('ledger.append("research.candidates"');
-  const craftRowAt = loopSrc.indexOf('ledger.append("craft.render-evidence"');
+  // Render evidence is now emitted inside reviewCraftAtBoundary, shared with pre-finish checks.
+  // The actual terminus emits the verdict next to the candidate summary.
+  const craftRowAt = loopSrc.lastIndexOf('ledger.append("craft.verdict"', rowAt);
+  const reviewAt = loopSrc.lastIndexOf("craft = await reviewCraftAtBoundary(", craftRowAt);
   checkFn(
     "(h) the loop feeds the ledger from tool results and appends the row at the terminus beside the craft rows",
     feedAt > -1 &&
@@ -791,8 +794,9 @@ async function runResearchCandidatesCheckBody(checkFn: CheckFn): Promise<void> {
       feedCalls === 1 &&
       /data: toolResult\.data,\s*\n\s*ok: toolResult\.ok,/.test(loopSrc) &&
       rowAt > -1 &&
-      craftRowAt > -1 &&
-      Math.abs(rowAt - craftRowAt) < 4_000 &&
+      loopSrc.includes('ledger.append("craft.render-evidence"') &&
+      reviewAt > -1 && reviewAt < craftRowAt && craftRowAt < rowAt &&
+      rowAt - reviewAt < 4_000 &&
       /openedBy: "research"/.test(loopSrc) &&
       /researchCandidates: result\.researchCandidates\.summary/.test(loopSrc),
     JSON.stringify({ feedCalls, rowAt, craftRowAt, distance: Math.abs(rowAt - craftRowAt) }),

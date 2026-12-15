@@ -40,6 +40,11 @@ function isExceptionText(text: string): boolean {
 /** Script injected early so load-time throws surface as console.error. */
 export const RUNTIME_PROBE_BOOTSTRAP = `(() => {
   try {
+    // Continued interactions use the same document. Install the bridge once
+    // per Window, even when browse_page acquires this session many times.
+    const installed = Symbol.for("clasp.runtime-probe.v1");
+    if (window[installed]) return;
+    Object.defineProperty(window, installed, { value: true });
     window.addEventListener("error", (e) => {
       console.error("[uncaught]", e.message || "error", e.filename || "", e.lineno || "");
     });
@@ -79,14 +84,15 @@ export function attachRuntimeProbe(win: BrowserWindow): {
   let failedLoadCount = 0;
 
   const push = (msg: RuntimeProbeMessage) => {
-    const text = normalizeText(msg.text);
+    // Counts keep advancing after the sample fills. Extra unique page
+    // messages must not grow the deduplication set for the rest of the call.
+    if (messages.length >= MAX_MESSAGES) return;
+    const text = msg.text;
     if (!text) return;
     const key = `${msg.kind}:${text}`;
     if (seen.has(key)) return;
     seen.add(key);
-    if (messages.length < MAX_MESSAGES) {
-      messages.push({ ...msg, text });
-    }
+    messages.push(msg);
   };
 
   const onConsole = (
@@ -96,8 +102,6 @@ export function attachRuntimeProbe(win: BrowserWindow): {
     line: number,
     sourceId: string,
   ) => {
-    const text = normalizeText(message);
-    if (!text) return;
     // Count warn (2) and error (3); ignore debug/info noise.
     if (level < 2) return;
     // Filter Electron-internal sandbox/browser-process messages — not page code.
@@ -109,22 +113,17 @@ export function attachRuntimeProbe(win: BrowserWindow): {
     ) {
       return;
     }
+    const text = normalizeText(message);
+    if (!text) return;
     consoleCount += 1;
+    const exception = isExceptionText(text);
+    if (exception) exceptionCount += 1;
+    if (messages.length >= MAX_MESSAGES) return;
     const source =
       sourceId || line
         ? `${sid.slice(0, 120)}${line ? `:${line}` : ""}`
         : undefined;
-    if (isExceptionText(text) || level >= 3) {
-      if (isExceptionText(text)) exceptionCount += 1;
-      push({
-        kind: isExceptionText(text) ? "exception" : "console",
-        level,
-        text,
-        source,
-      });
-    } else {
-      push({ kind: "console", level, text, source });
-    }
+    push({ kind: exception ? "exception" : "console", level, text, source });
   };
 
   const onFailLoad = (
@@ -137,14 +136,16 @@ export function attachRuntimeProbe(win: BrowserWindow): {
     // Ignore aborts / cancels.
     if (errorCode === -3) return;
     failedLoadCount += 1;
+    if (messages.length >= MAX_MESSAGES) return;
     const text = normalizeText(
       `${errorDescription || "load failed"} (${errorCode}) ${validatedURL || ""}`,
     );
     push({ kind: "failed_load", text, source: validatedURL?.slice(0, 160) });
   };
 
-  win.webContents.on("console-message", onConsole);
-  win.webContents.on("did-fail-load", onFailLoad);
+  const contents = win.webContents;
+  contents.on("console-message", onConsole);
+  contents.on("did-fail-load", onFailLoad);
 
   return {
     flush: () => ({
@@ -155,8 +156,8 @@ export function attachRuntimeProbe(win: BrowserWindow): {
     }),
     dispose: () => {
       try {
-        win.webContents.removeListener("console-message", onConsole);
-        win.webContents.removeListener("did-fail-load", onFailLoad);
+        contents.removeListener("console-message", onConsole);
+        contents.removeListener("did-fail-load", onFailLoad);
       } catch {
         /* window may already be destroyed */
       }

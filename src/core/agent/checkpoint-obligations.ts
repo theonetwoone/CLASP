@@ -8,7 +8,7 @@
  * CHECKPOINT carried none. A run whose progress record chose `checkpoint` ended immediately, whatever
  * it still owed.
  *
- * MEASURED, the run this module was written from (`run_mus608uu_ilkoj9`, the NORDFIX redesign,
+ * MEASURED, the run this module was written from (`run_example_7c0b7c`, a redesign task,
  * 2026-10-03, 13.5 minutes, 36 model calls, 2.24 M billed prompt tokens):
  *
  *   · the terminal event was `incomplete` / "Resumable model-owned checkpoint: … search is

@@ -6,12 +6,16 @@ import { ProviderConfig, isLocalLoopbackBaseUrl } from "../config";
 import { chatCompletionContent, openAIContent } from "./content";
 import { normalizeReasoningConfig, type ReasoningConfig } from "../kernel/contracts";
 import { getJson, HttpError, postJson, postSse, withRetry } from "./http";
-import { renderToolsPrompt, resolveToolCallsFromResponse } from "./toolparse";
+import {
+  collectToolDelta, foreignChatMetadata, guardToolBatch, parseNativeToolArguments, rejectsNativeToolTransport,
+  renderToolsPrompt, resolveToolCallsFromResponse,
+} from "./toolparse";
 import { resolveNativeReasoning } from "./reasoning";
 import {
   buildConstraintReport,
   decideJsonEnvelope,
   decideStrictTools,
+  isOfficialEndpoint,
   openAiResponseFormat,
   resolveStructuredOutput,
   type StructuredConstraintReport,
@@ -67,6 +71,9 @@ export const REASONING_NOT_RETAINED =
   "host: no model reasoning was retained for this turn (compacted or resumed transcript); the turn's content and its tool result are the evidence.";
 
 function messageReasoning(message: ChatMessage): string {
+  if (foreignChatMetadata(message)) return "";
+  const saved = message.reasoningMeta as {reasoning_content?: unknown} | undefined;
+  if (typeof saved?.reasoning_content === "string" && saved.reasoning_content) return saved.reasoning_content;
   if (message.reasoningText) return message.reasoningText;
   const meta = message.providerMeta;
   if (meta && typeof meta === "object" && !Array.isArray(meta)) {
@@ -77,18 +84,7 @@ function messageReasoning(message: ChatMessage): string {
 }
 
 export function parseDeepSeekToolCall(id: string, name: string, raw: unknown, toolCall?: Record<string, unknown>): ParsedToolCall {
-  const rawText = String(raw ?? "{}");
-  try {
-    const value = JSON.parse(rawText) as unknown;
-    if (!value || typeof value !== "object" || Array.isArray(value)) {
-      throw new Error("arguments must be an object");
-    }
-    return { id, name, arguments: value as Record<string, unknown>, meta: { provider: "deepseek", toolTransport: "native", ...(toolCall ? { toolCall } : {}) } };
-  } catch (err) {
-    const message = `DeepSeek returned invalid JSON arguments for tool ${JSON.stringify(name)}: ${err instanceof Error ? err.message : String(err)}`;
-    return { id, name, arguments: {}, argumentError: { message, raw: rawText },
-      meta: { provider: "deepseek", toolTransport: "native", ...(toolCall ? { toolCall } : {}) } };
-  }
+  return parseNativeToolArguments({provider:"DeepSeek", id,name,raw,meta:{provider:"deepseek",...(toolCall ? {toolCall} : {})}});
 }
 
 function parseNativeCalls(raw: unknown): ParsedToolCall[] {
@@ -100,7 +96,6 @@ function parseNativeCalls(raw: unknown): ParsedToolCall[] {
       ? tc.function as Record<string, unknown>
       : {};
     const name = String(fn.name || "");
-    if (!name) return;
     calls.push(parseDeepSeekToolCall(String(tc.id || `call_${index}`), name, fn.arguments, tc));
   });
   return calls;
@@ -170,7 +165,7 @@ export class DeepSeekProvider implements Provider {
   capabilities(): ProviderCapabilities {
     return {
       streaming: true,
-      nativeTools: true,
+      nativeTools: this.useNativeTools(),
       vision: isVisionModel(this.config.model) && this.config.vision !== false,
       contextWindow: this.config.contextWindow ?? 1_000_000,
       maxOutputTokens: 384_000,
@@ -243,7 +238,15 @@ export class DeepSeekProvider implements Provider {
         : {};
       const content: DeepSeekMessage["content"] = openAIContent(message, this.capabilities().vision);
 
-      const out: DeepSeekMessage = { ...opaque, role: message.role, content };
+      // Response diagnostics and opaque fields from other services are not
+      // Chat Completions message fields. Reasoning is replayed explicitly.
+      const out: DeepSeekMessage = {
+        ...(isOfficialEndpoint(this.name, this.config.baseUrl) || foreignChatMetadata(message) ? {} : opaque), role: message.role, content,
+      };
+      delete out.tool_calls;
+      delete out.finish_reason;
+      delete out.incompleteToolCalls;
+      delete out.requested_max_tokens;
       // DeepSeek requires complete reasoning_content replay on every subsequent
       // request that carries tools, including assistant turns without calls.
       const reasoning = messageReasoning(message);
@@ -370,6 +373,9 @@ export class DeepSeekProvider implements Provider {
     const choice = Array.isArray(data.choices)
       ? (data.choices[0] || {}) as Record<string, unknown>
       : {};
+    if (data.error || choice.error || ["error","content_filter"].includes(String(choice.finish_reason))) {
+      throw new Error("DeepSeek reported a failed or filtered response. No calls were dispatched.");
+    }
     if (choice.finish_reason === "insufficient_system_resource") {
       throw new Error("DeepSeek could not complete the request because provider capacity was insufficient. Retry later.");
     }
@@ -380,16 +386,20 @@ export class DeepSeekProvider implements Provider {
     const reasoning = typeof message.reasoning_content === "string"
       ? message.reasoning_content
       : "";
-    const nativeCalls = parseNativeCalls(message.tool_calls).map(call => withCallDiagnostics(call, choice.finish_reason, maxTokens));
+    const nativeCalls = guardToolBatch(parseNativeCalls(message.tool_calls),choice.finish_reason)
+      .map(call => withCallDiagnostics(call, choice.finish_reason, maxTokens));
     const resolved = resolveToolCallsFromResponse({
+      allowReasoningCalls: false,
       content,
       reasoningText: reasoning,
       nativeCalls,
-      toolNames: nativeCalls.length && native ? [] : tools.map((tool) => tool.name),
+      toolNames: native && (nativeCalls.length || isOfficialEndpoint(this.name,this.config.baseUrl)) ? [] : tools.map((tool) => tool.name),
     });
+    const toolCalls = nativeCalls.length ? nativeCalls : guardToolBatch(resolved.toolCalls, choice.finish_reason);
     return {
       text: resolved.text,
-      toolCalls: nativeCalls.length ? nativeCalls : resolved.toolCalls,
+      toolCalls,
+      toolTransport: toolCalls.length ? (nativeCalls.length ? "native" : "text") : undefined,
       reasoningText: resolved.reasoningText || undefined,
       reasoningMeta: reasoning ? { reasoning_content: reasoning } : undefined,
       usage: parseUsage(data.usage),
@@ -397,17 +407,18 @@ export class DeepSeekProvider implements Provider {
       parts: resultParts(
         resolved.text,
         resolved.reasoningText,
-        nativeCalls.length ? nativeCalls : resolved.toolCalls,
+        toolCalls,
         message,
       ),
-      providerMeta: message,
+      providerMeta: { ...message, finish_reason: choice.finish_reason || null,
+        ...(toolCalls.length && ["length","max_tokens","max_output_tokens","incomplete"].includes(String(choice.finish_reason))
+          ? { incompleteToolCalls: true } : {}) },
       raw: data,
     };
   }
 
   private static isToolRejection(error: unknown): boolean {
-    return error instanceof HttpError && error.status >= 400 && error.status < 500 &&
-      /tool|function|schema/i.test(error.body);
+    return error instanceof HttpError && rejectsNativeToolTransport(error.status,error.body);
   }
 
   /**
@@ -443,7 +454,7 @@ export class DeepSeekProvider implements Provider {
           request.structured,
         );
       } catch (error) {
-        if (request.native && this.config.toolMode === "auto" && DeepSeekProvider.isToolRejection(error)) {
+        if (request.native && this.config.toolMode !== "native" && DeepSeekProvider.isToolRejection(error)) {
           this.textModeForced = true;
           const fallback = this.buildBody(messages, tools, opts, false);
           const raw = await postJson(
@@ -497,6 +508,7 @@ export class DeepSeekProvider implements Provider {
     const pending = new Map<number, { id: string; name: string; arguments: string }>();
     let consumed = false;
     let completed = false;
+    let done = false;
     /** One bounded repair retry for a reasoning-replay refusal (never a loop). */
     let reasoningRepaired = false;
 
@@ -508,6 +520,7 @@ export class DeepSeekProvider implements Provider {
           request.body,
           opts?.signal,
           opts?.timeoutMs,
+          () => { done = true; },
         )) {
           const data = chunk && typeof chunk === "object" ? chunk as Record<string, unknown> : {};
           if (typeof data.__sseComment === "string") {
@@ -518,8 +531,11 @@ export class DeepSeekProvider implements Provider {
           const choice = Array.isArray(data.choices)
             ? (data.choices[0] || {}) as Record<string, unknown>
             : null;
+          if (data.error || choice?.error || ["error","content_filter"].includes(String(choice?.finish_reason))) {
+            throw new Error("DeepSeek reported a failed or filtered stream. No calls were dispatched.");
+          }
           if (!choice) continue;
-          if (choice.finish_reason) finishReason = String(choice.finish_reason);
+          if (typeof choice.finish_reason === "string" && choice.finish_reason.trim()) finishReason = choice.finish_reason.trim();
           const delta = choice.delta && typeof choice.delta === "object"
             ? choice.delta as Record<string, unknown>
             : {};
@@ -538,16 +554,11 @@ export class DeepSeekProvider implements Provider {
           }
           if (Array.isArray(delta.tool_calls)) {
             consumed = true;
-            for (const rawCall of delta.tool_calls as Array<Record<string, unknown>>) {
-              const index = Number(rawCall.index) || 0;
-              const slot = pending.get(index) || { id: "", name: "", arguments: "" };
-              if (rawCall.id) slot.id = String(rawCall.id);
+            for (const [pos, rawCall] of (delta.tool_calls as Array<Record<string, unknown>>).entries()) {
+              const {index,slot} = collectToolDelta(pending,rawCall,pos,delta.tool_calls.length);
               const fn = rawCall.function && typeof rawCall.function === "object"
                 ? rawCall.function as Record<string, unknown>
                 : {};
-              if (fn.name) slot.name += String(fn.name);
-              if (fn.arguments) slot.arguments += String(fn.arguments);
-              pending.set(index, slot);
               if (rawCall.id || fn.name || fn.arguments) {
                 yield { type: "tool_progress", id: slot.id || `call_${index}`, name: slot.name, argumentCharacters: slot.arguments.length };
               }
@@ -556,7 +567,7 @@ export class DeepSeekProvider implements Provider {
         }
         completed = true;
       } catch (error) {
-        if (request.native && !consumed && this.config.toolMode === "auto" && DeepSeekProvider.isToolRejection(error)) {
+        if (request.native && !consumed && this.config.toolMode !== "native" && DeepSeekProvider.isToolRejection(error)) {
           this.textModeForced = true;
           yield* this.streamChat(messages, tools, opts);
           return;
@@ -578,28 +589,37 @@ export class DeepSeekProvider implements Provider {
     if (finishReason === "insufficient_system_resource") {
       throw new Error("DeepSeek stopped because provider capacity was insufficient. Retry later.");
     }
-    const nativeCalls = [...pending.entries()]
+    if (!done && !finishReason) {
+      throw Object.assign(new Error("DeepSeek stream ended before the terminal event. No calls were dispatched."),
+        { code: "CLASP_INCOMPLETE_STREAM" });
+    }
+    const nativeCalls = guardToolBatch([...pending.entries()]
       .sort((a, b) => a[0] - b[0])
-      .map(([index, call]) => withCallDiagnostics(parseDeepSeekToolCall(call.id || `call_${index}`, call.name, call.arguments), finishReason, request.body.max_tokens))
-      .filter((call) => call.name);
+      .map(([index, call]) => parseDeepSeekToolCall(call.id || `call_${index}`, call.name, call.arguments)), finishReason)
+      .map(call => withCallDiagnostics(call, finishReason, request.body.max_tokens));
     const resolved = resolveToolCallsFromResponse({
+      allowReasoningCalls: false,
       content: text,
       reasoningText,
       nativeCalls,
-      toolNames: nativeCalls.length && request.native ? [] : tools.map((tool) => tool.name),
+      toolNames: request.native && (nativeCalls.length || isOfficialEndpoint(this.name,this.config.baseUrl)) ? [] : tools.map((tool) => tool.name),
     });
-    const toolCalls = nativeCalls.length ? nativeCalls : resolved.toolCalls;
+    const toolCalls = nativeCalls.length ? nativeCalls : guardToolBatch(resolved.toolCalls, finishReason);
     yield {
       type: "result",
       result: DeepSeekProvider.withStructured({
         text: resolved.text,
         toolCalls,
+        toolTransport: toolCalls.length ? (nativeCalls.length ? "native" : "text") : undefined,
         reasoningText: resolved.reasoningText || undefined,
         reasoningMeta: reasoningText ? { reasoning_content: reasoningText } : undefined,
         usage,
         textToolParse: nativeCalls.length ? undefined : resolved.textToolParse,
         parts: resultParts(resolved.text, resolved.reasoningText, toolCalls, opaque),
-        providerMeta: { ...opaque, finish_reason: finishReason || null, requested_max_tokens: request.body.max_tokens, reasoning_content: reasoningText || undefined },
+        providerMeta: { ...opaque, finish_reason: finishReason || null, requested_max_tokens: request.body.max_tokens,
+          reasoning_content: reasoningText || undefined,
+          ...(toolCalls.length && ["length","max_tokens","max_output_tokens","incomplete"].includes(finishReason)
+            ? { incompleteToolCalls: true } : {}) },
       }, request.structured),
     };
   }

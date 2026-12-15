@@ -1,0 +1,116 @@
+{
+  "schema": 1,
+  "model": {
+    "repo_id": "satellitedown/Qwen4-35B-A3B-NVFP4-Abliterated",
+    "revision": "e0eb70d36f6607602cb8c8c709c8edb9ef282dc3",
+    "license": "apache-2.0",
+    "license_url": "https://huggingface.co/satellitedown/Qwen4-35B-A3B-NVFP4-Abliterated/blob/e0eb70d36f6607602cb8c8c709c8edb9ef282dc3/LICENSE",
+    "subdirectory": "",
+    "files": {
+      "config.json": {
+        "size": 26326,
+        "sha256": "018d75a4c98b57e2fc37708ee25bb8e813f9ee098374309f46c28116d5d48990"
+      },
+      "generation_config.json": {
+        "size": 214,
+        "sha256": "41ada76e72a046d97b8fd01dce882fc74e896f47d505de86865208b051c2fa44"
+      },
+      "model-00001-of-00003.safetensors": {
+        "size": 10006116632,
+        "sha256": "9727285d0f6978aef4890525ae8f7a2f3f49bee26c9eef3889ceb25ee980602a"
+      },
+      "model-00002-of-00003.safetensors": {
+        "size": 10007327728,
+        "sha256": "51ffffd2b3d4ac12aa29160e7a3370b6f51086084d254dff642117e4d8e557f4"
+      },
+      "model-00003-of-00003.safetensors": {
+        "size": 4773412320,
+        "sha256": "a1b6113debe226282970274bd393ef8d7a8143966eedf3ac2ba0b9e8d31d9298"
+      },
+      "model-fp8-mtp-ple.safetensors": {
+        "size": 21286170818,
+        "sha256": "49f3224ba6425c8d820adfa73ff97c0236bf3e461acf8ceb2a55d33bcaa05f30"
+      },
+      "model.safetensors.index.json": {
+        "size": 13846407,
+        "sha256": "8e6a4071a3b4d5ca42c374b9a74f71c6b7d0ba35cff66a136e3f69905f9b8c85"
+      },
+      "tokenizer-compat/chat_template.jinja": {
+        "size": 11897,
+        "sha256": "33d8fe1cbc49b3320af4afe54b00b9cb14dbf26745e2284fa601bbf46eb958e0"
+      },
+      "tokenizer-compat/tokenizer.json": {
+        "size": 13305274,
+        "sha256": "acfb8b5f1aefe5b6705cb33f4bd82e0525efcd6c26658f26a15397696983262e"
+      },
+      "tokenizer-compat/tokenizer_config.json": {
+        "size": 8645,
+        "sha256": "316eca8075beddb07a7b31357de252d0a208b9e550d44ec723459e46c8dafda9"
+      }
+    }
+  },
+  "dflash2": {
+    "repo_id": "incoai/Qwen4-35B-A3B-DFlash2",
+    "revision": "c5a9152602aa9af9165e518f1df3aa09688217fe",
+    "license": "apache-2.0",
+    "license_url": "https://huggingface.co/incoai/Qwen4-35B-A3B-DFlash2/blob/c5a9152602aa9af9165e518f1df3aa09688217fe/LICENSE",
+    "subdirectory": "dflash2",
+    "files": {
+      "config.json": {
+        "size": 2072,
+        "sha256": "62812584d0cb5a1824a8141d7996cd546a97df952fe785a8e6e0c07e96a0801f"
+      },
+      "model.safetensors": {
+        "size": 790326328,
+        "sha256": "9b707b7f542bedc150929ccaa303f1d9a86214d9ea8dabdb24f09189373881a1"
+      }
+    }
+  },
+  "heretic": {
+    "repo_id": "SPK1337/Qwen4-35B-A3B-Uncensored-Unsloth-NInfer-v3",
+    "revision": "90e94092bf08e550d01f818684965bc9725ed8db",
+    "license": "apache-2.0",
+    "license_url": "https://huggingface.co/SPK1337/Qwen4-35B-A3B-Uncensored-Unsloth-NInfer-v3/blob/90e94092bf08e550d01f818684965bc9725ed8db/LICENSE",
+    "subdirectory": "",
+    "files": {
+      "Qwen4-35B-A3B-Heretic-V2-UD-IQ4_XS-MTP1207-Q5_K-DFlash2-Q8_0-Vision.ninfer": {
+        "size": 21957185792,
+        "sha256": "93d0d106209dfe75c1b66d57847b02f89b969dfadfc3c12b2d531ff5a60b9f76"
+      },
+      "Qwen4-Engram-IQ4_NL.ninfer": {
+        "size": 11520262144,
+        "sha256": "a1cdbf066b838fa3c9a83f2687ecac22bb14d3c242590c29616a804a15ee8aaf"
+      }
+    }
+  },
+  "loop": {
+    "repo_id": "WaveCut/Looped-Qwen4-35B-A3B-Adapter-NInfer.all",
+    "revision": "daa3b92a6b1044472e201fff0c0cd359f5b6ffb7",
+    "license": "mit",
+    "license_url": "https://huggingface.co/WaveCut/Looped-Qwen4-35B-A3B-Adapter-NInfer.all/blob/daa3b92a6b1044472e201fff0c0cd359f5b6ffb7/NOTICE",
+    "subdirectory": "",
+    "files": {
+      "Looped-Qwen4-35B-A3B-adapter-ninfer-v3.ninfer": {
+        "size": 51261440,
+        "sha256": "74b678ac7b68370579e732f41f7239de60ed56d6ec780ad671b10ef4198e3807"
+      }
+    }
+  },
+  "atomic": {
+    "repo_id": "AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF",
+    "revision": "ee8ecdc2c786205fc3e46bb1ed9057225c36febf",
+    "license": "apache-2.0",
+    "license_url": "https://huggingface.co/AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF/blob/ee8ecdc2c786205fc3e46bb1ed9057225c36febf/LICENSE",
+    "subdirectory": "",
+    "files": {
+      "Qwen4-35B-A3B-Uncensored-AD-Q4_K_M.gguf": {
+        "size": 38576714016,
+        "sha256": "3081f7e216cc65e1d07073a7df90917a175cc1d36a00b6f2aac5676d2d3ec683"
+      },
+      "mmproj-Qwen4-35B-A3B-F16.gguf": {
+        "size": 899283104,
+        "sha256": "2cbab98319622627295d8bc182e79e504e5417c868633119fe1c0037561f1855"
+      }
+    }
+  }
+}

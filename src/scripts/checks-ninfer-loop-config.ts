@@ -264,6 +264,7 @@ export async function runNinferLoopConfigCheck(checkFn: CheckFn): Promise<void> 
         valueOf(baseArgs, "--max-context") === String(65_536) &&
         hasFlag(baseArgs, "--structured-output") &&
         hasFlag(baseArgs, "--vision") &&
+        valueOf(baseArgs, "--vision-max-merged") === "1024" &&
         !hasFlag(baseArgs, "--loop-adapter"),
       JSON.stringify(baseArgs.slice(0, 12)),
     );

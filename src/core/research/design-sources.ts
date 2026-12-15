@@ -1,3 +1,6 @@
+import * as fs from "node:fs";
+import * as path from "node:path";
+
 /**
  * Curated frontend / app-design research routing (from clasp-ide Variated
  * research-sources, itself distilled from deep-research-report.md).
@@ -183,18 +186,94 @@ export const DESIGN_RESEARCH_EXTRA_HOSTS = [
   "framer.com",
 ];
 
+interface VenueHint { host: string; primary: boolean; kinds: string[]; terms: string[] }
+let cachedVenues: VenueHint[] | undefined;
+
+/** Reuse the bundled Design DNA metadata. A match suggests a host, never a
+ * permission, a network request or an observation of that venue. */
+function venueHints(): VenueHint[] {
+  if (cachedVenues) return cachedVenues;
+  const resources = (process as NodeJS.Process & { resourcesPath?: string }).resourcesPath;
+  const roots = [
+    process.env.CLASP_DESIGN_DNA_TOOLS,
+    resources && path.join(resources, "design-dna"),
+    path.resolve(__dirname, "../../../scripts/design-dna"),
+  ];
+  for (const root of roots) {
+    if (!root) continue;
+    try {
+      const { venues } = JSON.parse(fs.readFileSync(path.join(root, "venues.json"), "utf8"));
+      if (!Array.isArray(venues)) continue;
+      const hints: VenueHint[] = [];
+      for (const item of venues) {
+        if (!Array.isArray(item?.kinds) || !Array.isArray(item?.best_for) || !Array.isArray(item?.listings)) continue;
+        const hosts = new Set<string>();
+        for (const listing of item.listings) {
+          if (typeof listing !== "string" || !/^https:\/\//i.test(listing)) continue;
+          const host = normalizeResearchHost(listing);
+          if (host && /^[a-z0-9.-]+\.[a-z]{2,}$/.test(host)) hosts.add(host);
+        }
+        const primary = hosts.values().next().value;
+        for (const host of hosts) hints.push({ host, primary: host === primary, kinds: item.kinds,
+          terms: item.best_for.filter((t: unknown) => typeof t === "string") });
+      }
+      if (hints.length) return cachedVenues = hints;
+    } catch { /* Older or minimal builds still have the in-code curated catalog. */ }
+  }
+  return cachedVenues = [];
+}
+
+const venueKinds: Partial<Record<DesignResearchCategory, string[]>> = {
+  gallery: ["website"], patterns: ["app"], dashboards: ["app"], forms: ["app"],
+  typography: ["typeface"], motion: ["motion", "technique"], ecommerce: ["website", "app"],
+  "design-systems": ["brand"], accessibility: ["technique"],
+};
+
+function normalizedTerms(value: string): string {
+  return " " + value.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim() + " ";
+}
+
+function domainsFor(category: DesignResearchCategory, brief: string): string[] {
+  const defaults = DESIGN_RESEARCH_CATALOG[category]?.domains || [];
+  if (!brief) return defaults;
+  const text = normalizedTerms(brief);
+  const kinds = category === "patterns" && /\b(?:portfolio|landing page|website|homepage)\b/.test(text)
+    ? ["website", "app"] : venueKinds[category] || [];
+  const related = venueHints().flatMap(venue => {
+    if (!venue.kinds.some(kind => kinds.includes(kind))) return [];
+    const matches = venue.terms.filter(term => text.includes(normalizedTerms(term))).length;
+    // A named venue outranks an incidental keyword overlap.
+    const named = text.includes(normalizedTerms(venue.host.split(".")[0]));
+    if (!venue.primary && !named) return [];
+    return matches || named ? [{ host: venue.host, score: matches + (named ? 20 : 0) }] : [];
+  }).sort((a, b) => b.score - a.score);
+  return [...new Set([...related.map(item => item.host), ...defaults])];
+}
+
+/** Interleave categories so that a full gallery bucket cannot consume the
+ * entire prompt budget before product, motion or accessibility sources. */
 export function getDesignResearchDomains(
   categories: DesignResearchCategory[],
   limit = 8,
+  brief = "",
 ): string[] {
-  const ordered = categories.flatMap(
-    (c) => DESIGN_RESEARCH_CATALOG[c]?.domains || [],
-  );
-  return [...new Set(ordered)].slice(0, limit);
+  const buckets = [...new Set(categories)].map(category => domainsFor(category, brief));
+  const selected = new Set<string>();
+  while (selected.size < limit) {
+    const before = selected.size;
+    for (const bucket of buckets) {
+      const next = bucket.find(host => !selected.has(host));
+      if (next) selected.add(next);
+      if (selected.size >= limit) break;
+    }
+    if (before === selected.size) break;
+  }
+  return [...selected];
 }
 
 export function getDesignResearchRoutes(
   categories: DesignResearchCategory[],
+  brief = "",
 ): DesignResearchRoute[] {
   return categories
     .map((category) => {
@@ -204,7 +283,7 @@ export function getDesignResearchRoutes(
         category,
         label: bucket.label,
         reason: bucket.reason,
-        domains: [...bucket.domains],
+        domains: [...domainsFor(category, brief)],
         whenToUse: [...bucket.whenToUse],
         bestFor: [...bucket.bestFor],
       };
@@ -253,6 +332,7 @@ export function allCuratedDesignHosts(): string[] {
     ...new Set([
       ...cats.flatMap((c) => DESIGN_RESEARCH_CATALOG[c].domains),
       ...DESIGN_RESEARCH_EXTRA_HOSTS,
+      ...venueHints().map(venue => venue.host),
     ]),
   ];
 }

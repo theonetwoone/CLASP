@@ -649,6 +649,7 @@ export async function runDeepResearch(opts: {
   const researchOne = async (q: DeepResearchQuestion, index: number, round: number, needId?: string): Promise<number> => {
     const result = await buildResearchBrief({
       question: q.query,
+      designTask: opts.ask,
       urls: index === 0 ? opts.urls : undefined,
       maxHits: Math.max(6, cfg.pagesPerQuestion + 2),
       maxPages: cfg.pagesPerQuestion,

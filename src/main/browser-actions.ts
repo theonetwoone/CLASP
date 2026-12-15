@@ -9,8 +9,9 @@
 // declared DOM fallback otherwise, and a refusal (never a silent skip) when the
 // action cannot run.
 
-import { BrowserWindow } from "electron";
-import { CaptureAction, CaptureActionEvidence } from "../core/tools/registry";
+import { BrowserWindow, NativeImage } from "electron";
+import { previewStep } from "./preview-follow";
+import { CaptureAction, CaptureActionEvidence, InteractionPair } from "../core/tools/registry";
 import { actionIssue, normalizeActionType } from "../core/browser/action-contract";
 
 async function waitForScrollSettle(win: BrowserWindow, maxMs = 1500): Promise<void> {
@@ -88,34 +89,73 @@ async function waitForCondition(
 async function readElementState(
   win: BrowserWindow,
   sel: string,
+  action: CaptureAction,
 ): Promise<Record<string, unknown> | undefined> {
   try {
-    return await win.webContents.executeJavaScript(
-      `(() => {
-        const el = document.querySelector(${JSON.stringify(sel)});
-        if (!el) return { exists: false, inViewport: false, url: location.href };
+    const expected = action.type === "select" ? action.value : action.type === "type" ? action.text : undefined;
+    const code = `(() => {
+        const el = ${sel ? `document.querySelector(${JSON.stringify(sel)})` : "document.activeElement"};
+        const page = {
+          url: location.origin + location.pathname + location.hash,
+          scrollX: Math.round(window.scrollX), scrollY: Math.round(window.scrollY),
+          openDialogs: Array.from(document.querySelectorAll('dialog[open],[role="dialog"]:not([hidden]):not([aria-hidden="true"])'))
+            .filter(node => node.getClientRects().length && getComputedStyle(node).visibility !== 'hidden' && Number(getComputedStyle(node).opacity) > 0).length,
+          openDetails: document.querySelectorAll('details[open]').length,
+        };
+        if (!el) return { ...page, exists: false, inViewport: false };
         const r = el.getBoundingClientRect();
         const cs = window.getComputedStyle(el);
+        const expected = ${JSON.stringify(expected)};
+        const panel = document.getElementById(el.getAttribute("aria-controls") || "");
+        const box = panel?.getBoundingClientRect();
         const collapsed =
           r.width <= 0 ||
           r.height <= 0 ||
           cs.display === "none" ||
-          cs.visibility === "hidden";
+          cs.visibility === "hidden" || Number(cs.opacity) === 0;
         return {
+          ...page,
           exists: true,
           ariaExpanded: el.getAttribute("aria-expanded"),
           ariaSelected: el.getAttribute("aria-selected"),
+          ariaPressed: el.getAttribute("aria-pressed"),
+          controlledVisible: panel ? !!(box.width && box.height && getComputedStyle(panel).visibility !== "hidden" && Number(getComputedStyle(panel).opacity) > 0) : undefined,
+          ...(expected !== undefined && el.type !== "password" ?
+             {valueMatches: (el.isContentEditable ? el.textContent : el.value) === expected} : {}),
+          width: Math.round(r.width), height: Math.round(r.height),
+          ...(${action.type === "hover"} ? {hovered: el.matches(":hover")} : {}),
           hidden: el.hidden === true,
           checked: typeof el.checked === "boolean" ? el.checked : undefined,
           inViewport: !collapsed && r.bottom > 0 && r.right > 0 && r.top < innerHeight && r.left < innerWidth,
           collapsedAfterActivate: collapsed,
-          url: location.href,
         };
-      })()`,
-    ) as Record<string, unknown>;
+      })()`;
+    return typeof win.webContents.executeJavaScriptInIsolatedWorld === "function"
+      ? await win.webContents.executeJavaScriptInIsolatedWorld(1217, [{code}], false)
+      : await win.webContents.executeJavaScript(code);
   } catch {
     return undefined;
   }
+}
+
+/** A bounded native bitmap comparison. Animation, focus or layout can change pixels
+ * independently of a control. This records a difference, never a success verdict. */
+export function compareActionFrames(viewport: string, beforePath: string, afterPath: string,
+  before: NativeImage, after: NativeImage): InteractionPair {
+  const { width, height } = before.getSize();
+  const result: InteractionPair = { viewport, beforePath, afterPath, width, height };
+  try {
+    if (!width || !height || width !== after.getSize().width || height !== after.getSize().height) return result;
+    const a = before.toBitmap(), b = after.toBitmap();
+    if (a.length !== b.length || !a.length || a.length % 4) return result;
+    let changed = 0;
+    for (let i=0; i<a.length; i+=4) {
+      if (a[i] !== b[i] || a[i+1] !== b[i+1] || a[i+2] !== b[i+2] || a[i+3] !== b[i+3]) changed++;
+    }
+    result.pixelsChanged = changed > 0;
+    result.changedFraction = changed * 4 / a.length;
+  } catch { /* Missing pixel access is an unknown delta. */ }
+  return result;
 }
 
 /**
@@ -150,7 +190,8 @@ async function pointAt(win: BrowserWindow, sel: string): Promise<{
       const r = el.getBoundingClientRect();
       const cs = window.getComputedStyle(el);
       return {
-        ok: r.width > 0 && r.height > 0,
+        ok: r.width > 0 && r.height > 0 && cs.visibility !== "hidden" && !el.matches(":disabled,[aria-disabled=true]") &&
+          el.contains(document.elementFromPoint(r.left+r.width/2, r.top+r.height/2)),
         x: r.left + r.width / 2,
         y: r.top + r.height / 2,
         before: {
@@ -233,7 +274,7 @@ async function dispatchPointer(
   return delivered;
 }
 
-async function hoverSelector(win: BrowserWindow, sel: string): Promise<{
+async function hoverSelector(win: BrowserWindow, sel: string, preview?: ReturnType<typeof previewStep>): Promise<{
   ok: boolean;
   before?: Record<string, unknown>;
   x?: number;
@@ -243,9 +284,11 @@ async function hoverSelector(win: BrowserWindow, sel: string): Promise<{
   if (!spot.ok || spot.x === undefined || spot.y === undefined) {
     return { ok: false, before: spot.before };
   }
-  await dispatchPointer(win, "mouseMove", spot.x, spot.y);
+  if (preview) await preview.at({x:spot.x,y:spot.y,width:Number(spot.before?.width),height:Number(spot.before?.height)});
+  const moved = await dispatchPointer(win, "mouseMove", spot.x, spot.y);
+  if (moved) preview?.moved();
   await waitMs(40);
-  return { ok: true, before: spot.before, x: spot.x, y: spot.y };
+  return { ok: moved, before: spot.before, x: spot.x, y: spot.y };
 }
 
 /**
@@ -258,7 +301,7 @@ async function hoverSelector(win: BrowserWindow, sel: string): Promise<{
  * and release at the element's centre is what a user does; the DOM click stays
  * only as a declared fallback when no pointer can land.
  */
-async function clickSelector(win: BrowserWindow, sel: string): Promise<{
+async function clickSelector(win: BrowserWindow, sel: string, preview?: ReturnType<typeof previewStep>): Promise<{
   ok: boolean;
   before?: Record<string, unknown>;
   pointer: "real" | "dom-fallback" | "unavailable";
@@ -267,11 +310,15 @@ async function clickSelector(win: BrowserWindow, sel: string): Promise<{
   if (!spot.ok || spot.x === undefined || spot.y === undefined) {
     return { ok: false, before: spot.before, pointer: "unavailable" };
   }
+  if (preview) await preview.at({x:spot.x,y:spot.y,width:Number(spot.before?.width),height:Number(spot.before?.height)});
   await dispatchPointer(win, "mouseMove", spot.x, spot.y);
   const down = await dispatchPointer(win, "mouseDown", spot.x, spot.y);
   await waitMs(20);
   const up = await dispatchPointer(win, "mouseUp", spot.x, spot.y);
-  if (down && up) return { ok: true, before: spot.before, pointer: "real" };
+  if (down && up) {
+    preview?.clicked();
+    return { ok: true, before: spot.before, pointer: "real" };
+  }
   const dom = (await win.webContents
     .executeJavaScript(
       `(() => {
@@ -283,6 +330,7 @@ async function clickSelector(win: BrowserWindow, sel: string): Promise<{
       })()`,
     )
     .catch(() => false)) as boolean;
+  if (dom === true) preview?.clicked();
   return { ok: dom === true, before: spot.before, pointer: "dom-fallback" };
 }
 
@@ -308,6 +356,7 @@ async function waitForHrefChange(
 export async function runActions(
   win: BrowserWindow,
   actions: CaptureAction[],
+  sequence?: {offset:number; total:number; viewport?:string},
 ): Promise<CaptureActionEvidence[]> {
   const trace: CaptureActionEvidence[] = [];
   for (const action of actions) {
@@ -350,16 +399,19 @@ export async function runActions(
       });
       continue;
     }
+    const preview = previewStep(win, type, (sequence?.offset || 0) + trace.length + 1, sequence?.total || actions.length);
     try {
-      let raw: { ok?: boolean; before?: Record<string, unknown>; pointer?: string } = { ok: false };
+      let raw: { ok?: boolean; before?: Record<string, unknown>; pointer?: string; target?: {x:number;y:number;width:number;height:number} } = { ok: false };
       const hrefBefore = String(
         await win.webContents.executeJavaScript("location.href").catch(() => ""),
       );
       let waitNote: Record<string, unknown> | undefined;
+      const before = type === "waitFor" ? undefined : await readElementState(win, sel, action);
+      if (preview && type !== "hover" && type !== "click") await preview.locate(sel,type === "press");
       if (type === "hover") {
-        raw = await hoverSelector(win, sel);
+        raw = await hoverSelector(win, sel,preview);
       } else if (type === "click") {
-        raw = await clickSelector(win, sel);
+        raw = await clickSelector(win, sel,preview);
       } else if (type === "waitFor") {
         const waited = await waitForCondition(win, {
           selector: sel,
@@ -374,7 +426,10 @@ export async function runActions(
         raw = await win.webContents.executeJavaScript(
           `(() => {
             const el = document.querySelector(${JSON.stringify(sel)});
-            if (!el) return { ok: false };
+            if (!el || el.matches(":disabled,[aria-disabled=true]") || el.readOnly ||
+                !("value" in el || el.isContentEditable)) return { ok: false };
+            if (${type === "select"} && (!el.options ||
+                !Array.from(el.options).some(o => !o.disabled && o.value === ${JSON.stringify(String(action.value ?? ""))}))) return { ok: false };
             el.scrollIntoView({ block: "center", inline: "nearest", behavior: "instant" });
             if (typeof el.focus === "function") el.focus();
             const value = ${JSON.stringify(type === "type" ? String(action.text ?? "") : String(action.value ?? ""))};
@@ -392,14 +447,15 @@ export async function runActions(
         raw = await win.webContents.executeJavaScript(
           `(() => {
             const el = ${sel ? `document.querySelector(${JSON.stringify(sel)})` : "document.activeElement"};
-            if (!el) return { ok: false };
+            if (!el || el.matches(":disabled,[aria-disabled=true]")) return { ok: false };
             if (typeof el.focus === "function") el.focus();
             const key = ${JSON.stringify(String(action.key ?? ""))};
+            let cancelled = false;
             for (const kind of ["keydown", "keypress", "keyup"]) {
-              el.dispatchEvent(new KeyboardEvent(kind, { key, bubbles: true, cancelable: true }));
+              if (!el.dispatchEvent(new KeyboardEvent(kind, { key, bubbles: true, cancelable: true }))) cancelled = true;
             }
             const form = el.form || (el.closest ? el.closest("form") : null);
-            if (key === "Enter" && form && typeof form.requestSubmit === "function") form.requestSubmit();
+            if (!cancelled && key === "Enter" && form && typeof form.requestSubmit === "function") form.requestSubmit();
             return { ok: true };
           })()`,
         ) as { ok?: boolean };
@@ -421,7 +477,8 @@ export async function runActions(
             };
             const before = box(el);
             el.scrollIntoView({ block: "center", inline: "nearest", behavior: "instant" });
-            return { ok: true, before };
+            const r = el.getBoundingClientRect();
+            return { ok: true, before, target: {x:r.x+r.width/2,y:r.y+r.height/2,width:r.width,height:r.height} };
           })()`,
         ) as { ok?: boolean; before?: Record<string, unknown> };
       }
@@ -438,26 +495,35 @@ export async function runActions(
         await waitForHrefChange(win, hrefBefore);
         await waitMs(200);
       }
-      const state = ok && sel ? await readElementState(win, sel) : undefined;
+      const state = ok ? await readElementState(win, sel, action) : undefined;
+      const changedFields = before && state ? Object.keys(state).filter(key =>
+        Object.hasOwn(before, key) && before[key] !== state[key]) : [];
+      if (preview) await preview.done(ok,raw.target);
       trace.push({
         type,
         selector: sel,
         ok,
         state: {
           ...state,
-          before: raw?.before || null,
+          before: before || null,
           after: state || null,
-          actionSubmitted: ok,
+          ...(sequence?.viewport ? {viewport: sequence.viewport} : {}),
+          changedFields,
+          observation: !ok ? "failed" : type === "waitFor" ? "condition" : !state || !before
+            ? "unavailable" : changedFields.length ? "changed" : "unchanged",
+          actionSubmitted: ok && type !== "waitFor",
           ...(raw?.pointer ? { pointer: raw.pointer } : {}),
           ...(waitNote || {}),
           ...(type === "type" ? { enteredChars: String(action.text ?? "").length } : {}),
           ...(type === "press" ? { key: String(action.key ?? "") } : {}),
-          ...(type === "select" ? { choseValue: String(action.value ?? "") } : {}),
           outcome: "unassessed",
         },
       });
     } catch (error) {
-      trace.push({ type, selector: sel, ok: false, error: error instanceof Error ? error.message : String(error) });
+      if (preview) await preview.done(false);
+      trace.push({ type, selector: sel, ok: false, state: {viewport: sequence?.viewport,
+        actionSubmitted: false, observation: "failed", outcome: "unassessed"},
+        error: error instanceof Error ? error.message : String(error) });
     }
   }
   return trace;

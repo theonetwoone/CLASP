@@ -87,6 +87,11 @@ const semanticEmbeddingActive = (snapshot) =>
   let panel = null;
   let busy = false;
   let state = null;
+  const onModelKey = event => {
+    if (overlay && event.key === "Escape") close();
+  };
+  let selectedClasped = "";
+  let releaseMeter, releaseRunState;
   let setupLaunch = false;
   let busyLabel = "";
   let busySince = 0;
@@ -129,6 +134,34 @@ const semanticEmbeddingActive = (snapshot) =>
 .mm-section-title{font:800 12px/1.2 'Archivo Black',sans-serif;letter-spacing:.08em;text-transform:uppercase;margin:18px 0 6px;border-bottom:1px solid #3a3b3f;padding-bottom:6px;color:#f0f0e8}
 .mm-top{border-color:#d8ff00;background:linear-gradient(135deg,rgba(216,255,0,.1),#18191d 60%)}
 .mm-top .mm-name{font-weight:700;font-size:14px;white-space:normal;line-height:1.35}
+.mm-clasped-head{display:flex;justify-content:space-between;align-items:baseline;gap:6px;flex-wrap:wrap}
+.mm-clasped-head .mm-note{font-size:11px;color:#d3d4c9}
+.mm-profiles{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:7px;margin:12px 0}
+.mm-profile{min-width:0;display:grid;gap:5px;border:1px solid #444740;color:#f6f5ee;background:#101114;padding:10px 12px;font:inherit;text-align:left;cursor:pointer}
+.mm-profile:hover{border-color:#9c9f96}
+.mm-profile[aria-pressed=true]{border-color:#d8ff00;box-shadow:inset 3px 0 #d8ff00;background:#202416}
+.mm-profile:focus-visible{outline:2px solid #fff;outline-offset:1px}
+.mm-profile:disabled{opacity:.55;cursor:default}
+.mm-profile-row{display:flex;justify-content:space-between;align-items:baseline;flex-wrap:wrap;gap:4px 8px;line-height:1.25}
+.mm-profile .mm-cap{font-size:11px;font-weight:700;color:#e3e3dc}
+.mm-profile .mm-cap.images{color:#95ddee}
+.mm-profile .mm-name{font-size:13px;overflow-wrap:anywhere}
+.mm-profile .mm-badge{font-size:10px}
+.mm-ctx{font-size:11px;color:#cccdc5;font-variant-numeric:tabular-nums}
+.mm-ctx.over{color:#ffb45e}
+.mm-ctx-track{height:3px;background:#383a35}
+.mm-ctx-track span{height:100%;display:block;background:#cafd00}
+.mm-ctx.over + .mm-ctx-track span{background:#ffb45e}
+.mm-profile-speed{display:flex;align-items:baseline;gap:4px 8px;flex-wrap:wrap;font-size:11px;color:#dcddd4}
+.mm-profile-speed b{font-size:15px;letter-spacing:-.03em;color:#f6f5ee}
+.mm-speed-win{color:#d8ff00;font-size:10px;font-weight:bold}
+.mm-clasped summary{cursor:pointer;color:#cecec8;line-height:1.55}
+.mm-clasped details{margin-top:5px}
+.mm-clasped details[open] summary{color:#d8ff00}
+.mm-clasped .mm-meta{font-size:11px;word-break:normal;line-height:1.5;color:#dadad3}
+.mm-clasped .mm-toolbar{margin:8px 0}
+.mm-clasped .mm-btn{padding:7px 12px}
+@media(max-width:720px){.mm-profiles{grid-template-columns:1fr}.mm-profile{gap:4px;padding:8px 10px}.mm-clasped .mm-btn{white-space:normal;flex:auto}}
 .mm-setup{border:1px solid #d8ff00;background:linear-gradient(135deg,rgba(216,255,0,.16),#18191d 62%);padding:14px 16px;margin:0 0 16px}
 .mm-setup h3{margin:0 0 4px;font:800 13px/1.2 'Archivo Black',sans-serif;letter-spacing:.08em;text-transform:uppercase;color:#f5f5f0}
 .mm-setup ol{margin:10px 0 8px;padding-left:20px;font-size:12px;line-height:1.65;color:#ecece4}
@@ -165,6 +198,11 @@ const semanticEmbeddingActive = (snapshot) =>
   }
 
   function close() {
+    releaseMeter?.();
+    releaseRunState?.();
+    releaseMeter=releaseRunState=undefined;
+    selectedClasped="";
+    document.removeEventListener("keydown", onModelKey);
     if (overlay) overlay.remove();
     overlay = null;
     panel = null;
@@ -179,6 +217,11 @@ const semanticEmbeddingActive = (snapshot) =>
 
   function paintProgress() {
     if (!panel) return;
+    const loading = panel.querySelector("[data-clasped-progress]");
+    if (loading) {
+      loading.hidden = !busy;
+      if (busy) loading.textContent = busyLabel + " · " + Math.floor((Date.now() - busySince) / 1000) + "s";
+    }
     const progress = panel.querySelector(".mm-progress");
     if (!progress) return;
     if (busy) {
@@ -208,7 +251,7 @@ const semanticEmbeddingActive = (snapshot) =>
     if (!panel) return;
     panel.querySelectorAll("button[data-mm-action]").forEach((button) => {
       if (!button.dataset.mmWasDisabled) {
-        button.dataset.mmWasDisabled = button.disabled ? "1" : "";
+        button.dataset.mmWasDisabled = button.disabled ? "1" : "0";
         if (next) button.disabled = true;
       }
       if (!next) {
@@ -590,6 +633,126 @@ const semanticEmbeddingActive = (snapshot) =>
         el("button", { class: "mm-btn", type: "button", "data-mm-action": "refresh", onClick: () => void load(true) }, "REFRESH")));
   }
 
+  function claspedCard() {
+    const { el, rpc, notify } = UI();
+    const data = state.clasped;
+    if (!data || (!data.available && !data.selected)) return "";
+    const number = n => Number(n).toLocaleString("en-US");
+    const inputs = p => p.vision ? "Text + images" : "Text only";
+    const warmRate = p => p.speed?.warm && p.speed.warm.context===p.context ? p.speed.warm.output : 0;
+    const rows = [...data.profiles].sort((a,b)=>Number(b.installed)-Number(a.installed)||
+      warmRate(b)-warmRate(a)||(b.speed?.output||0)-(a.speed?.output||0)||b.context-a.context);
+    // Keep both ways of using the same checkpoint together without sharing benchmarks.
+    const visionIndex=rows.findIndex(row=>row.id==="qwen4-abliterated-vision");
+    if (visionIndex>=0) {
+      const [vision]=rows.splice(visionIndex,1);
+      const textIndex=rows.findIndex(row=>row.id==="qwen4-abliterated");
+      rows.splice(textIndex<0 ? rows.length : textIndex+1,0,vision);
+    }
+    const active = rows.find(row=>row.id===data.selected);
+    const current = data.active || active;
+    const heading=el("div",{class:"mm-clasped-head"},el("h3", {}, "CLASPED / QWEN4 35B-A3B"));
+    const card = el("section", { class:"mm-card mm-top mm-clasped", "aria-label":"Clasped local runtime" },
+      heading,el("div", { class:"mm-name" }, data.selected
+        ? (data.disconnected ? "Disconnected · " : "Selected · ") + (active?.label || data.selected) +
+          (current?.context ? "  /  "+inputs(current)+" · "+number(current.context)+" CTX" : "")
+        : "Choose a local model"));
+    if (data.external) {
+      card.append(el("p", {class:"mm-note"}, "This session belongs to the Clasped launcher. Use that window to manage the model."));
+      return card;
+    }
+    const grid=el("div",{class:"mm-profiles",role:"group","aria-label":"Clasped model"});
+    const hasUsage=Number.isFinite(data.usage?.used)&&data.usage.used>=0;
+    const used=hasUsage ? Math.ceil(data.usage.used) : 0;
+    heading.append(el("span",{class:"mm-note"},hasUsage ?
+      (data.usage.source==="provider"?"Last prompt · ":"Estimated context · ")+number(used)+" tokens" : "Token estimate unavailable"));
+    const preferred = rows.find(r=>r.id==="qwen4-heretic" && r.installed && r.vision && r.context>100000);
+    let candidate = [selectedClasped,data.selected,preferred?.id,rows.find(r=>r.installed)?.id]
+      .map(id=>rows.find(r=>r.installed && r.id===id)).find(Boolean);
+    const info=el("div",{class:"mm-meta","aria-live":"polite"});
+    const status=el("div",{class:"mm-note",role:"status"});
+    const apply = el("button",{class:"mm-btn primary",type:"button","data-mm-action":"clasped-use"},"LOAD & USE");
+    const restore = el("button",{class:"mm-btn",type:"button","data-mm-action":"clasped-release"},"RESTORE SAVED PROVIDER");
+    const options=new Map();
+    const measured=rows.filter(r=>r.installed&&r.speed);
+    const comparable=measured.filter(r=>warmRate(r)>0);
+    const fastest=comparable.length>1 ? Math.max(...comparable.map(warmRate)) : 0;
+    const leader=comparable.filter(r=>fastest>0&&warmRate(r)>=fastest*0.98);
+    const details=el("details",{class:"mm-note"},el("summary",{},"How speed was measured · RTX 4090"),
+      el("div",{},"Warm JS uses the same short JavaScript prompt after warm-up, reasoning off, 256 output tokens. Mixed runs include first requests and different prompts or load settings. Compare like measurements. First text excludes model load. Larger contexts, tool calls and competing workloads can change the ranking."));
+    if(leader.length>1){
+      card.append(el("div",{class:"mm-note"},"Fastest warm JS results are within 2% · "+leader.map(p=>p.label).join(" and ")+"."));
+    }else if(leader.length===1){
+      card.append(el("div",{class:"mm-note"},"Fastest on short code after warm-up · "+leader[0].label+
+        "  /  ≈ "+number(fastest)+" tokens per second across "+comparable.length+" tested profiles."));
+    }
+    const sync=()=>{
+      const row=candidate;
+      for(const [id,button] of options) button.setAttribute("aria-pressed",String(id===row?.id));
+      apply.disabled = !row?.installed || data.running || data.busy;
+      restore.disabled = data.running || data.busy;
+      apply.textContent = row && row.id===data.selected ? (data.disconnected ? "RECONNECT" : "RELOAD IF IDLE") : data.selected ? "SWITCH MODEL" : "LOAD & USE";
+      info.textContent = row ? [row.label,inputs(row),number(row.context)+" tokens",row.draft.toUpperCase(),"T"+row.depth].join("  ·  ") : "No model files available";
+      if(row && row.id===data.selected && !data.disconnected && data.expertCacheMiB) {
+        info.textContent+=" · Expert cache at load "+number(data.expertCacheMiB)+" MiB";
+      }
+      status.textContent = data.running ? "Finish or cancel the current run to switch models."
+        : data.placement==="disk" ? "Disk experts active. Free system memory, then restore and reload for speed."
+        : state.ninfer?.running ? "NInfer is running separately. Stop it before loading Clasped to free GPU memory."
+        : row && used>=row.context ? "This context may require compaction. Choose a larger window to keep more history."
+        : row && row.context<98304 ? "Short tasks only · choose a larger window for long sessions. Your saved provider stays unchanged."
+        : "Applies to Chat and IDE for this session. Your saved provider stays unchanged.";
+    };
+    for(const row of rows) {
+      const remaining=row.context-used;
+      const recommended=row===preferred;
+      const tag=!row.installed?"FILES MISSING":row.id===data.selected&&!data.disconnected?"ACTIVE":recommended?"RECOMMENDED":"";
+      const cap=el("span",{class:"mm-cap"+(row.vision?" images":"")},inputs(row).toUpperCase());
+      const estimate=hasUsage ? (remaining<0 ? "≈ "+number(-remaining)+" over" : "≈ "+number(remaining)+" left") : "Usage unknown";
+      const s=row.speed;
+      const badge = leader.includes(row) ? (leader.length===1?"FASTEST WARM JS":"TOP WARM JS · WITHIN 2%") : "";
+      const rate=s ? el("span",{class:"mm-profile-speed"},
+        el("b",{},(warmRate(row)?"Warm JS":"Mixed")+" ≈ "+number(warmRate(row)||s.output)+" tok/s"),
+        badge?el("span",{class:"mm-speed-win"},badge):"",
+        warmRate(row)?el("span",{},"Mixed "+number(s.output)+" tok/s"):el("span",{},"Warm JS unmeasured"),
+        row.context!==s.context?el("span",{},"tested at "+number(s.context)+" CTX"):"")
+        : el("span",{class:"mm-profile-speed"},"Speed unmeasured");
+      if (s) details.append(el("div",{},row.label+" · "+number(s.context)+" CTX · "+(warmRate(row)?s.warm.samples+" warm samples · ":"")+s.samples+" mixed samples, "+s.low+"–"+s.high+
+        " tok/s · "+(s.long ? s.long.toFixed(2)+"s to first text at 37K input" : "37K input unmeasured")));
+      const button=el("button",{type:"button",class:"mm-profile","data-mm-action":"clasped-pick","data-profile":row.id,
+        disabled:!row.installed || data.busy || data.running},
+        el("span",{class:"mm-profile-row"},cap,tag?el("span",{class:"mm-badge "+(!row.installed?"warn":tag==="ACTIVE"?"ok":"hot")},tag):""),
+        el("span",{class:"mm-name"},row.label+(row.context<98304?" · Short tasks":"")),rate,
+        !row.vision ? el("span",{class:"mm-ctx"},"No screenshot review · source and runtime checks only") : "",
+        row.id==="qwen4-abliterated-vision" ? el("span",{class:"mm-ctx"},"CPU image encoding · longer requests move 4 layers to RAM") : "",
+        s?.warm?.cache && warmRate(row) ? el("span",{class:"mm-ctx"},
+          "Warm JS · "+number(s.warm.cache)+" MiB cache "+number(s.warm.output)+" tok/s · "+number(s.warm.compactCache)+" MiB "+number(s.warm.compact)+" tok/s") : "",
+        s?el("span",{class:"mm-ctx"},"First text · 7K input "+s.first.toFixed(2)+"s"+(s.long?" / 37K input "+s.long.toFixed(2)+"s":"")):"",
+        el("span",{class:"mm-profile-row mm-ctx"+(remaining<=0?" over":"")},
+          el("span",{},number(row.context)+" CTX"),el("span",{},estimate)),
+        el("span",{class:"mm-ctx-track","aria-hidden":"true"},el("span",{style:"width:"+Math.min(100,used*100/row.context)+"%"})));
+      button.addEventListener("click",()=>{if(!busy){selectedClasped=row.id;candidate=row;sync();}});
+      options.set(row.id,button);
+      grid.append(button);
+    }
+    const change=async id=>runUiAction(id?"Loading Clasped…":"Releasing Clasped…","Clasped",async()=>{
+      state.clasped=await rpc(id?"claspedSelect":"claspedRelease",id?{id}:{});
+      selectedClasped=id;
+      await window.ClaspApp?.refreshChrome?.();
+      window.dispatchEvent(new CustomEvent("clasped-selection",{detail:{id,usage:state.clasped.usage}}));
+      render();
+      notify?.(id?"Clasped is ready · "+id:"Restored the saved provider",{title:"Clasped",tone:"ok"});
+    });
+    apply.addEventListener("click",()=>{if(candidate)void change(candidate.id);});
+    restore.addEventListener("click",()=>void change(""));
+    sync();
+    card.append(grid,info,el("div",{class:"mm-toolbar"},apply,data.selected?restore:""),
+      el("div",{class:"mm-progress-inline","data-clasped-progress":"",role:"status",hidden:true,style:"margin-top:6px;color:#d8ff00"}),
+      status,el("div",{class:"mm-note"},"Space left is estimated before new input, tools, images and reply tokens."),
+      measured.length?details:"");
+    return card;
+  }
+
   function render() {
     if (!panel) return;
     const { el } = UI();
@@ -606,7 +769,7 @@ const semanticEmbeddingActive = (snapshot) =>
     const embeddingDetected = runtimeState.embeddingInstalled === true;
     const topInstalled = top && state.catalog.find((row) => row.id === top.id)?.installed;
     const topCard = el("div", { class: "mm-card mm-top" },
-      el("h3", {}, "TOP PICK"),
+      el("h3", {}, "LLAMA.CPP  /  TOP PICK"),
       el("div", { class: "mm-name" }, top ? top.label : "Qwen4 top pick not available in this build"),
       el("div", { class: "mm-meta" },
         top
@@ -620,7 +783,7 @@ const semanticEmbeddingActive = (snapshot) =>
           : el("span", { class: "mm-badge ok" }, "TOP PICK INSTALLED")));
 
     const current = el("div", { class: "mm-card" },
-      el("h3", {}, "CURRENT"),
+      el("h3", {}, "LLAMA.CPP  /  CURRENT"),
       el("div", { class: "mm-name" }, state.currentModel?.filename || "No local model selected"),
       el("div", { class: "mm-meta" }, state.currentModel?.path || `models folder: ${state.modelsDir || "(not configured)"}`),
       el("div", { class: "mm-meta" }, state.modelsDir ? `models folder: ${state.modelsDir}` : ""),
@@ -759,7 +922,8 @@ const semanticEmbeddingActive = (snapshot) =>
           return;
         }
         status.textContent = st.message || (st.healthy ? `running at ${st.url}` : "not running");
-        use.disabled = !!st.healthy;
+        use.disabled = !!st.healthy || !!state.clasped?.selected;
+        if (state.clasped?.selected) use.title = "Restore the saved provider before starting standalone NInfer.";
         stop.disabled = !st.managed;
       };
       use.addEventListener("click", async () => {
@@ -822,6 +986,8 @@ const semanticEmbeddingActive = (snapshot) =>
 
     body.append(
       setupLaunch ? setupBanner() : "",
+      claspedCard(),
+      state.overviewError ? el("div", { class:"mm-note", role:"alert" }, "GGUF overview unavailable · "+state.overviewError) : "",
       el("div", { class: "mm-section-title" }, "INSTALL ESSENTIALS · DOWNLOAD CENTER"),
       downloadCenterCard(),
       el("div", { class: "mm-section-title" }, "HUGGING FACE ACCESS"),
@@ -838,16 +1004,18 @@ const semanticEmbeddingActive = (snapshot) =>
   /** One authoritative read of the three host views this modal shows. */
   async function fetchOverview() {
     const { rpc } = UI();
-      const [overview, integrations, ninfer, embeddingState] = await Promise.all([
-    rpc("llamaModelOverview"),
+    const [overview, integrations, ninfer, embeddingState, clasped] = await Promise.all([
+    rpc("llamaModelOverview").catch(error=>({catalog:[],installed:[],overviewError:error.message})),
     rpc("integrationsList").catch(() => []),
     rpc("ninferStatus").catch(() => null),
     rpc("embeddingModels").catch(() => null),
+    rpc("claspedStatus").catch(() => null),
   ]);
     return {
       ...(overview || {}),
       integrations: Array.isArray(integrations) ? integrations : [],
       ninfer: ninfer || null,
+      embeddingState, clasped,
     };
   }
 
@@ -1018,18 +1186,35 @@ const semanticEmbeddingActive = (snapshot) =>
           el("div", { class: "mm-title" }, "MODEL MANAGER"),
           el("div", { class: "mm-sub" }, setupLaunch
             ? "installer download center · start here"
-            : "download center · essentials · Hugging Face access · portable profile")),
+            : "Clasped · local models · downloads · portable profile")),
         closeButton),
       el("div", { class: "mm-body" }));
     overlay = el("div", { class: "mm-overlay" });
     overlay.append(panel);
     overlay.addEventListener("click", (event) => { if (event.target === overlay) close(); });
-    const onKey = (event) => {
-      if (!overlay) return;
-      if (event.key === "Escape") close();
-    };
-    document.addEventListener("keydown", onKey);
+    document.addEventListener("keydown", onModelKey);
     document.body.append(overlay);
+    // Keep comparisons current while a turn is running. Update only the
+    // disabled comparison panel and leave download forms and scroll intact.
+    const updateComparison=()=>{
+      const current=panel?.querySelector(".mm-clasped");
+      if(!current || busy || !state?.clasped)return;
+      const fresh=claspedCard();
+      if(!fresh)return;
+      if(current.querySelector("details[open]"))fresh.querySelector("details")?.setAttribute("open","");
+      current.replaceWith(fresh);
+    };
+    releaseMeter=window.clasp?.onContextUsage?.(usage=>{
+      const c=state?.clasped;
+      if(!c || !Number.isFinite(usage?.used) || (c.usage?.used===usage.used && c.usage?.source===usage.source))return;
+      c.usage=usage;
+      updateComparison();
+    });
+    releaseRunState=window.ClaspApp?.run?.onState?.(({running})=>{
+      if(!state?.clasped || state.clasped.running===running || typeof running!=="boolean")return;
+      state.clasped.running=running;
+      updateComparison();
+    });
     render();
     void load(false);
   }

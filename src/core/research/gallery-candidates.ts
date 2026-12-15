@@ -1,26 +1,4 @@
-/**
- * Gallery candidates — real, specific sites to OPEN when a look/inspiration ask needs candidates.
- *
- * WHY THIS EXISTS. MEASURED (2026-09-23, this machine, owner's project `nordfix - Kopi`): every
- * search-engine backend was unusable from this host at that moment —
- *
- *   · `html.duckduckgo.com` (three endpoints): HTTP 202 with a 14 KB bot page;
- *   · `www.bing.com/search` HTML: HTTP 200 with 120 KB that contains NO result markup at all
- *     (`b_algo` × 0, `<h2>` × 0 — the SERP is rendered client-side now), and the Danish market;
- *   · `format=rss`: 10 usable items on one query, a DEGENERATE 1 KB feed on the next two, and once an
- *     unrelated adult result set for a design query.
- *
- * The owner's report was the outcome: *"that research failed to locate acutal usavble websites to get
- * acutal inspiration from by looking at their pages and visitng them tor browse and get the feels and
- * element"*, and the run settled for an MDN browser-support page instead.
- *
- * The gallery front pages are the stable path: they are ordinary HTML, they list SPECIFIC live sites,
- * and no search engine sits between the run and the candidate. MEASURED the same day:
- * Awwwards Sites of the Day 31 external sites, Httpster 24, Minimal Gallery 25, One Page Love 7.
- *
- * Extraction never invents a URL: only `href` values that point at a host other than the gallery's own
- * are used, minus the platform/social hosts that are never a design reference.
- */
+// Convert a gallery listing into candidate pages that can be examined directly.
 export interface GalleryCandidate {
   title: string;
   url: string;
@@ -87,8 +65,17 @@ export function isAssetHref(href: string): boolean {
  */
 const ANCHOR_LABEL_WINDOW = 2_400;
 
-/** An anchor's opening tag, whatever order its attributes are in. */
-const ANCHOR_OPEN_RE = /<a\b/gi;
+// Track explicit card boundaries. Do not rank paid placements as editorial picks.
+const GALLERY_TAG_RE = /<(a|\/?article)(?=[\s>])/gi;
+function promoted(attrs: string): boolean {
+  const fields = /(?:^|\s)(rel|class|data-e)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/gi;
+  for (const match of attrs.matchAll(fields)) {
+    const value = match[2] ?? match[3] ?? match[4] ?? "";
+    if (match[1].toLowerCase() === "rel" ? /(?:^|\s)sponsored(?:\s|$)/i.test(value) :
+        /(?:^|\s|--|__)(?:sponsored|advertisement|click_affiliate)(?:$|\s|--|__)/i.test(value)) return true;
+  }
+  return false;
+}
 
 /**
  * `href` in any of the three spellings an HTML attribute may take (double, single, unquoted).
@@ -182,9 +169,19 @@ export function extractGalleryCandidates(
     while ((match = legacyRe.exec(text)) !== null) anchors.push({ href: match[1], body: match[2] });
   } else {
     let match: RegExpExecArray | null;
-    ANCHOR_OPEN_RE.lastIndex = 0;
-    while ((match = ANCHOR_OPEN_RE.exec(text)) !== null) {
+    const cards: Array<{ paid: boolean; title?: string }> = [];
+    GALLERY_TAG_RE.lastIndex = 0;
+    while ((match = GALLERY_TAG_RE.exec(text)) !== null) {
       const bounds = anchorTagBounds(text, match.index);
+      GALLERY_TAG_RE.lastIndex = bounds.end;
+      const tag = match[1].toLowerCase();
+      if (tag === "/article") { cards.pop(); continue; }
+      const card = cards.at(-1);
+      if (tag === "article") {
+        cards.push({ paid: !!card?.paid || promoted(bounds.attrs) });
+        continue;
+      }
+      if (card?.paid || promoted(bounds.attrs)) continue;
       const href = hrefInTagAttributes(bounds.attrs);
       if (!href) continue;
       const bodyStart = bounds.end;
@@ -198,7 +195,13 @@ export function extractGalleryCandidates(
         closeAt !== -1 && closeAt - bodyStart <= ANCHOR_LABEL_WINDOW
           ? text.slice(bodyStart, closeAt)
           : "";
-      anchors.push({ href, body });
+      // Some hubs place the project title on an internal detail link next
+      // to an external "Visit". Only borrow a title inside its own card.
+      if (card && /^\/(?!\/)/.test(href) && /\bclass\s*=\s*["'][^"']*\b[\w-]*(?:__|-)title\b/i.test(bounds.attrs)) {
+        card.title = body;
+      }
+      const caption = body.replace(/<[^>]+>/g, " ").trim();
+      anchors.push({ href, body: card?.title && (!caption || genericTitle.test(caption)) ? card.title : body });
     }
   }
   for (const anchor of anchors) {
@@ -253,6 +256,8 @@ export async function fetchGalleryCandidates(opts?: {
   signal?: AbortSignal;
   limit?: number;
   sources?: GallerySource[];
+  /** Rank within a hub before round robin. Keep the unranked feed order for direct readers. */
+  orderWithinSource?: (items: GalleryCandidate[]) => GalleryCandidate[];
   userAgent?: string;
 }): Promise<GalleryFetchResult> {
   const doFetch = opts?.fetchImpl ?? fetch;
@@ -263,13 +268,16 @@ export async function fetchGalleryCandidates(opts?: {
   let rawBytes = 0;
   const seenHosts = new Set<string>();
 
-  for (const source of sources) {
-    if (candidates.length >= limit) break;
+  // A fast or dense feed must not monopolize every candidate. Bound parallel
+  // fetches and retain the curated order independently of response timing.
+  const pools: GalleryCandidate[][] = sources.map(() => []);
+  const read = async (source: GallerySource, index: number) => {
+    if (opts?.signal?.aborted) return;
     try {
       const res = await doFetch(source.url, {
         method: "GET",
         redirect: "follow",
-        signal: opts?.signal ?? AbortSignal.timeout(20_000),
+        signal: opts?.signal ? AbortSignal.any([opts.signal, AbortSignal.timeout(9000)]) : AbortSignal.timeout(9000),
         headers: {
           "user-agent": opts?.userAgent || "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/121.0.0.0 Safari/537.36",
           accept: "text/html,application/xhtml+xml",
@@ -278,16 +286,28 @@ export async function fetchGalleryCandidates(opts?: {
       });
       if (!res.ok) {
         errors.push(`${source.id}: HTTP ${res.status}`);
-        continue;
+        await res.body?.cancel().catch(() => undefined);
+        return;
       }
       const html = await res.text();
       rawBytes += Buffer.byteLength(html, "utf8");
-      const found = extractGalleryCandidates(html, source, limit - candidates.length);
+      const found = extractGalleryCandidates(html, source, opts?.orderWithinSource ? 24 : limit);
       if (!found.length) {
         errors.push(`${source.id}: no external site links on the page`);
-        continue;
+        return;
       }
-      for (const candidate of found) {
+      pools[index] = opts?.orderWithinSource?.(found) ?? found;
+    } catch (err) {
+      errors.push(`${source.id}: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  };
+  for (let i=0; i<sources.length && !opts?.signal?.aborted; i+=3) {
+    await Promise.all(sources.slice(i,i+3).map((source,j) => read(source,i+j)));
+  }
+  for (let rank=0; rank<limit && candidates.length<limit; rank++) {
+    for (const pool of pools) {
+        const candidate = pool[rank];
+        if (!candidate) continue;
         const host = (() => {
           try {
             return new URL(candidate.url).hostname.replace(/^www\./i, "").toLowerCase();
@@ -298,9 +318,6 @@ export async function fetchGalleryCandidates(opts?: {
         if (!host || seenHosts.has(host)) continue;
         seenHosts.add(host);
         candidates.push(candidate);
-      }
-    } catch (err) {
-      errors.push(`${source.id}: ${err instanceof Error ? err.message : String(err)}`);
     }
   }
 

@@ -3,7 +3,7 @@
 // CLASP_ALLOW_MOCK=1 for smoke harnesses — never exposed in the UI.
 
 import { ProviderConfig, type ClaspConfig, resolvePeelJudgeProviderConfig } from "../config";
-import { sanitizeProviderConfig } from "../config";
+import { activeRuntimeProfile, RUNTIME_ENDPOINT, usesRuntimeConnection, sanitizeProviderConfig } from "../config";
 import { llamaBaseUrl, llamaCompactWindow, normalizeLlamaConfig, resolveRunParams, assessLlamaVisionCapability, llamaModelsDir } from "../integrations/llamacpp";
 import { AnthropicProvider } from "./anthropic";
 import { GeminiProvider } from "./gemini";
@@ -12,6 +12,7 @@ import { MockProvider } from "./mock";
 import { OpenAIProvider } from "./openai";
 import { Provider } from "./types";
 import { withRuntimeContract } from "./runtime";
+import { desktopRuntime } from "../integrations/clasped";
 
 const REAL_PROVIDERS = new Set(["anthropic", "openai", "gemini", "deepseek", "llamacpp", "ninfer"]);
 
@@ -43,6 +44,15 @@ function makeRawProvider(
     case "anthropic":
       return new AnthropicProvider(clean);
     case "openai":
+      if (usesRuntimeConnection(clean)) {
+        const key = desktopRuntime()?.session || process.env.CLASP_RUNTIME_SESSION;
+        if (!key || !activeRuntimeProfile() ||
+            clean.model !== activeRuntimeProfile() || clean.baseUrl !== RUNTIME_ENDPOINT) {
+          throw new Error("The runtime model and endpoint must match the active CLASP Runtime session.");
+        }
+        return new OpenAIProvider({ ...clean, apiKey: key },
+          "clasp-runtime", undefined, true);
+      }
       return new OpenAIProvider(clean);
     case "gemini":
       return new GeminiProvider(clean);

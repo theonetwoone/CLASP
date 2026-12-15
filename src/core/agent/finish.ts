@@ -16,6 +16,7 @@ import {
   assessDesignLanguageGate,
   assessHostVerificationGate,
   assessResearchHonestyGate,
+  assessReskinGate,
   DeliveryEvidence,
   hostVerificationCloseOutMessage,
   hostVerificationEvidence,
@@ -35,6 +36,8 @@ import {
   type HostVerificationResult,
 } from "./host-verification";
 import { RunLedger } from "../kernel/run-ledger";
+import { assessResearchBreadthGate } from "./research-breadth";
+import { assessDesignDirectionGate } from "./design-direction";
 import { delegatedGoalText } from "./task-input";
 import {
   BrainJudgmentMode,
@@ -52,6 +55,7 @@ import type { ModelDose } from "../memory/field";
 import { deriveChildBandView, parentRunIdOf, readChildBandView, writeChildBandView } from "./depth-handle";
 import {
   judgeTaskCompletion,
+  assessTaskVerdict,
   type TaskEvidenceEntry,
   type TaskCompletionVerdict,
   type TaskRunContract,
@@ -285,7 +289,7 @@ export interface FinishToolOptions {
    * the loop says what the model could not know. When the window-shaped lease
    * deferred `workspace`, this refusal names `write_file` (a tool that is not on
    * the model's schema), which is a loop generator rather than a correction.
-   * MEASURED (`run_mwvvrv8w_yaxh0p`, 2026-11-25): lease served
+   * MEASURED (`run_example_05f243`, 2026-11-25): lease served
    * base/research/artifact-inspection/baseline, deferred `workspace`; the model
    * looped read_file/run_notes/todo for 20+ turns while this exact refusal kept
    * demanding a write no served tool could perform. The callback may also open
@@ -306,10 +310,10 @@ export interface FinishToolOptions {
    * evidence and host-verification gates, immediately before `onFinish`; a
    * refusal returns the corrective message to the model and keeps the run open.
    * Used for the pre-finish craft/visual self-review measured on run
-   * `run_mxehu8z3_rru8g1` (the terminal-only craft verdict could not be acted on).
+   * `run_example_77dfc7` (the terminal-only craft verdict could not be acted on).
    */
   preFinishReview?: (args: FinishArgs) => Promise<
-    { ok: true } | { ok: false; message: string }
+    { ok: true; limitation?: string } | { ok: false; message: string; exhausted?: boolean }
   >;
   /** When true, reject thin meta summaries that hide the real answer. */
   requireSubstantiveSummary?: () => boolean;
@@ -356,9 +360,8 @@ export interface FinishToolOptions {
    * verifier stays additive either way.
    */
   onVerifierFailure?: (message: string) => void;
-  /** Sole host completion authority, evaluated after the fresh semantic auditor
-   * updates criterion state. */
-  assessCompletion?: () => {
+  /** Assess the fresh proposed criteria before publishing the unified verdict. */
+  assessCompletion?: (draft: TaskRunContract) => {
     accepted: boolean;
     remaining: Array<{ id: string; status: string; rationale: string }>;
     nextAction?: { criterionId: string; action: string };
@@ -380,7 +383,7 @@ export interface FinishToolOptions {
    * demanding it turns the package's only legal finish (noWorkspaceChange) into a
    * loop that burns the package's allowance.
    *
-   * MEASURED (`run_mukzppg6_9pfm66_pkg1`/`_pkg5`, 2026-09-28): both packages
+   * MEASURED (`run_example_75b74c_pkg1`/`_pkg5`, 2026-09-28): both packages
    * completed their per-unit results, called finish with noWorkspaceChange=true,
    * and were refused with "this ask requires delivering files this run … write_file
    * a new or fully rewritten page" — a write their own schema denied. They then
@@ -676,8 +679,6 @@ export function registerFinishTool(
   opts: FinishToolOptions = {},
 ): void {
   let researchHonestyRepeats = 0;
-  /** Corrective passes spent on the design-language gate (see its block): bounded like research. */
-  let designLanguageRepeats = 0;
   // Deny ceilings for the project's own check are per-run, like the auditor's.
   const hostVerificationState = newHostVerificationState();
   /**
@@ -832,7 +833,7 @@ export function registerFinishTool(
          * The research honesty gate applies to CONTRACTED runs too.
          *
          * It used to be skipped whenever an adaptive task contract existed — i.e. on exactly the
-         * long, "worthy" asks that do the research. MEASURED (`run_muy78nkb_9i2fw6`, 2026-10-07): a
+         * long, "worthy" asks that do the research. MEASURED (`run_example_5b3e66`, 2026-10-07): a
          * contracted redesign run spent its whole research step inside five galleries (awwwards 21,
          * bestwebsite.gallery 17, benhowdle.im 16, siteinspire 13, godly.website 3 URL mentions) and
          * never opened one candidate design; nothing refused it. The `research-listing-only` rule in
@@ -881,53 +882,45 @@ export function registerFinishTool(
             }
             return { ok: true, output: research.message || "finish not accepted yet: research evidence is insufficient." };
           }
-        }
-        /**
-         * DESIGN-LANGUAGE TRACEABILITY — THE HANDOVER'S OWN VERIFIER, FINALLY ON THE FINISH PATH.
-         *
-         * MEASURED (`run_mvqh02s8_ns1enm`, 2026-10-27): the run was handed measured design facts from
-         * the reference it opened (`host.design-language`, 8 requests) and implemented four of them —
-         * but `assessDesignLanguageGate` had NO production caller (`assessDeliveryFinish`, its only
-         * route, is dead code in this tree), so a delivery that carried none of the committed
-         * mechanisms could not be refused, and the receipt could not say what was missing. The
-         * owner's report on the run: "it wasn't able to apply the design inspiration at all?" — and
-         * nothing in the harness measured that claim either way.
-         *
-         * The gate's own doctrine is preserved: VALUES are advisory (a build may legitimately keep the
-         * project's identity); a missing EFFECTS mechanism is refused, because a "design language" of
-         * fonts/palette with none of the observed behaviour is exactly the blandest-passing case. The
-         * refusal is bounded to three corrective passes, then the gap is recorded and the run proceeds
-         * — the same shape as the research honesty gate above.
-         */
-        if (!parsed.blocked && ev && opts.uiContents) {
-          try {
-            const designFiles = opts.uiContents();
-            if (designFiles.size) {
-              const design = assessDesignLanguageGate(ev, designFiles);
-              if (!design.ok) {
-                designLanguageRepeats += 1;
-                if (designLanguageRepeats < 3) {
-                  return {
-                    ok: true,
-                    output:
-                      (design.message
-                        ? `finish not accepted yet: ${design.message}`
-                        : "finish not accepted yet: the measured design language was not realised in the delivered files.") +
-                      " Implement at least two of the observed mechanisms (not only the values), then finish again; " +
-                      "if the project's own identity is kept deliberately, say which source values you adopted and which you kept.",
-                  };
-                }
-                // Bounded: after three passes the gap is stated, not looped on.
-                ev.designLanguageFidelity = {
-                  ...(ev.designLanguageFidelity || { ok: false, matched: [] }),
-                  ok: false,
-                  missing: design.message ? [design.message] : ev.designLanguageFidelity?.missing || [],
-                };
-              }
-            }
-          } catch {
-            // A verifier that throws must not block delivery; the finding stays absent, not fabricated.
+          // Check whether a requested survey includes independent observations.
+          const breadth = assessResearchBreadthGate(researchEvidence);
+          if (!breadth.ok) {
+            ev.researchBreadthAttempts = (ev.researchBreadthAttempts ?? 0) + 1;
+            return {
+              ok: true,
+              output: breadth.message || "finish not accepted yet: research breadth is not met.",
+            };
           }
+          const direction = assessDesignDirectionGate(researchEvidence, parsed.assessment, parsed.summary);
+          if (!direction.ok) {
+            ev.directionAttempts = (ev.directionAttempts ?? 0) + 1;
+            return {
+              ok: true,
+              output:
+                direction.message ||
+                "finish not accepted yet: name the observed design source(s) that informed the delivery.",
+            };
+          }
+        }
+        // Record signature hints without forcing a font, grid or animation count onto a new brief.
+        if (!parsed.blocked && ev?.designLanguage && opts.uiContents) {
+          try {
+            const files = opts.uiContents();
+            if (files.size) assessDesignLanguageGate(ev, files);
+          } catch { /* Optional comparison, never fabricate a finding. */ }
+        }
+        // A fresh artifact can reproduce the previous structure under a new filename.
+        if (!parsed.blocked && ev?.freshBuildAsk && ev.priorDeliveryFingerprint && opts.uiContents) {
+          try {
+            const reskin = assessReskinGate(ev, opts.uiContents());
+            if (!reskin.ok) {
+              ev.reskinAttempts = (ev.reskinAttempts ?? 0) + 1;
+              return {
+                ok: true,
+                output: reskin.message || "finish not accepted yet: the delivery repeats the prior page's structure.",
+              };
+            }
+          } catch { /* Optional comparison, never fabricate a finding. */ }
         }
         // Incomplete PDF/book coverage: cannot claim full ingest done.
         if (!parsed.blocked && opts.ingestCoverageIncomplete?.() === true) {
@@ -1000,7 +993,7 @@ export function registerFinishTool(
         // per-unit results reach the parent through THIS summary: the fresh auditor is
         // given `summary` + `assessment`, never the child's transcript.
         //
-        // MEASURED (live children run_mubd1cf3_qez8p2_pkg2): the package observed all three
+        // MEASURED (live children run_example_441ef5_pkg2): the package observed all three
         // of its units, reflected `finish` four times, ended a turn on "Package bar is met —
         // I'll close with the three results", called finish with a one-line summary, and the
         // auditor refused it — correctly, because the results were not in the summary. The
@@ -1034,7 +1027,7 @@ export function registerFinishTool(
           }
           // AND THE RESULT MUST BE CHECKABLE. The fresh source-claim audit requires any claim
           // it marks `supported` to carry a quote that appears VERBATIM in the cited evidence
-          // — a real anti-fabrication rule. MEASURED (live children run_mubfncmu_2p0i7x_pkg2/
+          // — a real anti-fabrication rule. MEASURED (live children run_example_226bab_pkg2/
           // pkg4): packages reported "modules/m01.js:93 — returns the value unchanged", which
           // is true and grounded, but carried no quotation, so the audit turned the criterion
           // `unknown` with "S14 supported source claim without verified quoted support" and
@@ -1108,9 +1101,10 @@ export function registerFinishTool(
           } catch {
             // Fact sensor is additive; the verifier can still judge other evidence.
           }
-          const taskVerdict = await judgeTaskCompletion({
+          const proposal = await judgeTaskCompletion({
             provider: taskAuditProvider,
             task: opts.task?.() ?? "",
+            designLanguage: ev?.designLanguage,
             contract: taskContract,
             evidence: opts.taskEvidence?.() ?? [],
             summary: parsed.summary,
@@ -1121,17 +1115,19 @@ export function registerFinishTool(
             signal: opts.signal,
             onVerifierFailure: (message) => opts.onVerifierFailure?.(message),
           });
+          const { verdict: taskVerdict, completion } = opts.assessCompletion
+            ? assessTaskVerdict(taskContract, proposal, opts.assessCompletion)
+            : { verdict: proposal, completion: undefined };
           try {
             opts.onTaskCompletionVerdict?.(taskVerdict);
           } catch {
             // Observability/credit is additive; never block the finish gate.
           }
-          const completion = opts.assessCompletion?.();
           if (!taskVerdict.usedModel) {
             /**
              * THE ABORTED-AUDIT CASE, NAMED — see `judgeTaskCompletion`'s catch.
              *
-             * MEASURED (`run_mvqh02s8_ns1enm`, 2026-10-27): the audit was cut by the run's abort
+             * MEASURED (`run_example_fc2f75`, 2026-10-27): the audit was cut by the run's abort
              * signal, and this branch told the model "retry finish once" while the same signal was
              * still aborted. The denial is honest either way, but the sentence must not claim a
              * control failure: nothing about the delivery was judged, and the run is ending for the
@@ -1202,7 +1198,8 @@ export function registerFinishTool(
                 "do not convert an unavailable audit into success.",
             };
           }
-          if (completion ? !completion.accepted : !taskVerdict.pass) {            const unmet = completion?.remaining || taskVerdict.criteria
+          if (completion ? !completion.accepted : !taskVerdict.pass) {
+            const unmet = completion?.remaining || taskVerdict.criteria
               .filter((item) => item.status !== "met")
               .map((item) => ({ id: item.id, status: item.status, rationale: item.rationale }));
             const nextAction = (taskVerdict.pass ? completion?.nextAction?.action : taskVerdict.nextAction) || completion?.nextAction?.action ||
@@ -1221,7 +1218,7 @@ export function registerFinishTool(
             /**
              * THE ONE PLACE THIS INCREMENT MAY REFUSE, AND WHY IT IS THIS ONE.
              *
-             * MEASURED (live `run_muranob0_q2rz6x_b1_pkg1`): the refusal below is handed to the
+             * MEASURED (live `run_example_283da0_b1_pkg1`): the refusal below is handed to the
              * model, and the loop's `terminal()` then accepts the SAME un-blocked finish as a
              * terminal `incomplete` — so the run ended holding 148,658 of its 240,000-token
              * allowance, having been told exactly what was missing and never given the turn in
@@ -1344,11 +1341,21 @@ export function registerFinishTool(
         if (!parsed.blocked && opts.preFinishReview) {
           const review = await opts.preFinishReview(parsed);
           if (!review.ok) {
+            if (review.exhausted) {
+              const summary = "Work remains unverified. " + review.message;
+              finishNow({ ...parsed, summary, blocked: true, verified: undefined });
+              return { ok:true, output:summary, data:{ blocked:true, preFinishCraft:true,
+                unverifiedDelivery:true, craftReviewExhausted:true } };
+            }
             return {
               ok: true,
               output: review.message,
               data: { completionRejected: true, preFinishCraft: true },
             };
+          }
+          if (review.limitation) {
+            parsed.summary += "\n\n" + review.limitation;
+            parsed.verified = [parsed.verified,review.limitation].filter(Boolean).join(" ");
           }
         }
         finishNow(parsed);
@@ -1482,9 +1489,10 @@ export async function executeFinishDecision(
   const dispatched = await input.registry.dispatch(FINISH_TOOL_NAME, args, input.ctx, true);
   return {
     executed: true,
-    denied: !dispatched.ok || /finish not accepted yet:/i.test(dispatched.output),
+    denied: !dispatched.ok || dispatched.data?.completionRejected === true ||
+      dispatched.data?.hostVerificationDenied === true || /^finish (?:not accepted yet|refused):/i.test(dispatched.output.trim()),
     callId: id,
-    output: dispatched.output,
+    output: dispatched.output || dispatched.error || "",
     data: (dispatched.data as Record<string, unknown> | undefined) ?? null,
     args: parseFinishArgs(args),
     authored: {

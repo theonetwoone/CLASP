@@ -9,7 +9,7 @@
  * always went through ranking, so naming a capsule did not guarantee serving it.
  *
  * These two read-only projections add the missing direction using primitives that
- * already exist — `capsulePlaneContent` (the canonical 4+2 accessors) and
+ * already exist — `bandContent` (human-readable canonical 4+2 projection) and
  * `edgesFromCapsule` (typed coalition links). No second memory stack, no parallel
  * renderer, no new storage.
  *
@@ -18,12 +18,12 @@
  * bands of the capsule the caller named and nothing else.
  */
 
-import { capsulePlaneContent } from "./capsule-planes";
+import { createHash } from "crypto";
+import { bandContent } from "./bands";
 import { edgesFromCapsule, resolveGraph, type EdgeKind } from "./coalition";
 import { corpusSliceAddress } from "../media/corpus-address";
 import { capsuleStatus, populatedLayers, tokenize, type Capsule } from "./capsule";
 import { baseRelevance, salience } from "./field";
-import type { VectorPlane } from "../search/hybrid";
 
 /** Canonical band order. E is a support plane, not a depth step. */
 export const BAND_ORDER = ["B0", "B1", "B2", "B3", "E"] as const;
@@ -46,7 +46,7 @@ export interface CapsuleBandInfo {
 /** Which of the 4+2 planes actually carry content, and how much. */
 export function capsuleBandInfo(capsule: Capsule): CapsuleBandInfo[] {
   return BAND_ORDER.map((band) => {
-    const text = capsulePlaneContent(capsule, band as VectorPlane) || "";
+    const text = bandContent(capsule, band);
     return { band, populated: text.trim().length > 0, chars: text.length };
   });
 }
@@ -192,6 +192,30 @@ export interface CapsuleOpenResult {
   deeperBands: CapsuleBand[];
   links: Array<{ kind: EdgeKind; to: string }>;
   chars: number;
+  cursors?: CapsuleBandCursor[];
+  page?: CapsuleBandCursor & { totalChars: number; nextOffset?: number };
+}
+
+export interface CapsuleBandCursor {
+  band: CapsuleBand;
+  offset: number;
+  revision: string;
+}
+
+/** Revisions identify the exact projected text, not its mutable lifecycle counters. */
+function bandRevision(capsule: Capsule, scope: string | undefined, band: CapsuleBand, content: string): string {
+  return createHash("sha256").update(JSON.stringify([scope || "", capsule.id, band, content])).digest("hex");
+}
+
+function splitPair(content: string, index: number): boolean {
+  return index > 0 && index < content.length &&
+    ((content.charCodeAt(index - 1) & 0xfc00) === 0xd800 && (content.charCodeAt(index) & 0xfc00) === 0xdc00 ||
+     content[index - 1] === "\r" && content[index] === "\n");
+}
+
+function pageEnd(content: string, offset: number, limit: number): number {
+  const end = Math.min(content.length, offset + limit);
+  return splitPair(content, end) ? end - 1 : end;
 }
 
 /**
@@ -201,12 +225,36 @@ export interface CapsuleOpenResult {
  */
 export function renderCapsuleOpen(
   capsule: Capsule,
-  opts?: { throughBand?: CapsuleBand; includeLinks?: boolean; bandChars?: number; scope?: string },
+  opts?: {
+    throughBand?: CapsuleBand; includeLinks?: boolean; bandChars?: number; scope?: string;
+    offset?: number; revision?: string;
+  },
 ): CapsuleOpenResult {
   const throughBand: CapsuleBand = BAND_ORDER.includes(opts?.throughBand as CapsuleBand)
     ? (opts!.throughBand as CapsuleBand)
     : "B0";
-  const bandChars = Math.max(200, Math.min(20_000, Math.floor(opts?.bandChars ?? 4_000)));
+  const bandChars = Math.max(200, Math.min(20_000, Math.floor(Number(opts?.bandChars) || 4_000)));
+  if (opts?.offset !== undefined) {
+    const offset = opts.offset;
+    const content = bandContent(capsule, throughBand);
+    const revision = bandRevision(capsule, opts.scope, throughBand, content);
+    if (!Number.isSafeInteger(offset) || offset < 0 || offset > content.length || splitPair(content, offset)) {
+      throw new RangeError("Invalid memory_open offset. Start this band at offset=0.");
+    }
+    if ((offset > 0 || opts.revision !== undefined) && opts.revision !== revision) {
+      throw new RangeError("Missing or stale memory_open revision. Restart this band at offset=0 without a revision.");
+    }
+    const end = pageEnd(content, offset, Math.min(4_000, bandChars));
+    const slice = content.slice(offset, end);
+    const more = end < content.length;
+    const header = `memory_open throughBand=${throughBand} [${offset},${end})/${content.length} · revision=${revision}` +
+      (more ? ` · continue with offset=${end} and this revision` : " · end");
+    return {
+      text: `${header}\n${slice}`,
+      bandsServed: [throughBand], deeperBands: [], links: [], chars: slice.length,
+      page: { band: throughBand, offset, revision, totalChars: content.length, ...(more ? { nextOffset: end } : {}) },
+    };
+  }
   const includeLinks = opts?.includeLinks !== false;
   const info = capsuleBandInfo(capsule);
   const ceiling = BAND_ORDER.indexOf(throughBand);
@@ -215,6 +263,16 @@ export function renderCapsuleOpen(
     .filter((item) => BAND_ORDER.indexOf(item.band) > ceiling && item.populated)
     .map((item) => item.band);
   const graph = resolveGraph(capsule);
+
+  // The navigation header may expose a verified address, never the cold
+  // evidence body. Only include a named section if the card claims that same
+  // slice and its stored SHA prefix agrees with the canonical corpus identity.
+  const sourceHash = String(capsule.sourceHash || "").replace(/^sha256:/i, "").toLowerCase();
+  const address = /^[a-f0-9]{12,64}$/.test(sourceHash) ? "sha256:" + sourceHash.slice(0, 12) : "";
+  const locator = String(capsule.evidence || "").slice(0, 300).split(/\r?\n/, 1)[0].trim()
+    .match(/^sha256:([a-f0-9]{12,64})\s+·\s+([\p{L}\d _-]{1,72}\s+(§[\p{L}\d._-]{1,64}))$/iu);
+  const section = locator && sourceHash.startsWith(locator[1].toLowerCase()) &&
+    String(capsule.sliceIdentity || "").split(/[\s·]/).includes(locator[3]) ? " · " + locator[2] : "";
 
   const lines: string[] = [
     `## CAPSULE ${capsule.id}`,
@@ -228,7 +286,7 @@ export function renderCapsuleOpen(
     // Provenance: a capsule that cannot be traced is a claim. The corpus hash the
     // ingest recorded is the same hash the retained source is filed under, so the
     // address here is directly reopenable with evidence_open.
-    ...(capsule.evidence ? [`source: ${capsule.evidence}`] : []),
+    ...(address ? ["source: " + address + section] : []),
     ...(capsule.sliceIdentity ? [`slice: ${capsule.sliceIdentity}`] : []),
     ...(capsule.sourceHash
       ? [`retained source: ${corpusSliceAddress(capsule.sourceHash)} — evidence_open returns its retained index (chunks or grounded excerpts) or one exact slice`]
@@ -240,15 +298,22 @@ export function renderCapsuleOpen(
   ];
 
   let chars = 0;
+  const cursors: CapsuleBandCursor[] = [];
   for (const band of bandsServed) {
-    const content = (capsulePlaneContent(capsule, band as VectorPlane) || "").trim();
+    const content = bandContent(capsule, band);
     lines.push(`### ${band} — ${BAND_ROLE[band]}`);
     if (!content) {
       lines.push(band === "B0" ? "(this capsule has no cue text)" : "(empty — nothing stored at this band)");
     } else {
-      const slice = content.length > bandChars ? `${content.slice(0, bandChars)}\n… [${content.length - bandChars} more characters at this band]` : content;
+      const end = pageEnd(content, 0, bandChars);
+      const slice = content.slice(0, end);
       chars += slice.length;
       lines.push(slice);
+      if (end < content.length) {
+        const revision = bandRevision(capsule, opts?.scope, band, content);
+        cursors.push({ band, offset: end, revision });
+        lines.push(`… [partial; ${content.length - end} more characters. Continue memory_open throughBand=${band} offset=${end} revision=${revision}]`);
+      }
     }
     lines.push("");
   }
@@ -276,5 +341,6 @@ export function renderCapsuleOpen(
   }
   lines.push("", "Read-only: this call did not rank, approve, promote or modify anything.");
 
-  return { text: lines.join("\n"), bandsServed: [...bandsServed], deeperBands, links, chars };
+  return { text: lines.join("\n"), bandsServed: [...bandsServed], deeperBands, links, chars,
+    ...(cursors.length ? { cursors } : {}) };
 }

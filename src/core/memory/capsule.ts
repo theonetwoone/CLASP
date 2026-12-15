@@ -5,6 +5,7 @@
 // evidence↔Anchor). `context` is deprecated — folded into Grasp or Enact.
 
 import { applyBandAliases } from "./bands";
+import { normalizeClaimOrigins, type ClaimOrigin } from "./claim-integrity";
 import { normalizeContract, ReconstructionContract } from "./contract";
 import { ExactAtom, normalizeExactAtoms } from "./exact";
   import {
@@ -187,6 +188,8 @@ export interface Capsule {
    * serializes and behaves exactly as before.
    */
   exemplars?: string;
+  /** Local review metadata. Never included in the served knowledge planes. */
+  claimOrigins?: ClaimOrigin[];
   /** Anchor (cold) — pointers only: path, URL, ingest hash — never the book. */
   evidence: string;
   baseDependencies: string[];
@@ -398,6 +401,7 @@ export function normalizeCapsule(raw: Capsule | Record<string, unknown>): Capsul
     wins: typeof aliased.wins === "number" ? aliased.wins : 0,
     createdAt: typeof aliased.createdAt === "number" ? aliased.createdAt : Date.now(),
     updatedAt: typeof aliased.updatedAt === "number" ? aliased.updatedAt : Date.now(),
+    claimOrigins: normalizeClaimOrigins(aliased.claimOrigins),
     sourceHash: typeof aliased.sourceHash === "string" ? aliased.sourceHash : undefined,
     // Must be threaded here: this literal is the only enumerating site in the
     // load path, so a flag omitted from it would be dropped on every read and

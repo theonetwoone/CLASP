@@ -1,22 +1,4 @@
-// Research satisfaction — the bar that stops research being "done" on poor first sources.
-//
-// WHY THIS MODULE EXISTS
-//
-// The owner's requirement, verbatim: *"make sure that our research skills are without a doubt top tier
-// and always good at various amounts of research needed for the research to always be meaningful in
-// regards to the ask and never just done based on poor first sources it should keep going until any llm
-// feels confident that the research either compiled the capsule they were looking for or the information
-// needed to solve the task in the high satisfaction level we are looking for."*
-//
-// The measured audit before this work (2026-09-29): sufficiency was the synthesis model's own boolean
-// plus structural guards whose floor was ONE supported claim with ONE fetched URL, and `reference` meant
-// "at least 1500 characters of prose that is not a link wall". A single weak but long page therefore
-// cleared every mechanical test end to end. Nothing counted sources, domains, independence or class, and
-// the follow-up pass ran only if that same model volunteered a next query.
-//
-// These checks pin the replacement: declared needs proportional to the ask, an evidence class per source,
-// corroboration on independent domains, gap-directed rounds that keep going, and a run that cannot
-// present an open need as answered.
+// Check whether the research record satisfies the declared evidence requirements.
 
 import * as fs from "fs";
 import * as os from "os";

@@ -144,7 +144,8 @@ export function buildSinkSet(input: SinkSetInput = {}): SinkSet {
   }
   if (!standardText && input.root) {
     try {
-      const loaded = loadStandards(input.root);
+      // Same set the compiler serves: project standards over a promoted global bar (compiler.ts).
+      const loaded = loadStandards(input.root, { includeGlobal: true });
       if (loaded.length) {
         standardText = renderStandardBlock(loaded);
         standardLive = true;

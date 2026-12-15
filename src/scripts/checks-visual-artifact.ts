@@ -325,7 +325,7 @@ export async function runVisualArtifactCheck(
 
   // ── (f) D2's TERMINUS — the pixels a run HAS are the pixels the craft reviewer is given ──────
   /**
-   * MEASURED (`run_mupvh8g8_7b4ep8`): `wide.png`/`narrow.png` written at 18:48:03, eight
+   * MEASURED (`run_example_748eca`): `wide.png`/`narrow.png` written at 18:48:03, eight
    * `verify-vision/vision_*.jpg` already on disk, `inspect_artifact` succeeded four times — and the
    * craft verdict 22 seconds later still reported "No render evidence supplied … judged only on
    * source files". These four assertions are that sentence's obituary: the module that resolves the
@@ -397,21 +397,32 @@ export async function runVisualArtifactCheck(
      * verdict call, and the judge must receive the copy, never the run's own evidence object.
      */
     const loopSrc = fs.readFileSync(path.join(__dirname, "../../src/core/agent/loop.ts"), "utf8");
-    const resolveAt = loopSrc.indexOf("renderEvidenceForJudge({");
-    const verdictAt = loopSrc.indexOf("craftVerdictFor({");
+    // The earlier, cheap mode-off verdict is independent of the terminal review.
+    // Assert the handoff within the actual review function, including the copy and both panels.
+    const boundaryStart = loopSrc.indexOf("const reviewCraftAtBoundary =");
+    const boundaryEnd = loopSrc.indexOf("\n  };", boundaryStart);
+    const boundary = boundaryStart >= 0 && boundaryEnd > boundaryStart ? loopSrc.slice(boundaryStart, boundaryEnd) : "";
+    const resolveAt = boundary.indexOf("const judgeRenderEvidence = renderEvidenceForJudge({");
+    const receiptAt = boundary.indexOf('ledger.append("craft.render-evidence"');
+    const copyAt = boundary.indexOf("const judgeEvidence:");
+    const verdictAt = boundary.indexOf("craftVerdictFor({");
+    const copy = boundary.slice(copyAt, verdictAt);
+    const verdict = boundary.slice(verdictAt);
     checkFn(
       "(f) the loop resolves the render evidence BEFORE the verdict asks, and passes it on a copy",
       resolveAt > -1 &&
-        verdictAt > resolveAt &&
-        /ev: judgeEvidence/.test(loopSrc) &&
-        /ledger\.append\("craft\.render-evidence"/.test(loopSrc) &&
-        !/ev: judgeRenderEvidence\.resolution/.test(loopSrc),
-      JSON.stringify({ resolveAt, verdictAt }),
+        resolveAt < receiptAt && receiptAt < copyAt && copyAt < verdictAt &&
+        /judgeRenderEvidence\.supplied\s*\?\s*\{\s*\.\.\.input\.ev,/.test(copy) &&
+        /verifyUiShotPaths:\s*judgeRenderEvidence\.paths/.test(copy) &&
+        /judgeRenderEvidence\.paired[\s\S]+uiBeforeShotPaths:\s*judgeRenderEvidence\.beforePaths/.test(copy) &&
+        /ev:\s*judgeEvidence\b/.test(verdict) &&
+        !/ev:\s*judgeRenderEvidence\.resolution/.test(verdict),
+      JSON.stringify({ boundaryStart, boundaryEnd, resolveAt, receiptAt, copyAt, verdictAt }),
     );
     /**
      * (f2) A RUN'S OWN `browse_page` CAPTURES ARE PIXELS TOO — and somebody else's page is NOT.
      *
-     * MEASURED (`run_mus608uu_ilkoj9`, 2026-10-03): nine `browse_page` screenshots of the run's own
+     * MEASURED (`run_example_7c0b7c`, 2026-10-03): nine `browse_page` screenshots of the run's own
      * delivery at `http://localhost:4323/` were written to `.clasp/runs/<runId>/browse/<ts>/wide.png`
      * and stored as `kind: "browser-state"` bodies that NAMED those paths in their own text. The craft
      * verdict at the terminus reported `supplied: false` and told the model "No rendered screenshot,
@@ -508,7 +519,7 @@ export async function runVisualArtifactCheck(
    * three device classes; without them it is `supplied:false` and names the directories it measured.
    *
    * That is the difference between "the code calls the resolver" and "a run that has pixels records
-   * that its judge was given them" — the exact pair `run_mupvh8g8_7b4ep8` failed.
+   * that its judge was given them" — the exact pair `run_example_748eca` failed.
    */
   const terminusRun = async (
     withPixels: boolean,

@@ -1,3 +1,4 @@
+import { eligibleGold } from "./reconstruction-receipt";
 // GRASP gold export — approved ingest capsules + decision_record for future training.
 // Fine-tune / LoRA is later; this is the dataset pipe only (GRASP §9.1 subset).
 
@@ -54,6 +55,9 @@ export function appendGraspGoldExport(
   root: string,
   capsule: Capsule,
 ): { ok: boolean; path?: string; error?: string } {
+  if (capsule.status !== "approved" || capsule.trainingEligibility !== "approved_gold" || !eligibleGold(capsule.reconstructionReceipt)) {
+    return { ok:false, error:"Gold export requires approved, demonstrated source-grounded memory" };
+  }
   if (!String(capsule.sourceHash || "").trim()) {
     return { ok: false, error: "no sourceHash — not ingest gold" };
   }

@@ -2,7 +2,7 @@
 //
 // WHY THIS EXISTS
 //
-// MEASURED (`run_mupvh8g8_7b4ep8`, ledger seq 757 of 766): the craft verdict fired ONCE, after 62
+// MEASURED (`run_example_748eca`, ledger seq 757 of 766): the craft verdict fired ONCE, after 62
 // iterations and 8.04M tokens — after the budget was spent. On a cancelled run the only possible
 // output was "Nothing was delivered." The judgment exists and is correct; it simply cannot
 // influence anything, because at the terminus there is nothing left to influence.
@@ -39,6 +39,7 @@ import * as path from "path";
 import type { Provider } from "../providers/types";
 import { agentCallTimeoutMs, agentCompletionMaxTokens } from "../providers/reasoning";
 import { loadVisionAttachments, VISION_COVERAGE_LIMIT, visionShotLabelLines } from "../media/vision-feed";
+import { visionBudget } from "../media/image-resize";
 import type { Registry, ToolContext, ToolDefinition, ToolResult } from "../tools/registry";
 import type { DeliveryEvidence } from "../agent/delivery-gate";
 import {
@@ -119,7 +120,7 @@ export interface JudgeArtifactVerdict {
     refs: Array<{ path: string; label: string; viewport: string; source: string }>;
     /** True when at least one pixel could be attached to the judge. */
     supplied: boolean;
-    /** True when the provider itself cannot accept images (so pixels exist but were unread). */
+    /** True when the provider advertises vision, independent of successful delivery. */
     providerVision: boolean;
     /** Places a screenshot should have been and was not, with the reason. */
     gaps: Array<{ source: string; reason: string }>;
@@ -192,6 +193,7 @@ export function uncheckableCriteria(
   criteria: string[],
   evidence: RenderEvidenceRefs,
   providerVision: boolean,
+  currentPixelCount?: number,
 ): UncheckedClaim[] {
   const out: UncheckedClaim[] = [];
   const current = evidence.current.length;
@@ -219,13 +221,20 @@ export function uncheckableCriteria(
       });
       continue;
     }
-    if (interactive && current === 0) {
+    if (visual && currentPixelCount === 0) {
+      out.push({ claim: criterion,
+        why: "Current references exist but no current pixels reached a completed artifact review. Recheck with a readable render within the receiver limits." });
+      continue;
+    }
+    // This review receives image paths, never the browser executor's outcome.
+    // Static viewport coverage cannot certify an operation or transition.
+    if (interactive) {
       out.push({
         claim: criterion,
         why:
-          "an interaction/state criterion with no browser action or state trace: screenshots (even when " +
-          "present) do not prove clicks, navigation, persistence or animation. Evidence required: " +
-          "inspect_artifact/browse_page with the declared action that reaches the state.",
+          "This image review cannot confirm the intended interaction. Check the browser trace and " +
+          "the relevant before and after states for this revision. A submitted action or a pixel " +
+          "difference alone cannot prove clicks, navigation, persistence or animation.",
       });
       continue;
     }
@@ -407,7 +416,8 @@ export async function judgeArtifact(
   // "no render evidence supplied" must be a measured statement and never an assumption.
   const evidence = resolveRenderEvidenceRefs(root, runId);
   const providerVision = !!(opts.provider && opts.provider.capabilities?.().vision);
-  const shotPaths = evidence.refs.map((ref) => ref.path);
+  // Pre-edit images have their own comparison panel. Never label them CURRENT.
+  const shotPaths = evidence.current.map((ref) => ref.path);
 
   const wantsRenderOnly = /^https?:\/\//i.test(artifact);
   const read = readSources(root, artifact, [...files, ...siblingEntry(root, artifact)]);
@@ -485,6 +495,7 @@ export async function judgeArtifact(
   );
 
   let modelVerdict: ModelVerdict | null = null;
+  let currentPixelCount = 0;
   let craftResult: CraftJudgeResult | null = null;
   let providerNote = "";
   if (opts.provider && (opts.mode ?? "auto") !== "off") {
@@ -518,7 +529,7 @@ export async function judgeArtifact(
             shotPaths,
             path.join(root, ".clasp", "shots", runId, "craft-vision"),
             VISION_COVERAGE_LIMIT,
-            { withLabels: true },
+            { withLabels: true, budget: visionBudget(opts.provider, Math.min(shotPaths.length, VISION_COVERAGE_LIMIT)) },
           )
         : [];
       if (pixels.length) {
@@ -531,6 +542,8 @@ export async function judgeArtifact(
             "\nJudge only what these pixels show; do not infer interaction from a static image.",
           attachments: pixels,
         } as unknown as (typeof messages)[number]);
+      } else if (shotPaths.length && providerVision) {
+        messages.push({ role: "user", content: "Current render references exist but no pixels fit this review. Mark visual criteria as unchecked." });
       }
       const result = await opts.provider.chat(messages, [], {
         signal: opts.signal,
@@ -538,6 +551,7 @@ export async function judgeArtifact(
         timeoutMs: agentCallTimeoutMs({ thinking: true, effort: "low", provider: opts.provider.name }),
         reasoning: { level: "low", guidance: "" },
       });
+      currentPixelCount = pixels.length;
       modelVerdict = parseModelVerdict(result.text);
       if (!modelVerdict) providerNote = "the reviewer answered with text that carried no usable verdict; the mechanical tells stand alone";
     } catch (error) {
@@ -550,7 +564,7 @@ export async function judgeArtifact(
   }
 
   const modelUnchecked = modelVerdict?.uncheckedClaims || [];
-  const uncheckedClaims = [...modelUnchecked, ...uncheckableCriteria(criteria, evidence, providerVision)];
+  const uncheckedClaims = [...modelUnchecked, ...uncheckableCriteria(criteria, evidence, providerVision, currentPixelCount)];
   const seenClaims = new Set<string>();
   const dedupedUnchecked = uncheckedClaims.filter((entry) => {
     const key = `${entry.claim}|${entry.why}`.toLowerCase();
@@ -587,7 +601,7 @@ export async function judgeArtifact(
     question,
     renderEvidence: {
       refs: evidence.refs.slice(0, 12).map((ref) => ({ path: ref.rel, label: ref.label, viewport: ref.viewport, source: ref.source })),
-      supplied: shotPaths.length > 0,
+      supplied: currentPixelCount > 0,
       providerVision,
       gaps: evidence.gaps.map((gap) => ({ source: gap.source, reason: gap.reason })),
     },
@@ -628,11 +642,13 @@ export async function judgeArtifact(
   );
   lines.push(
     `\nRENDER EVIDENCE USED\n${describeRenderEvidence(evidence)}${
-      verdict.renderEvidence.supplied
-        ? providerVision
-          ? "\n  (the pixels above were attached to the judge)"
-          : "\n  (pixels exist, but this provider cannot accept images — they were NOT read)"
-        : "\n  no render evidence exists for this run: a visual criterion is unproven from source alone"
+      currentPixelCount
+        ? "\n  " + currentPixelCount + " current image(s) attached to the artifact review."
+        : !shotPaths.length
+          ? "\n  No current render exists for this run. Source alone cannot prove a visual criterion."
+          : providerVision
+            ? "\n  Render references exist, but this artifact review did not complete with current pixels."
+            : "\n  This provider cannot inspect the available images."
     }`,
   );
   lines.push(`\nJUDGED BY: ${verdict.judgedBy}${providerNote ? ` — ${providerNote}` : ""}`);

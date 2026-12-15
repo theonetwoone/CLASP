@@ -3,7 +3,7 @@
  *
  * WHY THIS MODULE EXISTS
  *
- * MEASURED — the live user run `run_muranob0_q2rz6x`, child `…_b1_pkg1`, 2026-10-02T18:28:38Z.
+ * MEASURED — the live user run `run_example_283da0`, child `…_b1_pkg1`, 2026-10-02T18:28:38Z.
  * The package read four units, asked to finish, and its own completion audit answered "not yet":
  * C1 was unmet ("no loader/source reads show @react-three/fiber, three, gsap, lenis … actually
  * used in the project"). `finish.ts` refused that call and told it what was missing — correctly —
@@ -78,13 +78,13 @@ import { tokenBudgetRefusal } from "./loop";
  * `budget`, every one of them ONE TURN SHORT of reporting what it had found.** Their own completion
  * rows carry the arithmetic (spent + projected next prompt vs the 180,000 allowance):
  *
- *   run_mupe9lwo_pie3eh  b1_pkg1  144,489 + 38,077 = 182,566   (over by   2,566)
+ *   run_example_630726  b1_pkg1  144,489 + 38,077 = 182,566   (over by   2,566)
  *                        b1_pkg2  164,502 + 40,453 = 204,955   (over by  24,955)
  *                        b1_pkg3  152,147 + 36,852 = 188,999   (over by   8,999)
  *                        b1_pkg4  147,393 + 32,769 = 180,162   (over by     162)
  *                        b2_pkg1  156,155 + 36,784 = 192,939   (over by  12,939)
  *                        b2_pkg3  174,949 + 24,401 = 199,350   (over by  19,350)
- *   run_mupstn5s_tfsj4p  b1_pkg1  150,983 + 67,726 = 218,709   (over by  38,709)
+ *   run_example_71a4e4  b1_pkg1  150,983 + 67,726 = 218,709   (over by  38,709)
  *                        b1_pkg2  166,610 + 27,840 = 194,450   (over by  14,450)
  *                        b1_pkg3  157,086 + 35,220 = 192,306   (over by  12,306)
  *                        b1_pkg4  153,102 + 42,436 = 195,538   (over by  15,538)

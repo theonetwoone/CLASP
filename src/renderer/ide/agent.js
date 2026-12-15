@@ -255,9 +255,20 @@
 
   // --- module -----------------------------------------------------------------
 
+  let liveAgent = null;
   IDE.modules.agent = {
     /** Called once by ide/main.js; returns the §5.7 API. */
     init(runtime) {
+      liveAgent?.destroy();
+      let disposed = false;
+      let suspended = false;
+      const requestPaint = fn => typeof window.requestAnimationFrame === "function"
+        ? window.requestAnimationFrame(fn) : window.setTimeout(fn, 16);
+      const cancelPaint = id => {
+        if (!id) return;
+        if (typeof window.cancelAnimationFrame === "function") window.cancelAnimationFrame(id);
+        else window.clearTimeout(id);
+      };
       const ui = (runtime && runtime.ui) || window.UI || {};
       const el = typeof ui.el === "function" ? (...args) => ui.el(...args) : fallbackEl;
       const rich = (value) => {
@@ -369,22 +380,28 @@
         hidden: true,
         title: "NInfer loop quick control (recurrent depth)",
       }, "LOOP");
+      let quickBusy = false;
+      let quickPoll = 0;
       const refreshNinferQuick = async () => {
+        if (disposed || suspended || document.hidden || quickBusy) return;
+        quickBusy = true;
         try {
           const cfg = await quickRpc("getConfig", {});
+          if (disposed || suspended || document.hidden) return;
           const providerText = String(document.getElementById("provider")?.textContent || "").toLowerCase();
           const active = String(cfg?.provider?.provider || "") === "ninfer" || providerText.includes("ninfer");
+          loopBtn.hidden = !active;
+          if (!active) return;
           let loop = cfg?.ninfer || {};
           let status = null;
           try { status = await quickRpc("ninferStatus", {}); } catch { /* optional */ }
+          if (disposed || suspended || document.hidden) return;
           if (!String(loop.loopAdapterPath || "").trim() && status?.config) {
             loop = status.config;
           }
           const passes = Number(loop.loopPasses || 1);
           const hasAdapter = !!String(loop.loopAdapterPath || "").trim();
           const live = status?.loopActive === true && status?.loopEvidence?.passes > 1;
-          loopBtn.hidden = !active;
-          if (!active) return;
           loopBtn.textContent = live
             ? `LOOP ×${status.loopEvidence.passes} ACTIVE`
             : hasAdapter
@@ -394,7 +411,8 @@
           loopBtn.title = live
             ? `NInfer server log confirms ${status.loopEvidence.passes} passes over core layers ${status.loopEvidence.coreLayers} (${status.loopEvidence.layerVisits} layer visits/token)`
             : "NInfer loop quick control";
-        } catch { loopBtn.hidden = true; }
+        } catch { if (!disposed) loopBtn.hidden = true; }
+        finally { quickBusy = false; }
       };
       loopBtn.addEventListener("click", async () => {
         loopBtn.disabled = true;
@@ -421,10 +439,16 @@
           loopBtn.disabled = false;
         }
       });
-      window.addEventListener("focus", () => { void refreshNinferQuick(); });
-      window.setTimeout(() => { void refreshNinferQuick(); }, 1200);
-      window.setInterval(() => { void refreshNinferQuick(); }, 6_000);
-      void refreshNinferQuick();
+      const syncQuickPolling = () => {
+        if (quickPoll) window.clearInterval(quickPoll);
+        quickPoll = 0;
+        if (disposed || suspended || document.hidden || host?.isConnected === false) return;
+        void refreshNinferQuick();
+        quickPoll = window.setInterval(refreshNinferQuick, 6_000);
+      };
+      window.addEventListener("focus", syncQuickPolling);
+      document.addEventListener("visibilitychange", syncQuickPolling);
+      syncQuickPolling();
 
       const head = el("header", { class: "ag-head" },
         el("div", { class: "ag-head-row" },
@@ -596,8 +620,9 @@
       const items = [];
       let seenEntries = new WeakSet();
       let replayQueue = [];
-      let replayScheduled = false;
-      let meterScheduled = false;
+      let replayScheduled = 0;
+      let meterScheduled = 0;
+      let cursorScheduled = 0;
       const unsubs = [];
 
       // --- scroll pin ---------------------------------------------------------
@@ -653,7 +678,7 @@
       };
 
       const refreshMeters = () => {
-        meterScheduled = false;
+        if (disposed) return;
         const providerEl = document.getElementById("provider");
         const model = providerEl && providerEl.textContent
           ? oneLine(String(providerEl.textContent).trim(), 44)
@@ -668,11 +693,8 @@
         setText(ctxMeterEl, ctxText && ctxText !== "0%" ? `CTX ${ctxText}` : "CTX —");
       };
       const refreshMetersSoon = () => {
-        if (meterScheduled) return;
-        meterScheduled = true;
-        const raf = window.requestAnimationFrame;
-        if (typeof raf === "function") raf(refreshMeters);
-        else window.setTimeout(refreshMeters, 16);
+        if (meterScheduled || disposed) return;
+        meterScheduled = requestPaint(() => { meterScheduled = 0; refreshMeters(); });
       };
 
       const updateRunChrome = () => {
@@ -720,13 +742,12 @@
       };
 
       const pendingImages = [];
-      const MAX_PENDING_IMAGES = 12;
       const renderAttachStrip = () => {
         attachStrip.replaceChildren();
         attachStrip.hidden = pendingImages.length === 0;
         pendingImages.forEach((image, index) => {
-          const cell = el("div", { class: "ag-attach-cell", title: image.name },
-            el("img", { class: "ag-attach-img", src: image.previewUrl, alt: image.name }),
+          const cell = el("div", { class: "ag-attach-cell", title: [image.name, image.note].filter(Boolean).join(" · ") },
+            el("img", { class: "ag-attach-img", src: image.previewUrl, alt: image.name, style: "object-fit:contain" }),
             el("button", {
               class: "ag-attach-remove", type: "button", "aria-label": `Remove ${image.name}`,
               onclick: () => {
@@ -738,55 +759,13 @@
           attachStrip.append(cell);
         });
       };
-      const readAttachment = (file) => new Promise((resolve, reject) => {
-        if (!file || !/^image\//i.test(file.type || "")) return reject(new Error("not an image"));
-        if (file.size > 8 * 1024 * 1024) return reject(new Error(file.name + " is larger than 8 MB"));
-        const reader = new FileReader();
-        reader.onerror = () => reject(new Error("could not read " + file.name));
-        reader.onload = () => {
-          const dataUrl = String(reader.result || "");
-          if (!/^data:image\//i.test(dataUrl)) return reject(new Error("invalid image"));
-          const probe = new Image();
-          probe.onerror = () => reject(new Error("could not decode " + file.name));
-          probe.onload = () => {
-            try {
-              const maxSide = 1400;
-              const scale = Math.min(1, maxSide / Math.max(probe.naturalWidth || 1, probe.naturalHeight || 1));
-              let finalUrl = dataUrl;
-              if (scale < 1 || file.size > 900 * 1024) {
-                const canvas = document.createElement("canvas");
-                canvas.width = Math.max(1, Math.round((probe.naturalWidth || 1) * scale));
-                canvas.height = Math.max(1, Math.round((probe.naturalHeight || 1) * scale));
-                const context = canvas.getContext("2d");
-                context.drawImage(probe, 0, 0, canvas.width, canvas.height);
-                finalUrl = canvas.toDataURL(/png/i.test(file.type) ? "image/png" : "image/jpeg", 0.86);
-              }
-              const comma = finalUrl.indexOf(",");
-              resolve({
-                name: file.name,
-                mime: (finalUrl.slice(5, finalUrl.indexOf(";")) || "image/png"),
-                data: comma >= 0 ? finalUrl.slice(comma + 1) : "",
-                previewUrl: finalUrl,
-              });
-            } catch (error) {
-              reject(error);
-            }
-          };
-          probe.src = dataUrl;
-        };
-        reader.readAsDataURL(file);
-      });
-      const addImageFiles = async (files) => {
+      const addImageFiles = (files) => {
         clearComposerError();
-        const list = Array.from(files || []).slice(0, MAX_PENDING_IMAGES - pendingImages.length);
-        for (const file of list) {
-          try {
-            pendingImages.push(await readAttachment(file));
-          } catch (error) {
-            showComposerError(error instanceof Error ? error.message : String(error));
-          }
-        }
-        renderAttachStrip();
+        return window.ClaspAttachments.add(
+          files, pendingImages, () => { if (!disposed) renderAttachStrip(); },
+          showComposerError,
+          message => notify(message, { tone: "info", title: "Upload copy" }),
+        );
       };
       attachBtn.addEventListener("click", () => attachInput.click());
       attachInput.addEventListener("change", () => {
@@ -802,6 +781,10 @@
         event.preventDefault();
         input.classList.remove("drag-over");
         if (event.dataTransfer && event.dataTransfer.files) void addImageFiles(event.dataTransfer.files);
+      });
+      composer.addEventListener("paste", (event) => {
+        const files = window.ClaspAttachments.pastedImages(event);
+        if (files.length) void addImageFiles(files);
       });
       toolSelect.addEventListener("change", () => {
         const id = String(toolSelect.value || "").trim();
@@ -925,6 +908,13 @@
       const refreshContextSurfaces = () => {
         refreshChip();
         refreshPreview();
+      };
+      const scheduleCursorContext = () => {
+        if (cursorScheduled || disposed || suspended) return;
+        cursorScheduled = requestPaint(() => {
+          cursorScheduled = 0;
+          if (!disposed && !suspended) refreshContextSurfaces();
+        });
       };
 
       // --- stream -------------------------------------------------------------
@@ -1284,8 +1274,8 @@
         const key = p.toLowerCase();
         if (!run.files.some((file) => file.path.toLowerCase() === key)) {
           run.files.push({ path: p, tool: String(tool || "edit") });
+          if (run.filesHost) renderFilesInto(run.filesHost, run.files);
         }
-        if (run.filesHost) renderFilesInto(run.filesHost, run.files);
       };
 
       const appendCodeEditResult = (entry) => {
@@ -1574,11 +1564,14 @@
       };
 
       // --- replay batching ----------------------------------------------------
-      const flushReplay = () => {
-        replayScheduled = false;
-        const queue = replayQueue;
-        replayQueue = [];
-        for (const entry of queue) {
+      const flushReplay = (beforeLive = false) => {
+        if (disposed) return;
+        if (beforeLive) cancelPaint(replayScheduled);
+        replayScheduled = 0;
+        const deadline = performance.now() + 6;
+        let consumed = 0;
+        while (consumed < replayQueue.length) {
+          const entry = replayQueue[consumed++];
           try {
             renderEntry(entry, true);
           } catch (err) {
@@ -1586,6 +1579,12 @@
               console.warn("[IDE agent] replay entry failed", err);
             } catch { /* ignore */ }
           }
+          if (!beforeLive && (consumed >= 48 || performance.now() >= deadline)) break;
+        }
+        replayQueue.splice(0, consumed);
+        if (replayQueue.length) {
+          scheduleReplayFlush();
+          return;
         }
         refreshMetersSoon();
         // A replayed archive can end with a RESULT; the synthetic run:state
@@ -1596,11 +1595,7 @@
         updateRunChrome();
       };
       const scheduleReplayFlush = () => {
-        if (replayScheduled) return;
-        replayScheduled = true;
-        const raf = window.requestAnimationFrame;
-        if (typeof raf === "function") raf(flushReplay);
-        else window.setTimeout(flushReplay, 16);
+        if (!replayScheduled && !disposed) replayScheduled = requestPaint(() => flushReplay());
       };
 
       const handleEntryEvent = (event) => {
@@ -1616,7 +1611,7 @@
           scheduleReplayFlush();
           return;
         }
-        if (replayQueue.length) flushReplay();
+        if (replayQueue.length) flushReplay(true);
         if (seenEntries && seenEntries.has(entry)) return;
         if (seenEntries) seenEntries.add(entry);
         renderEntry(entry, false);
@@ -1649,6 +1644,9 @@
           lastTerminal = "";
           lastTerminalKind = "";
           lastPermKey = "";
+          if (state.hydratedFromSession) {
+            for (const entry of runApi()?.getEntries?.() || []) handleEntryEvent({ entry, replay: true });
+          }
         }
         lastState = { ...lastState, ...state, running: Boolean(state.running) };
         running = Boolean(state.running);
@@ -1697,8 +1695,9 @@
 
       // --- clear / hydrate ----------------------------------------------------
       const clearLog = () => {
+        cancelPaint(replayScheduled);
         replayQueue = [];
-        replayScheduled = false;
+        replayScheduled = 0;
         for (const run of runs) {
           try {
             run.node.remove();
@@ -1758,9 +1757,13 @@
 
       const send = async () => {
         clearComposerError();
+        if (window.ClaspAttachments?.busy(pendingImages)) {
+          showComposerError("Preparing images. Wait for the thumbnails before sending.");
+          return;
+        }
         const steering = isRunningNow() || running;
         const text = input.value.trim();
-        if (!text) {
+        if (!text && (steering || !pendingImages.length)) {
           showComposerError(steering ? "Type a steer first." : "Type a task first.");
           focus();
           return;
@@ -1788,7 +1791,7 @@
           }
           return;
         }
-        const ctx = resolveContext();
+        const ctx = text ? resolveContext() : null;
         const payload = ctx ? `${buildContextBlock(ctx)}\n\n${text}` : text;
         setSending(true);
         try {
@@ -2208,7 +2211,7 @@
       on("run:entry", safe("run:entry", handleEntryEvent));
       on("run:permission", safe("run:permission", handlePermissionEvent));
       on("editor:active", safe("editor:active", refreshContextSurfaces));
-      on("editor:cursor", safe("editor:cursor", refreshContextSurfaces));
+      on("editor:cursor", safe("editor:cursor", scheduleCursorContext));
       on("editor:closed", safe("editor:closed", refreshContextSurfaces));
       on("ide:ready", safe("ide:ready", () => {
         refreshMeters();
@@ -2219,9 +2222,16 @@
         }
       }));
       on("ide:enabled", safe("ide:enabled", () => {
+        suspended = false;
+        syncQuickPolling();
         refreshMeters();
         refreshContextSurfaces();
+        scrollIfPinned();
       }));
+      on("ide:disabled", () => {
+        suspended = true;
+        syncQuickPolling();
+      });
       on("workspace:changed", safe("workspace:changed", () => {
         refreshContextSurfaces();
       }));
@@ -2283,7 +2293,7 @@
       updateRunChrome();
       setEmpty(true);
 
-      return {
+      liveAgent = {
         focus,
         askAbout,
         submit,
@@ -2294,15 +2304,27 @@
         // Extra lifecycle/helpers (main.js may ignore).
         isRunning: () => isRunningNow(),
         destroy() {
+          if (disposed) return;
+          disposed = true;
+          syncQuickPolling();
+          window.removeEventListener("focus", syncQuickPolling);
+          document.removeEventListener("visibilitychange", syncQuickPolling);
+          if (mentionTimer) window.clearTimeout(mentionTimer);
+          mentionRequest++;
+          cancelPaint(meterScheduled);
+          cancelPaint(cursorScheduled);
+          cancelPaint(replayScheduled);
           for (const off of unsubs.splice(0)) {
             try {
               off();
             } catch { /* ignore */ }
           }
           replayQueue = [];
-          replayScheduled = false;
+          replayScheduled = 0;
+          liveAgent = null;
         },
       };
+      return liveAgent;
     },
   };
 

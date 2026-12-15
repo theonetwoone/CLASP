@@ -425,9 +425,12 @@ export function agentCompletionMaxTokens(opts: {
     // Anthropic requires budget_tokens < max_tokens.
     return anthropicThinkingBudget(effort) + 8192;
   }
-  if (thinking && (effort === "high" || effort === "medium")) {
-    return 16384;
+  // Budget reasoning and visible output together. A long internal reasoning sequence can consume
+  // the entire completion allowance.
+  if (thinking && effort === "high") {
+    return p === "llamacpp" || p === "ninfer" ? 16_384 : 32_768;
   }
+  if (thinking && effort === "medium") return 16_384;
   if (thinking) return 8192;
   // Build/tool turns still need room for tool JSON — 4096 truncates often.
   return 8192;

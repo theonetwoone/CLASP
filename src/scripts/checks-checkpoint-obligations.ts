@@ -3,7 +3,7 @@
  *
  * WHY THIS EXISTS
  *
- * MEASURED (`run_mus608uu_ilkoj9`, the NORDFIX redesign, 2026-10-03; 13.5 minutes, 36 model calls,
+ * MEASURED (`run_example_7c0b7c`, a redesign task, 2026-10-03; 13.5 minutes, 36 model calls,
  * 2.24 M billed prompt tokens, three files changed): the run ended `incomplete` — "Resumable
  * model-owned checkpoint: … search is unavailable, so the synthesis must be composed from the four
  * accepted reference units already in this context" — and the SAME receipt recorded
@@ -167,7 +167,7 @@ export async function runCheckpointObligationsCheck(checkFn: CheckFn): Promise<v
    * shape `checks-research-candidates.ts` uses (mocked `web_search`/`browse_page` at the tool
    * boundary, everything else production code) — with the PROGRESS REFLECTION scripted to choose
    * `checkpoint` while a listed candidate was never opened. It is the exact decision the measured
-   * `run_mus608uu_ilkoj9` made, on the exact receipt (`1 candidate never opened`).
+   * `run_example_7c0b7c` made, on the exact receipt (`1 candidate never opened`).
    *
    * Two arms, one fixture:
    *   · gate ON  — one refusal on the ledger, naming the candidate, and the run goes on to FINISH;

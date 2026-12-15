@@ -68,6 +68,7 @@
  * activated it is because of one of the reasons in `ActivationSkipReason`.
  */
 
+import { createHash } from "node:crypto";
 import {
   Capsule,
   capsuleStatus,
@@ -664,27 +665,20 @@ export interface ActivationIndex {
   cost: ActivationIndexCost;
 }
 
-/**
- * Store revision token.
- *
- * Cheap by construction (ids, status and timestamps — never bodies) and total:
- * any approval, edit, add or delete changes it, so a stale index cannot be
- * silently reused for a different store state.
- */
+/** Scope the index to the actual declarations. Imports, fixtures and parallel
+ * project/global stores can share ids and timestamps. Payload contributes only
+ * its veto bit, never its body. A usage update alone does not change the gate. */
 export function storeRevision(capsules: Capsule[]): string {
-  const parts = capsules
-    .map((capsule) => `${capsule.id}\u0001${capsuleStatus(capsule)}\u0001${Number(capsule.updatedAt) || 0}`)
-    .sort();
-  let hash = 0x811c9dc5;
-  const feed = (text: string): void => {
-    for (let i = 0; i < text.length; i += 1) {
-      hash ^= text.charCodeAt(i);
-      hash = Math.imul(hash, 0x01000193);
-    }
-  };
-  feed(parts.join("\u0002"));
-  return `${(hash >>> 0).toString(16).padStart(8, "0")}:${parts.length}`;
+  const identities = capsules.map(c => JSON.stringify([
+    c.id, capsuleStatus(c), c.trigger, c.capsuleHint, c.kind, c.alwaysServe === true,
+    c.relatedIds, c.baseDependencies, payloadSafetyRefusal(c),
+  ])).sort();
+  return createHash("sha256").update(identities.join("\n")).digest("hex") + ":" + identities.length;
 }
+
+// The index is cached across turns. Keep parsed records with its posting table,
+// not in receipts or on disk. A caller-supplied index may lack this sidecar.
+const recordsForPostings = new WeakMap<ActivationIndex["postings"],Map<string, ActivationRecord>>();
 
 interface CachedIndex {
   revision: string;
@@ -744,10 +738,9 @@ function indexRefusal(record: ActivationRecord): string | null {
   return record.payloadRefusal;
 }
 
-function buildIndex(store: MemoryBackend, opts: { includePending?: boolean }, snapshot?: Capsule[]): ActivationIndex {
+function buildIndex(all: Capsule[], opts: { includePending?: boolean }, revision: string): ActivationIndex {
   const startedAt = Date.now();
-  const all = snapshot ?? store.all();
-  const revision = storeRevision(all);
+  const records = new Map<string, ActivationRecord>();
   const postings = new Map<string, string[]>();
   const byCapsule = new Map<string, TriggerKey[]>();
   const exclusionsByCapsule = new Map<string, string[]>();
@@ -761,6 +754,7 @@ function buildIndex(store: MemoryBackend, opts: { includePending?: boolean }, sn
      * activation record. The capsule is no longer the index's input — only its source.
      */
     const record = activationRecordFor(capsule);
+    records.set(record.id, record);
     const status = record.status;
     if (status !== "approved" && !(opts.includePending && status === "pending")) {
       skipped.push({ id: record.id, reason: status === "pending" ? "not approved" : "rejected" });
@@ -799,6 +793,7 @@ function buildIndex(store: MemoryBackend, opts: { includePending?: boolean }, sn
     unroutable,
     skipped,
   };
+  recordsForPostings.set(postings, records);
   const indexBytes = measureIndex(partial);
   const buildMs = Date.now() - startedAt;
   return {
@@ -840,7 +835,7 @@ export function activationIndexFor(store: MemoryBackend, opts: ActivationIndexOp
   if (cached && cached.revision === revision && !opts.forceRebuild) {
     return { ...cached.index, cost: { ...cached.index.cost, source: "reused" } };
   }
-  const index = buildIndex(store, { includePending: opts.includePending }, all);
+  const index = buildIndex(all, { includePending: opts.includePending }, revision);
   indexCache.set(cacheKey, { revision: index.revision, index });
   if (indexCache.size > MAX_CACHED_INDEXES) {
     const oldest = [...indexCache.keys()][0];
@@ -1053,7 +1048,7 @@ export interface ActivationRouteReceipt {
   mode: "sparse" | "ranked";
   /** What asked for the decision. */
   requestedBy: "compiler" | "memory_read" | "caller";
-  /** Tokenised task used for matching (deduped, bounded) — the gate's own input, for diffing. */
+  /** Bounded preview for diffing. Matching uses the full ordered task. */
   taskTokens: string[];
   /** Task tokens that hit at least one indexed key. */
   matchedKeys: string[];
@@ -1509,17 +1504,55 @@ export function phraseKeyHit(
   return false;
 }
 
-function keyHit(key: string, taskToken: string): boolean {
-  return declaredKeyHits(key, taskToken);
-}
-
-/**
- * One key against the whole task: a phrase must be present in full, a single token
- * keeps the tolerant matcher. Every route uses this, so "matched" means one thing
- * everywhere in this file.
- */
-function keyPhaseHits(key: string, taskTokens: string[]): boolean {
-  return key.includes(" ") ? phraseKeyHit(key, taskTokens) : taskTokens.some((token) => keyHit(key, token));
+/** Keep the ordered source for phrases. The 64-token receipt is a preview, not
+ * a decision boundary. In particular late exclusions apply to every read head.
+ * A prefix match shares its first three characters. Two long words within one
+ * edit share at least one ordered pair among the first three. Index those pairs
+ * to avoid scanning an entire long task for every B0 declaration. */
+export function taskKeyMatcher(task: string) {
+  const tokens = tokenize(task);
+  const positions = new Map<string, number[]>();
+  const buckets = new Map<string, Set<string>>();
+  const keysFor = (word: string) => {
+    if (word.length < 6) return [word.slice(0, 3)];
+    const a = word[0], b = word[1], c = word[2];
+    return [word.slice(0, 3), ":" + a + b, ":" + a + c, ":" + b + c];
+  };
+  tokens.forEach((word, i) => {
+    const seen = positions.get(word);
+    if (seen) { seen.push(i); return; }
+    positions.set(word, [i]);
+    for (const key of keysFor(word)) {
+      let bucket = buckets.get(key);
+      if (!bucket) buckets.set(key, bucket = new Set());
+      bucket.add(word);
+    }
+  });
+  const matches = new Map<string, string | undefined>();
+  const match = (key: string): string | undefined => {
+    if (matches.has(key)) return matches.get(key);
+    const wanted = key.split(" ");
+    const head = wanted[0];
+    let best = Infinity;
+    for (const prefix of keysFor(head)) {
+      for (const word of buckets.get(prefix) || []) {
+        const offsets = positions.get(word)!;
+        if (offsets[0] >= best || !declaredKeyHits(head, word)) continue;
+        if (wanted.length === 1) { best = offsets[0]; continue; }
+        for (const start of offsets) {
+          if (start >= best || start + wanted.length > tokens.length) break;
+          if (wanted.every((part, i) => !i || declaredKeyHits(part, tokens[start + i]))) {
+            best = start;
+            break;
+          }
+        }
+      }
+    }
+    const result = best === Infinity ? undefined : wanted.length > 1 ? key : tokens[best];
+    matches.set(key, result);
+    return result;
+  };
+  return { match, preview: Array.from(positions.keys()).slice(0, 64) };
 }
 
 /**
@@ -1551,7 +1584,7 @@ export function routeCapsules(
   const requestedBy = opts.requestedBy ?? "caller";
   const memorySnapshot = store.all();
   const index = opts.index ?? activationIndexFor(store, { includePending: opts.includePending }, memorySnapshot);
-  const taskTokens = taskTokensFor(task);
+  const { match: taskHit, preview: taskTokens } = taskKeyMatcher(task);
   const restrict =
     opts.restrictTo === undefined
       ? null
@@ -1563,7 +1596,8 @@ export function routeCapsules(
    * capsules themselves are consulted only for the receipt's title. A cue edit therefore changes
    * this decision without any payload byte being read, which is what the acceptance check pins.
    */
-  const recordsById = new Map(memorySnapshot.map((capsule) => [capsule.id, activationRecordFor(capsule)]));
+  const recordsById = (!opts.index && recordsForPostings.get(index.postings)) ||
+    new Map(memorySnapshot.map((capsule) => [capsule.id, activationRecordFor(capsule)]));
   /** Receipts name the capsule a human recognises. A title is not a routing input. */
   const capsulesById = new Map(memorySnapshot.map((capsule) => [capsule.id, capsule]));
   const titleFor = (id: string): string => String(capsulesById.get(id)?.title ?? "");
@@ -1614,14 +1648,14 @@ export function routeCapsules(
   }
   /**
    * Anti-triggers are evaluated with the SAME matcher the relevance path uses
-   * (`triggerKeysFor` + `keyHit`), so "excluded" means exactly what it means
+   * (`triggerKeysFor` + `taskKeyMatcher`), so "excluded" means exactly what it means
    * everywhere else in this file.
    */
   const alwaysExcluded = new Set<string>();
   for (const record of alwaysEligible) {
     const exclusionKeys = record.derived.exclusionKeys;
     const fired = exclusionKeys.some((key) =>
-      keyPhaseHits(key, taskTokens),
+      taskHit(key) !== undefined,
     );
     if (!fired) continue;
     alwaysExcluded.add(record.id);
@@ -1640,7 +1674,7 @@ export function routeCapsules(
     const matched = derived.keys
       .filter((entry) => entry.polarity === "activating")
       .map((entry) => entry.key)
-      .filter((key) => keyPhaseHits(key, taskTokens));
+      .filter((key) => taskHit(key) !== undefined);
     return {
       id: record.id,
       title: titleFor(record.id),
@@ -1770,18 +1804,10 @@ export function routeCapsules(
       // a single-token key keeps the per-token tolerant match. The receipt records
       // the token that hit for a single key and the phrase itself for a phrase, so
       // `matchedKeys` never claims a phrase matched on one of its words.
-      if (entry.key.includes(" ")) {
-        if (!phraseKeyHit(entry.key, taskTokens)) continue;
-        hits.push({ key: entry.key, polarity: entry.polarity, origin: entry.origin, taskToken: entry.key });
-        if (entry.polarity === "activating") matchedKeySet.add(entry.key);
-        continue;
-      }
-      for (const token of taskTokens) {
-        if (!keyHit(entry.key, token)) continue;
-        hits.push({ key: entry.key, polarity: entry.polarity, origin: entry.origin, taskToken: token });
-        if (entry.polarity === "activating") matchedKeySet.add(entry.key);
-        break;
-      }
+      const taskToken = taskHit(entry.key);
+      if (taskToken === undefined) continue;
+      hits.push({ key: entry.key, polarity: entry.polarity, origin: entry.origin, taskToken });
+      if (entry.polarity === "activating") matchedKeySet.add(entry.key);
     }
     const activationHits = hits.filter((hit) => hit.polarity === "activating").length;
     const exclusionHits = hits.filter((hit) => hit.polarity === "excluding").length;

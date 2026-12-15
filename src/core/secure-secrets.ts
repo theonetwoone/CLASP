@@ -5,6 +5,7 @@ import * as fs from "fs";
 import * as path from "path";
 import { randomUUID } from "crypto";
 import { claspHome } from "./paths";
+import { desktopRuntime } from "./integrations/clasped";
 import type { ProfileProvider } from "./provider-profiles";
 
 export type SecretProvider = ProfileProvider;
@@ -122,7 +123,14 @@ export function getProviderApiKey(provider: string): string | undefined {
   return decryptSecret(file.keys[name]);
 }
 
+/** These values belong to one local runtime process, never to an API provider. */
+export function isRuntimeCredential(value: unknown): boolean {
+  const key = String(value ?? "").trim();
+  return key === "clasp-local" || (!!key && (key === process.env.CLASP_RUNTIME_SESSION || key === desktopRuntime()?.session));
+}
+
 export function setProviderApiKey(provider: string, apiKey: string | undefined): void {
+  if (isRuntimeCredential(apiKey)) return;
   const name = asSecretProvider(provider);
   if (!name || name === "llamacpp") return;
   const file = readFile();
@@ -340,7 +348,7 @@ export function resolveAndMigrateApiKey(
 
   const vault = getProviderApiKey(name);
   const fromConfig = String(configApiKey || "").trim();
-  if (fromConfig && fromConfig !== "••••••••" && fromConfig !== "llamacpp") {
+  if (fromConfig && fromConfig !== "••••••••" && fromConfig !== "llamacpp" && !isRuntimeCredential(fromConfig)) {
     if (!vault || vault !== fromConfig) {
       setProviderApiKey(name, fromConfig);
     }

@@ -67,7 +67,7 @@
  *
  * ISOLATION. `CLASP_HOME` and `CLASP_BUILTIN_KNOW_HOW` are pinned to temp dirs for the fixture work
  * and restored in `finally` (measured elsewhere in this repo: without the CLASP_HOME pin a fixture
- * dies with `EPERM: mkdir 'C:\Users\fotog\.clasp\…'`). The revert switches are set through
+ * dies with `EPERM: mkdir 'C:\Users\example-user\.clasp\…'`). The revert switches are set through
  * `withSwitchAsync`, which restores the prior value INSIDE the await — a synchronous
  * `try/finally` restores the switch the moment the callback hands back a promise, and this repo has
  * that defect recorded. The module's two PROCESS-WIDE memos (entry vectors, per-fingerprint floor)

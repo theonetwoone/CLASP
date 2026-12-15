@@ -12,13 +12,15 @@ import * as path from "path";
 import { parseJsonObject } from "../agent/brain-judgment";
 import { resolveRunParams } from "../integrations/llamacpp/model-presets";
 import { resolveModelPath } from "../integrations/llamacpp/paths";
-import { inferModelFromFilename } from "../integrations/llamacpp/tune";
-import { normalizeLlamaConfig } from "../integrations/llamacpp/types";
+import { llamaBaseUrl, normalizeLlamaConfig } from "../integrations/llamacpp/types";
+import { normalizeNinferConfig, type NinferConfig } from "../integrations/ninfer";
 import { normalizeReasoningConfig } from "../kernel/contracts";
 import { claspHome } from "../paths";
-import { agentCallTimeoutMs, agentCompletionMaxTokens } from "../providers/reasoning";
+import { agentCallTimeoutMs, agentCompletionMaxTokens, legacyEffortFromReasoning } from "../providers/reasoning";
 import type { Provider } from "../providers/types";
 import { Layer, type ServeIntent } from "./capsule";
+import { CAPSULE_RENDERER_VERSION } from "./capsule-renderer-version";
+import { localReceiverIdentity, sampledModelArtifactHash, type LocalReceiverIdentity } from "./receiver-runtime";
 
 export const CALIBRATION_SUITE = "clasp-peel-v1";
 export const PACK_FILENAME = "CLASP_Receiver_Peel_Calibration_Pack_v1.json";
@@ -33,6 +35,8 @@ export interface IntentBandChoice {
 
 export interface ReceiverProfile {
   runtime_fingerprint: string;
+  /** Populated on a diagnostic lookup copy only. A stale record must never trim a serving. */
+  serving_blockers?: string[];
   calibration_suite: string;
   spark: IntentBandChoice;
   perform: IntentBandChoice;
@@ -79,6 +83,8 @@ export interface RuntimeFingerprint {
   thinking: boolean;
   reasoning_effort: string;
   context_template: string;
+  capsule_renderer?: string;
+  receiver_identity?: LocalReceiverIdentity;
   /** Compact id used as persist key suffix. */
   id: string;
 }
@@ -351,46 +357,12 @@ export function sha16(text: string): string {
   return crypto.createHash("sha256").update(text, "utf8").digest("hex").slice(0, 16);
 }
 
-const MODEL_ARTIFACT_HASH_CACHE = new Map<string, string>();
-
-/** Sample a huge local GGUF at the header, midpoint, and tail, cached by stat. */
-export function sampledModelArtifactHash(file: string): string {
-  try {
-    const stat = fs.statSync(file);
-    if (!stat.isFile()) return "unavailable";
-    const cacheKey = `${path.resolve(file)}|${stat.size}|${stat.mtimeMs}`;
-    const cached = MODEL_ARTIFACT_HASH_CACHE.get(cacheKey);
-    if (cached) return cached;
-    const hash = crypto.createHash("sha256");
-    hash.update(String(stat.size));
-    const sampleSize = Math.min(64 * 1024, stat.size);
-    const offsets = Array.from(new Set([
-      0,
-      Math.max(0, Math.floor((stat.size - sampleSize) / 2)),
-      Math.max(0, stat.size - sampleSize),
-    ]));
-    const fd = fs.openSync(file, "r");
-    try {
-      for (const offset of offsets) {
-        const buffer = Buffer.alloc(sampleSize);
-        const read = fs.readSync(fd, buffer, 0, sampleSize, offset);
-        hash.update(String(offset));
-        hash.update(buffer.subarray(0, read));
-      }
-    } finally {
-      fs.closeSync(fd);
-    }
-    const digest = hash.digest("hex").slice(0, 16);
-    MODEL_ARTIFACT_HASH_CACHE.set(cacheKey, digest);
-    return digest;
-  } catch {
-    return "unavailable";
-  }
-}
+export { sampledModelArtifactHash } from "./receiver-runtime";
 
 export function buildRuntimeFingerprint(opts: {
   modelId: string;
   inferenceBackend: string;
+  receiverIdentity?: LocalReceiverIdentity;
   modelRevision?: string;
   modelArtifactHash?: string;
   quantization?: string;
@@ -453,6 +425,8 @@ export function buildRuntimeFingerprint(opts: {
     thinking: opts.thinking === true,
     reasoning_effort: String(opts.reasoningEffort || "none"),
     context_template: "pack-v1-verbatim-level-context",
+    capsule_renderer: CAPSULE_RENDERER_VERSION,
+    ...(opts.receiverIdentity ? { receiver_identity: opts.receiverIdentity } : {}),
   };
   const id = crypto
     .createHash("sha256")
@@ -1123,6 +1097,7 @@ function formatGoldCapsule(pack: CalibrationPack): string {
 
 export async function runReceiverPeelCalibration(opts: {
   provider: Provider;
+  receiverIdentity?: LocalReceiverIdentity;
   /** Blind judge; defaults to `provider` when omitted. */
   judgeProvider?: Provider;
   modelId: string;
@@ -1177,6 +1152,7 @@ export async function runReceiverPeelCalibration(opts: {
   const fingerprint = buildRuntimeFingerprint({
     modelId: opts.modelId,
     inferenceBackend: opts.inferenceBackend,
+    receiverIdentity: opts.receiverIdentity,
     modelRevision: opts.modelRevision,
     modelArtifactHash: opts.modelArtifactHash,
     quantization: opts.quantization,
@@ -1533,7 +1509,7 @@ export async function runReceiverPeelCalibration(opts: {
       judgeBackend: opts.judgeBackend,
     });
 
-    const promotion_blockers = [...(opts.promotionBlockers ?? [])];
+    const promotion_blockers = [...(opts.promotionBlockers ?? []), ...receiverIdentityBlockers(fingerprint)];
     if (trialsPerLevel < 3) {
       promotion_blockers.push("fewer than 3 fresh trials per level");
     }
@@ -1657,6 +1633,8 @@ export function throughBandForIntent(
   profile: ReceiverProfile,
   intent: ServeIntent,
 ): ThroughBand | null {
+  if (profile.serving_blockers?.length || intent === "audit") return null;
+  if (!validChoice(profile[intent])) return null;
   if (intent === "spark") return profile.spark.through_band;
   if (intent === "perform") return profile.perform.through_band;
   if (intent === "harden") return profile.harden.through_band;
@@ -1676,7 +1654,7 @@ export function findReceiverProfileForModel(opts: {
   const hits = all
     .filter(
       (p) =>
-        String(p.model_id || "") === modelId &&
+        !!p && String(p.model_id || "") === modelId &&
         String(p.inference_backend || "") === backend,
     )
     .sort((a, b) => String(b.selected_at || "").localeCompare(String(a.selected_at || "")));
@@ -1732,6 +1710,8 @@ export function serveFingerprintInputs(cfg: {
   provider?: {
     provider?: string;
     model?: string;
+    baseUrl?: string;
+    toolMode?: string;
     temperature?: number;
     topP?: number;
     topK?: number;
@@ -1745,20 +1725,12 @@ export function serveFingerprintInputs(cfg: {
     vision?: boolean;
   };
   llama?: unknown;
-  ninfer?: {
-    modelPath?: string;
-    engramPath?: string;
-    maxContext?: number;
-    port?: number;
-    loopAdapterPath?: string;
-    loopPasses?: number;
-    loopCdOmega?: number;
-    loopCdRef?: "prev" | "first";
-    loopKv?: "per-pass" | "last-full" | "last-all";
-  };
+  ninfer?: NinferConfig;
+  reasoning?: unknown;
 }): {
   modelId: string;
   inferenceBackend: string;
+  receiverIdentity?: LocalReceiverIdentity;
   modelRevision: string;
   modelArtifactHash: string;
   quantization: string;
@@ -1778,22 +1750,19 @@ export function serveFingerprintInputs(cfg: {
   toolSchemaHash: string;
 } {
   const backend = String(cfg.provider?.provider || "");
-  const modelId = String(cfg.provider?.model || "");
+  const modelId = String(cfg.provider?.model || (backend === "ninfer" ? "qwen4-35b-a3b" : ""));
   const local = backend === "llamacpp";
   const isNinfer = backend === "ninfer";
   const llama = normalizeLlamaConfig(cfg.llama);
-  const ninfer = cfg.ninfer || {};
-  const localSource = String((isNinfer ? ninfer.modelPath : llama.modelPath) || modelId || "");
+  const ninfer = normalizeNinferConfig(cfg.ninfer);
+  const localSource = isNinfer ? ninfer.modelPath : llama.modelPath || modelId;
   const resolvedLocalSource = local
     ? resolveModelPath(localSource, llama) || localSource
     : isNinfer
       ? localSource
       : "";
-  const ninferModelHash = isNinfer && localSource ? sampledModelArtifactHash(localSource) : "";
-  const ninferEngramHash = isNinfer && ninfer.engramPath ? sampledModelArtifactHash(ninfer.engramPath) : "";
-  const ninferAdapterHash = isNinfer && ninfer.loopAdapterPath ? sampledModelArtifactHash(ninfer.loopAdapterPath) : "";
   const run = local
-    ? resolveRunParams(modelId || localSource, { thinking: llama.thinking })
+    ? resolveRunParams(modelId || localSource, { thinking: llama.thinking, agentic: true })
     : null;
   const modelSampling = local && llama.applyModelSampling !== false;
   const hasSamplingOverride =
@@ -1814,28 +1783,35 @@ export function serveFingerprintInputs(cfg: {
     : cfg.provider?.useServerDefaults === true
       ? "server-defaults"
       : "configured";
-  const thinking = local ? llama.thinking === true : cfg.provider?.thinking !== false;
-  const reasoningEffort = thinking
-    ? cfg.provider?.reasoningEffort || "medium"
-    : undefined;
+  // Match the agent's canonical per-run reasoning. llama.thinking selects the managed preset;
+  // the composer can independently select the deliberation level sent to this invocation.
+  const reasoning = normalizeReasoningConfig(cfg.reasoning, {
+    thinking: cfg.provider?.thinking ?? (local ? llama.thinking === true : true),
+    reasoningEffort: cfg.provider?.reasoningEffort,
+  });
+  const thinking = reasoning.level !== "off";
+  const reasoningEffort = thinking ? legacyEffortFromReasoning(reasoning) : undefined;
+  // Match providers/index.ts, including NInfer's actual Qwen defaults. Server defaults omit
+  // exotic sampling at the transport, while temperature and max_tokens can still be sent.
+  const defaults = samplingMode === "server-defaults";
   const temperature = modelSampling
     ? llama.temperature ?? run!.sampling.temperature
-    : cfg.provider?.temperature;
-  const topP = modelSampling
+    : cfg.provider?.temperature ?? (local || isNinfer ? 1 : undefined);
+  const topP = defaults ? undefined : modelSampling
     ? llama.topP ?? run!.sampling.top_p
-    : cfg.provider?.topP;
-  const topK = modelSampling
+    : cfg.provider?.topP ?? (isNinfer ? 0.95 : undefined);
+  const topK = defaults ? undefined : modelSampling
     ? llama.topK ?? run!.sampling.top_k
-    : cfg.provider?.topK;
-  const minP = modelSampling
+    : cfg.provider?.topK ?? (isNinfer ? 20 : undefined);
+  const minP = defaults ? undefined : modelSampling
     ? llama.minP ?? run!.sampling.min_p
-    : cfg.provider?.minP;
-  const presencePenalty = modelSampling
+    : cfg.provider?.minP ?? (isNinfer ? 0 : undefined);
+  const presencePenalty = defaults ? undefined : modelSampling
     ? llama.presencePenalty ?? run!.sampling.presence_penalty
-    : cfg.provider?.presencePenalty;
-  const repeatPenalty = modelSampling
+    : cfg.provider?.presencePenalty ?? (isNinfer ? 0 : undefined);
+  const repeatPenalty = defaults ? undefined : modelSampling
     ? llama.repeatPenalty ?? run!.sampling.repeat_penalty
-    : cfg.provider?.repeatPenalty;
+    : cfg.provider?.repeatPenalty ?? (isNinfer ? 1 : undefined);
   const contextWindow = local
     ? llama.contextSize
     : isNinfer
@@ -1849,46 +1825,37 @@ export function serveFingerprintInputs(cfg: {
   const modelRevision = local || isNinfer
     ? path.basename(localSource || modelId || "unspecified")
     : modelId || "unspecified";
-  const modelArtifactHash = local
-    ? sampledModelArtifactHash(resolvedLocalSource)
-    : isNinfer
-      ? sha16(JSON.stringify({
-          model: ninferModelHash,
-          engram: ninferEngramHash,
-          adapter: ninferAdapterHash,
-        }))
-      : "provider-managed";
-  const chatTemplateHash = local && run
+  const modelArtifactHash = local || isNinfer ? sampledModelArtifactHash(resolvedLocalSource) : "provider-managed";
+  const receiverIdentity = local || isNinfer ? localReceiverIdentity({
+    modelPath: resolvedLocalSource,
+    modelHash: modelArtifactHash,
+    llama,
+    ...(isNinfer ? { ninfer } : {}),
+    effort: reasoning.level,
+    guidance: reasoning.guidance,
+    providerContext: isNinfer ? Math.max(8192, Number(cfg.provider?.contextWindow) || 204800) : contextWindow,
+    toolMode: cfg.provider?.toolMode ?? (local && run
+      ? llama.applyModelToolMode !== false ? run.preset.recommendedToolMode : "text" : "auto"),
+    baseUrl: cfg.provider?.baseUrl || (local ? llamaBaseUrl(llama) : "http://127.0.0.1:8090/v1"),
+    vision: cfg.provider?.vision,
+  }) : undefined;
+  const chatTemplateHash = receiverIdentity
     ? sha16(JSON.stringify({
-        serverArgs: run.serverArgs,
-        chatBody: run.chatBody,
-        extraArgs: llama.extraArgs || "",
-        skipAutoServerArgs: llama.skipAutoServerArgs === true,
+        template: receiverIdentity.template_file_hash,
+        kwargs: defaults ? undefined : run?.chatBody.chat_template_kwargs,
+        preserveThinking: local ? llama.preserveThinking : undefined,
+        thinking,
       }))
-    : isNinfer
-      ? sha16(JSON.stringify({
-          model: path.basename(localSource || ""),
-          engram: path.basename(String(ninfer.engramPath || "")),
-          loopAdapter: path.basename(String(ninfer.loopAdapterPath || "")),
-          loopPasses: ninfer.loopPasses || 0,
-          loopCdOmega: ninfer.loopCdOmega ?? null,
-          loopCdRef: ninfer.loopCdRef || "",
-          loopKv: ninfer.loopKv || "",
-          contextWindow,
-          vision: cfg.provider ? cfg.provider.vision !== false : true,
-        }))
-      : "provider-managed";
-  const quantization =
-    local && localSource
-      ? inferModelFromFilename(localSource).quant
-      : local
-        ? "unspecified"
-        : isNinfer && localSource
-          ? inferModelFromFilename(localSource).quant || "unknown"
-          : "n/a";
+    : "provider-managed";
+  // The VRAM tuning estimator defaults to Q4_K_M for unknown files. A calibration record must
+  // not present an estimate as measured quantization, or infer it from a parent directory.
+  const quantization = local || isNinfer
+    ? path.basename(localSource).match(/(?:^|[._-])(iq\d[_a-z0-9]*|q\d[_a-z0-9]*|f16|f32|bf16)(?=[._-]|$)/i)?.[1].toUpperCase() ?? "unspecified"
+    : "n/a";
   return {
     modelId,
     inferenceBackend: backend,
+    ...(receiverIdentity ? { receiverIdentity } : {}),
     modelRevision,
     modelArtifactHash,
     quantization,
@@ -1910,8 +1877,11 @@ export function serveFingerprintInputs(cfg: {
 }
 
 export interface ReceiverProfileLookup {
+  /** Includes a diagnostic fallback so receipts can explain recalibration. */
   profile: ReceiverProfile | null;
-  /** True when served by model_id+backend fallback — fingerprint differs. */
+  /** Only a verified exact match may affect a live or shadow peel. */
+  servableProfile: ReceiverProfile | null;
+  /** A stored profile differs from the current contract or is invalid. */
   stale: boolean;
   /** Fingerprint fields that differ (quantization, temperature, core hash, …). */
   mismatchedFields: string[];
@@ -1921,6 +1891,8 @@ export interface ReceiverProfileLookup {
 
 /** Human names for fingerprint fields that differ at serve time. */
 const FINGERPRINT_FIELD_LABELS: Array<[keyof RuntimeFingerprint, string]> = [
+  ["model_id", "model"],
+  ["inference_backend", "inference backend"],
   ["model_revision", "model revision"],
   ["model_artifact_hash", "model artifact"],
   ["quantization", "quantization"],
@@ -1938,55 +1910,81 @@ const FINGERPRINT_FIELD_LABELS: Array<[keyof RuntimeFingerprint, string]> = [
   ["reasoning_effort", "reasoning effort"],
   ["system_core_hash", "core hash"],
   ["tool_schema_hash", "tool schema"],
+  ["context_template", "context template"],
+  ["capsule_renderer", "capsule renderer"],
 ];
 
-/**
- * Fingerprint-matched profile lookup (2.1). Profiles are STORED keyed by full
- * runtime fingerprint — serve must look up by fingerprint id FIRST, otherwise
- * a Q4 profile silently serves a Q8 runtime. Falls back to model_id+backend
- * with stale:true + the mismatched fields (recalibration-due signal).
- */
-export function findReceiverProfileForRuntime(opts: {
-  modelId: string;
-  inferenceBackend: string;
-  modelRevision?: string;
-  modelArtifactHash?: string;
-  quantization?: string;
-  temperature?: number;
-  topP?: number;
-  topK?: number;
-  minP?: number;
-  presencePenalty?: number;
-  repeatPenalty?: number;
-  contextWindow?: number;
-  maxTokens?: number;
-  chatTemplateHash?: string;
-  sharedCore: string;
-  toolSchemaHash?: string;
-}): ReceiverProfileLookup {
+const RECEIVER_FIELD_LABELS: Record<Exclude<keyof LocalReceiverIdentity, "unavailable">, string> = {
+  runtime_build_hash: "runtime build",
+  invocation_hash: "runtime invocation",
+  tokenizer_binding: "tokenizer binding",
+  vision_projector_hash: "vision projector",
+  template_file_hash: "template artifact",
+  cache_format: "KV cache format",
+  reasoning_budget_tokens: "reasoning token budget",
+  request_effort: "request reasoning effort",
+  guidance_hash: "reasoning guidance",
+  tool_mode: "tool mode",
+  provider_context_window: "provider context window",
+  engram_hash: "Engram artifact",
+  loop_adapter_hash: "loop adapter",
+  loop_passes: "recurrent passes",
+  loop_cd_omega: "loop CD omega",
+  loop_cd_ref: "loop CD reference",
+  loop_kv: "loop KV policy",
+};
+
+function receiverIdentityBlockers(fp: RuntimeFingerprint): string[] {
+  if (fp.inference_backend !== "ninfer" && fp.inference_backend !== "llamacpp") return [];
+  const identity = fp.receiver_identity;
+  if (!identity) return ["local receiver identity absent"];
+  return identity.unavailable.map(field => "unverified: " + field);
+}
+
+function validChoice(choice: IntentBandChoice | undefined): boolean {
+  return !!choice && /^(?:B0|B1|B2|B3)$/.test(choice.through_band) &&
+    Number.isFinite(choice.confidence) && choice.confidence >= 0 && choice.confidence <= 1;
+}
+
+/** Preserve drift for diagnostics. Never use a same-name or malformed profile to restrict the field. */
+export function findReceiverProfileForRuntime(
+  opts: Parameters<typeof buildRuntimeFingerprint>[0],
+): ReceiverProfileLookup {
   const fp = buildRuntimeFingerprint(opts);
   const exact = getReceiverProfile(fp.id);
-  if (exact) {
-    return { profile: exact, stale: false, mismatchedFields: [], fingerprintId: fp.id };
+  const profile = exact ?? findReceiverProfileForModel(opts);
+  if (!profile) {
+    return { profile: null, servableProfile: null, stale: false, mismatchedFields: [], fingerprintId: fp.id };
   }
-  const fallback = findReceiverProfileForModel({
-    modelId: opts.modelId,
-    inferenceBackend: opts.inferenceBackend,
-  });
-  if (!fallback) {
-    return { profile: null, stale: false, mismatchedFields: [], fingerprintId: fp.id };
-  }
-  const stored = fallback.fingerprint;
-  const mismatched: string[] = [];
+  const stored = profile.fingerprint;
+  const drift: string[] = [];
   if (stored) {
     for (const [key, label] of FINGERPRINT_FIELD_LABELS) {
-      if (String(stored[key]) !== String(fp[key])) mismatched.push(label);
+      if (stored[key] !== fp[key]) drift.push(label);
     }
+    for (const [key, label] of Object.entries(RECEIVER_FIELD_LABELS)) {
+      const field = key as keyof LocalReceiverIdentity;
+      if (stored.receiver_identity?.[field] !== fp.receiver_identity?.[field]) drift.push(label);
+    }
+    if (stored.id !== profile.runtime_fingerprint) drift.push("stored fingerprint ID");
+    if (stored.receiver_identity?.unavailable?.length) drift.push("incomplete calibration identity");
   } else {
-    // Legacy profile without fingerprint detail — cannot name the drift.
-    mismatched.push("fingerprint detail (pre-2.1 profile)");
+    drift.push("missing fingerprint detail");
   }
-  return { profile: fallback, stale: true, mismatchedFields: mismatched, fingerprintId: fp.id };
+  if (profile.calibration_suite !== CALIBRATION_SUITE) drift.push("calibration suite");
+  if (profile.model_id && profile.model_id !== fp.model_id) drift.push("profile model");
+  if (profile.inference_backend && profile.inference_backend !== fp.inference_backend) drift.push("profile backend");
+  if (![profile.spark, profile.perform, profile.harden].every(validChoice)) drift.push("invalid intent choices");
+  if ((!exact || profile.runtime_fingerprint !== fp.id) && !drift.length) drift.push("runtime fingerprint");
+  const blockers = [...drift, ...receiverIdentityBlockers(fp)];
+  const diagnostic = blockers.length ? { ...profile, serving_blockers: blockers } : profile;
+  return {
+    profile: diagnostic,
+    servableProfile: blockers.length ? null : profile,
+    stale: drift.length > 0 || !!fp.receiver_identity?.unavailable.length,
+    mismatchedFields: blockers,
+    fingerprintId: fp.id,
+  };
 }
 
 /**
@@ -2010,7 +2008,7 @@ export function maxLayerCapFromProfile(
           ? profile.harden.confidence
           : 0;
   // Fallback vectors (0.15) are not trusted for serving — use stock intent depth.
-  if (conf < 0.2) return undefined;
+  if (!Number.isFinite(conf) || conf < 0.2 || conf > 1) return undefined;
   return throughBandToLayer(band);
 }
 

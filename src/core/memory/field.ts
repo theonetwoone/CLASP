@@ -1,10 +1,11 @@
 // The memory FIELD — holographic serving by serve intent (spark/perform/harden/audit).
 // Progressive distill: opening boil first; depth pages on escalate.
-// E (exact atoms): cold by default — full plane on audit; skill snippet/formula/quote
-// pins also attach on perform/harden when Enact is served (usable craft context).
+// E (exact atoms): full plane on audit. Enact can carry exact pins and typed
+// limits across source types, without promoting the whole capsule to audit.
 // A (archive) never default-served. Breadth planner: D1×many or D3×one via coalition.
 
 import { preferredServeIntentForContract } from "./contract";
+import { functionalMatchFor } from "./functional-match";
 import {
   Capsule,
   FACET_LABELS,
@@ -12,17 +13,19 @@ import {
   ServeIntent,
   capsuleStatus,
   intentForDose,
-  layerContent,
   maxLayerForIntent,
   overlapFraction,
   populatedLayers,
   tokenize,
 } from "./capsule";
-import { depthForIntent, DepthGrade, bandsForReceiver, bandToLayer, type ReceiverServePlan, type ReceiverSignals } from "./bands";
+import {
+  bandContent, boundaryContent, exactContent, depthForIntent, DepthGrade, bandsForReceiver,
+  bandToLayer, type ReceiverServePlan, type ReceiverSignals,
+} from "./bands";
 import { edgesFromCapsule, planBreadth } from "./coalition";
 import type { ActivationBalanceMode, ActivationRoute, ActivationRouteReceipt } from "./activation";
 import { renderActivationReceipt, routeCapsules } from "./activation";
-import { renderExactAtoms, type ExactAtom } from "./exact";
+import type { ExactAtom } from "./exact";
 import { applyPreferOrder } from "./field-rerank";
 import { isCorruptEnactText, flattenB2, type PolymorphicB2 } from "./schemas";
 import { MemoryBackend } from "./store";
@@ -67,26 +70,19 @@ export function isUndistilledAttachmentAnchor(capsule: Capsule): boolean {
   return legacyIdentity && genericRecipe && substantiveExactAtoms(capsule.exactAtoms).length === 0;
 }
 
-/** When to attach Exact for this capsule at this peel depth. */
-function capsuleWantsExact(
-  capsule: Capsule,
-  serveIntent: ServeIntent,
-  depth: number,
-  fieldIncludeExact: boolean,
-): boolean {
-  if (fieldIncludeExact && depth >= Layer.Evidence) return true;
-  // Skill/concept enact peel: include reconstructable pins so craft is usable
-  // without forcing full audit. Spark stays hot-only (Cue/Grasp).
-  if (serveIntent === "spark") return false;
-  if (depth < Layer.Procedure) return false;
-  if (capsule.kind !== "skill" && capsule.kind !== "concept") return false;
-  return substantiveExactAtoms(capsule.exactAtoms).length > 0;
+/** Apply the same corruption guard to direct activations and graph neighbors. */
+function usableEnact(capsule: Capsule): boolean {
+  if (isCorruptEnactText(capsule.procedure) ||
+      capsule.b2?.steps?.some(step => isCorruptEnactText(step))) return false;
+  return capsule.kind !== "skill" || !!capsule.procedure?.trim() || !capsule.b2 || !!flattenB2Safe(capsule.b2);
 }
 
 export type ModelDose = "compact" | "standard" | "detailed";
 
 export interface ServeOptions {
   tokenBudget: number;
+  /** Synchronous receiver tokenizer, when available. Measured on the final joined text. */
+  measureTokens?: (text: string) => number;
   /** @deprecated Prefer serveIntent. Caps max layer if set. */
   depthHint?: number;
   modelDose?: ModelDose;
@@ -114,7 +110,7 @@ export interface ServeOptions {
   includeFailures?: boolean;
   /** Drop these capsule ids before ranking (e.g. mem_rcap_* when research peel owns the twin). */
   excludeIds?: ReadonlySet<string> | string[];
-  /** Include Exact (E) atoms — default true only when serveIntent === audit. */
+  /** False disables pins, true requests them. Default: full audit or operational pins with Enact. */
   includeExact?: boolean;
   /** Never include Archive (A) here — use serveArchive explicitly. */
   /** Optional model re-rank order (ids). BoW order used when absent. */
@@ -204,10 +200,12 @@ export interface ServedNode {
   id: string;
   title?: string;
   status?: string;
-  /** Max layer index actually rendered. */
+  /** Deepest complete layer. Supplemental constraints and pins are in renderedBands. */
   depth: number;
   throughBand: ThroughBand;
   renderedBands: ThroughBand[];
+  /** Content left for memory_open, including a band served only in part. */
+  deferredBands?: ThroughBand[];
   salience: number;
   pulled: boolean;
   serveIntent: ServeIntent;
@@ -454,13 +452,12 @@ function renderCompetitionBlock(pairs: readonly ServedCompetitionPair[], unliste
   ].join("\n");
 }
 
-/** How many chars the marker may hold, so a pair list can never crowd out the serve. */
-function competitionReserve(candidates: readonly Capsule[]): number {
+/** Reserve the measured marker cost, including the separator, before other content fills the field. */
+function competitionReserve(candidates: readonly Capsule[], cost: (text: string) => number): number {
   const pairs = servedCompetitionPairs(candidates);
   if (!pairs.length) return 0;
   const listed = Math.min(pairs.length, MAX_COMPETITION_PAIRS);
-  // + 2 for the blank line the block is separated with.
-  return renderCompetitionBlock(pairs.slice(0, listed), pairs.length - listed).length + 2;
+  return cost("\n\n" + renderCompetitionBlock(pairs.slice(0, listed), pairs.length - listed));
 }
 
 /**
@@ -526,104 +523,29 @@ export function consolidatedDepth(capsule: Capsule, depth: number): number {
   return proven ? depth : Math.min(depth, CONSOLIDATED_DEPTH);
 }
 
-function facetsRendered(capsule: Capsule, maxLayer: number, withExact: boolean, withExemplars?: boolean): string[] {
-  const out: string[] = [];
-  for (let layer = 0; layer <= maxLayer; layer++) {
-    if (layer === Layer.Context) continue;
-    // Evidence/Anchor pointers only when maxLayer includes Evidence (audit).
-    if (layer === Layer.Evidence && maxLayer < Layer.Evidence) continue;
-    const content = layerContent(capsule, layer as Layer).trim();
-    if (content) {
-      out.push(
-        FACET_LABELS[
-          layer === 0
-            ? "trigger"
-            : layer === 1
-              ? "essence"
-              : layer === 2
-                ? "procedure"
-                : layer === 4
-                  ? "experience"
-                  : "evidence"
-        ],
-      );
-    }
-  }
-  if (withExact && capsule.exactAtoms?.length) out.push("exact");
-  // Reported only when a receiver plan asked for examples AND the capsule carries them, so the
-  // receipt names what was actually served rather than what was merely available.
-  if (withExemplars && String(capsule.exemplars ?? "").trim()) out.push("exemplars");
-  return out;
+export interface CapsulePromptRender {
+  text: string;
+  throughBand: ThroughBand;
+  renderedBands: ThroughBand[];
+  deferredBands?: ThroughBand[];
+  facets: string[];
 }
 
-function renderCapsule(
-  capsule: Capsule,
-  maxLayer: number,
-  intent: ServeIntent,
-  note?: string,
-  withExact?: boolean,
-  /**
-   * RECEIVER-REQUESTED exemplars (bands.ts `bandsForReceiver`). Additive: only a receiver plan
-   * that asks for examples passes true, so every other caller renders exactly what it did before.
-   * A capsule that has no `exemplars` field renders nothing here either way.
-   */
-  withExemplars?: boolean,
-): string {
-  const meta = [capsule.kind, capsule.id, intent];
-  if (capsule.sourceSchema || capsule.role) {
-    meta.push(`${capsule.sourceSchema || ""}${capsule.role ? `/${capsule.role}` : ""}`);
-  }
-  meta.push(capsuleStatus(capsule));
-  if ((capsule.uses || 0) > 0) meta.push(`used ${capsule.uses}x`);
-  if ((capsule.wins || 0) > 0) meta.push(`${capsule.wins} wins`);
-  const header =
-    `### ${capsule.title} [${meta.join(" · ")}]` + `${note ? ` (${note})` : ""}`;
-  const lines = [header];
-  for (let layer = 0; layer <= maxLayer; layer++) {
-    if (layer === Layer.Context) continue;
-    if (layer === Layer.Evidence && maxLayer < Layer.Evidence) continue;
-    // Shape-aware Enact peel when polymorphic B2 is present.
-    if (layer === Layer.Procedure && capsule.b2 && maxLayer >= Layer.Procedure) {
-      const b2 = capsule.b2;
-      lines.push(`- enact (${b2.shape}):`);
-      if (b2.steps?.length) {
-        for (const [i, s] of b2.steps.entries()) lines.push(`  ${i + 1}. ${s}`);
-      } else if (b2.beats?.length) {
-        for (const beat of b2.beats) lines.push(`  ${beat.name}: ${beat.what}`);
-      } else if (b2.claims?.length) {
-        for (const c of b2.claims) {
-          lines.push(`  claim: ${c.claim}${c.warrant ? ` (warrant: ${c.warrant})` : ""}`);
-        }
-      } else if (b2.causalLinks?.length) {
-        for (const c of b2.causalLinks) {
-          lines.push(
-            `  ${c.from} → ${c.to}${c.because ? ` because ${c.because}` : ""}`,
-          );
-        }
-      } else if (b2.formalSteps?.length) {
-        for (const [i, s] of b2.formalSteps.entries()) lines.push(`  ${i + 1}. ${s}`);
-      } else if (b2.body?.trim()) {
-        lines.push(`  ${b2.body.trim()}`);
-      } else {
-        const content = layerContent(capsule, Layer.Procedure).trim();
-        if (content) lines.push(`  ${content}`);
-      }
-      continue;
-    }
-    const content = layerContent(capsule, layer as Layer).trim();
-    if (!content) continue;
-    const key =
-      layer === 0
-        ? "trigger"
-        : layer === 1
-          ? "essence"
-          : layer === 2
-            ? "procedure"
-            : layer === 4
-              ? "experience"
-              : "evidence";
-    lines.push(`- ${FACET_LABELS[key]}: ${content}`);
-  }
+interface RenderRequest {
+  depth: number;
+  intent: ServeIntent;
+  note?: string;
+  includeExact?: boolean;
+  exemplars?: boolean;
+  /** Automatic Enact may carry typed constraints without opening all B3 prose. */
+  carryBoundaries?: boolean;
+}
+
+const HOT = ["B0", "B1", "B2", "B3"] as const;
+const HOT_KEYS = { B0: "trigger", B1: "essence", B2: "procedure", B3: "experience" } as const;
+
+function renderRelations(capsule: Capsule, complete: Set<ThroughBand>): string[] {
+  const lines: string[] = [];
   const contract = capsule.reconstructionContract;
   if (contract) {
     lines.push(
@@ -640,40 +562,143 @@ function renderCapsule(
     if (relation.status !== "accepted") continue;
     lines.push(`- scoped relation: ${relation.from.scope}:${relation.from.id}#${relation.from.band || "capsule"} ${relation.relation} ${relation.to.scope}:${relation.to.id}#${relation.to.band || "capsule"}: ${relation.statement}`);
   }
-  if (capsule.bandEdges?.length) {
-    const servedBands = new Set(["B0", "B1"]);
-    if (maxLayer >= Layer.Procedure) servedBands.add("B2");
-    if (maxLayer >= Layer.Experience) servedBands.add("B3");
-    if (withExact && maxLayer >= Layer.Evidence) servedBands.add("E");
-    const visibleEdges = capsule.bandEdges
-      .filter((edge) => servedBands.has(edge.from) && servedBands.has(edge.to));
-    if (visibleEdges.length) {
-      lines.push(
-        `- band links: ${visibleEdges.map((edge) => `${edge.from} -${edge.relation}-> ${edge.to}: ${edge.statement}${bandEdgeCurrent(capsule, edge) ? "" : " [endpoint freshness unverified; reopen and reconfirm]"}`).join(" | ")}`,
-      );
+  const visibleEdges = capsule.bandEdges?.filter(edge => complete.has(edge.from) && complete.has(edge.to));
+  if (visibleEdges?.length) {
+    lines.push(
+      `- band links: ${visibleEdges.map(edge => `${edge.from} -${edge.relation}-> ${edge.to}: ${edge.statement}${bandEdgeCurrent(capsule, edge) ? "" : " [endpoint freshness unverified; reopen and reconfirm]"}`).join(" | ")}`,
+    );
+  }
+  return lines;
+}
+
+/**
+ * Try complete bands in descending order. Examples yield before a working band,
+ * operational limits stay with their actions, and atoms are never sliced. If
+ * a large exact payload cannot travel, keep governing values as a group
+ * and tell the receiver exactly which plane to reopen. No mutation or re-ingest.
+ */
+function fitCapsule(
+  capsule: Capsule,
+  request: RenderRequest,
+  fits: (text: string) => boolean,
+): CapsulePromptRender | null {
+  const { depth, intent } = request;
+  const meta = [capsule.kind, capsule.id, intent];
+  if (capsule.sourceSchema || capsule.role) {
+    meta.push(`${capsule.sourceSchema || ""}${capsule.role ? `/${capsule.role}` : ""}`);
+  }
+  meta.push(capsuleStatus(capsule));
+  if ((capsule.uses || 0) > 0) meta.push(`used ${capsule.uses}x`);
+  if ((capsule.wins || 0) > 0) meta.push(`${capsule.wins} wins`);
+  const header = `### ${capsule.title} [${meta.join(" · ")}]${request.note ? ` (${request.note})` : ""}`;
+  const content = new Map<ThroughBand, string>();
+  for (const band of HOT) {
+    if (layerForBand(band) > depth) break;
+    const value = bandContent(capsule, band);
+    if (value.trim()) content.set(band, value);
+  }
+  const audit = depth >= Layer.Evidence;
+  const anchor = audit ? capsule.evidence?.trim() || "" : "";
+  const limits = depth >= Layer.Experience || (depth >= Layer.Procedure && request.carryBoundaries)
+    ? boundaryContent(capsule) : "";
+  const atoms = capsule.exactAtoms || [];
+  const pins = request.includeExact === false || depth < Layer.Procedure ? []
+    : audit || request.includeExact ? atoms
+    : intent === "spark" ? []
+    : atoms.filter(atom => !["checksum", "source_anchor", "peer_ref"].includes(atom.kind));
+  const governing = pins.filter(atom =>
+    ["formula", "threshold", "constant", "calibration", "uncertainty", "inference"].includes(atom.kind));
+  const exact = exactContent(pins);
+  const compact = governing.length && governing.length < pins.length ? exactContent(governing) : "";
+  const example = request.exemplars && capsule.exemplars?.trim() ? capsule.exemplars : "";
+  const asked = [...content.keys()];
+  if (anchor || exact) asked.push("E");
+
+  for (const level of bandsThrough(depth).reverse()) {
+    const layer = layerForBand(level);
+    // A band with no body does not consume a retry or appear on the receipt.
+    if (level === "E" ? !anchor && !exact : !content.has(level)) continue;
+    const hot = HOT.filter(band => layerForBand(band) <= layer && content.has(band));
+    const withLimits = level === "B2" && !!limits;
+    const withAnchor = level === "E" && !!anchor;
+    const pinOptions = level === "E" ? [exact]
+      : exact && (layer >= Layer.Procedure || (audit && level === "B1"))
+        ? [exact, ...(compact ? [compact] : []), ""]
+        : [""];
+    for (const pin of pinOptions) {
+      const renderedBands: ThroughBand[] = [...hot];
+      if (withLimits) renderedBands.push("B3");
+      if (pin || withAnchor) renderedBands.push("E");
+      const complete = new Set<ThroughBand>(hot);
+      if (withLimits && limits === content.get("B3")) complete.add("B3");
+      if ((!exact || pin === exact) && (!anchor || withAnchor) && (pin || withAnchor)) complete.add("E");
+      const deferredBands = asked.filter(band => !complete.has(band));
+      const lines = [header];
+      const facets: string[] = [];
+      for (const band of hot) {
+        const name = FACET_LABELS[HOT_KEYS[band]];
+        facets.push(name);
+        const label = band === "B2" && capsule.b2 ? `${name} (${capsule.b2.shape})` : name;
+        const body = content.get(band)!;
+        lines.push(`- ${label}:${body.includes("\n") ? "\n" : " "}${body}`);
+      }
+      if (withLimits) {
+        lines.push(`- calibration (limits):\n${limits}`);
+        facets.push("calibration");
+      }
+      if (withAnchor) {
+        lines.push(`- anchor: ${anchor}`);
+        facets.push("anchor");
+      }
+      // Operational pins may cover every requested atom and still omit an
+      // anchor or source pointer. Such a subset cannot prove an E endpoint.
+      if (pins.length !== atoms.length || (capsule.evidence?.trim() && !withAnchor)) complete.delete("E");
+      lines.push(...renderRelations(capsule, complete));
+      if (pin) {
+        lines.push(`- exact: ${pin}`);
+        facets.push("exact");
+      }
+      if (deferredBands.length) {
+        lines.push(`- deferred ${deferredBands.join(",")}: memory_open ${capsule.id} throughBand=${deferredBands.at(-1)}`);
+      }
+      const base = lines.join("\n");
+      const variants = example && layer >= Layer.Procedure && pin === exact
+        ? [`${base}\n- exemplars:${example.includes("\n") ? "\n" : " "}${example}`, base] : [base];
+      for (const text of variants) {
+        if (!fits(text)) continue;
+        return {
+          text, throughBand: level, renderedBands,
+          ...(deferredBands.length ? { deferredBands } : {}),
+          facets: text === base ? facets : [...facets, "exemplars"],
+        };
+      }
     }
   }
-  if (withExact && capsule.exactAtoms?.length) {
-    const pins =
-      intent === "audit"
-        ? capsule.exactAtoms
-        : substantiveExactAtoms(capsule.exactAtoms);
-    const exact = renderExactAtoms(pins);
-    if (exact) lines.push(`- exact: ${exact.replace(/\n/g, " · ")}`);
-  }
-  // The exemplar field (paper C4), served only when the RECEIVER needs examples. One line stays
-  // on one line; a worked instance with structure keeps its own lines, like a b2 step list.
-  const exemplars = withExemplars ? String(capsule.exemplars ?? "").trim() : "";
-  if (exemplars) {
-    const exemplarLines = exemplars.split(/\r?\n/).filter((line) => line.trim());
-    if (exemplarLines.length <= 1) {
-      lines.push(`- exemplars: ${exemplarLines[0] ?? exemplars}`);
-    } else {
-      lines.push("- exemplars:");
-      for (const line of exemplarLines) lines.push(`  ${line.trim()}`);
-    }
-  }
-  return lines.join("\n") + "\n";
+  return null;
+}
+
+/** One already-selected approved capsule. No activation, retrieval, counters or history. */
+export function renderCapsuleForPrompt(
+  capsule: Capsule,
+  opts: {
+    throughBand: ThroughBand;
+    maxChars: number;
+    serveIntent?: ServeIntent;
+    includeExact?: boolean;
+    exemplars?: boolean;
+  },
+): CapsulePromptRender | null {
+  if (capsuleStatus(capsule) !== "approved" || isUndistilledAttachmentAnchor(capsule) || !usableEnact(capsule)) return null;
+  if (!Number.isFinite(opts.maxChars) || opts.maxChars <= 0) return null;
+  const depth = layerForBand(opts.throughBand);
+  return fitCapsule(capsule, {
+    depth,
+    intent: opts.serveIntent ?? (depth === Layer.Evidence ? "audit" : depth === Layer.Experience ? "harden"
+      : depth === Layer.Procedure ? "perform" : "spark"),
+    includeExact: opts.includeExact,
+    exemplars: opts.exemplars,
+    carryBoundaries: true,
+  }, text => text.length <= opts.maxChars);
 }
 
 export function serveField(store: MemoryBackend, query: string, opts: ServeOptions): ServedField {
@@ -694,9 +719,6 @@ export function serveField(store: MemoryBackend, query: string, opts: ServeOptio
     suppressed: [],
     ...(receiverPlan ? { receiverPlan: { bands: [...receiverPlan.bands], exemplars: receiverPlan.exemplars, reason: receiverPlan.reason } } : {}),
   };
-  const includeExact =
-    (opts.includeExact !== undefined ? opts.includeExact : serveIntent === "audit") &&
-    (receiverPlan ? receiverPlan.bands.includes("E") : true);
   const allowFailures = !!(opts.includeFailures || opts.includePendingFailures);
   const exclude =
     opts.excludeIds instanceof Set
@@ -746,14 +768,15 @@ export function serveField(store: MemoryBackend, query: string, opts: ServeOptio
     gateRoute && gateRoute.excludedIds.length ? new Set(gateRoute.excludedIds) : null;
 
   const memorySnapshot = store.all();
-  const memoryById = new Map(memorySnapshot.map(capsule => [capsule.id, capsule]));
-  const all = memorySnapshot
+  // A declared edge can admit a prerequisite without a cue match. It cannot
+  // override a deny, status check, run scope, explicit exclusion or corrupt B2.
+  const eligible = memorySnapshot
     .filter((c) => {
       if (isUndistilledAttachmentAnchor(c)) return false;
       if (exclude?.has(c.id)) return false;
       // A declared anti-trigger is an exclusion, not a lower score.
       if (excludedByGate?.has(c.id)) return false;
-      if (gateActivated && !gateActivated.has(c.id)) return false;
+      if (!usableEnact(c)) return false;
       const st = capsuleStatus(c);
       if (st === "rejected") return false;
       if (st === "pending") {
@@ -771,6 +794,8 @@ export function serveField(store: MemoryBackend, query: string, opts: ServeOptio
       if (c.kind === "failure" && !allowFailures) return false;
       return true;
     });
+  const memoryById = new Map(eligible.map(capsule => [capsule.id, capsule]));
+  const all = gateActivated ? eligible.filter(capsule => gateActivated.has(capsule.id)) : eligible;
   const gate: ServedFieldActivation | undefined = gateRoute
     ? {
         mode: gateMode,
@@ -783,7 +808,7 @@ export function serveField(store: MemoryBackend, query: string, opts: ServeOptio
         receipt: gateRoute.receipt,
       }
     : undefined;
-  if (!all.length || opts.tokenBudget <= 0) {
+  if (!all.length || !Number.isFinite(opts.tokenBudget) || opts.tokenBudget <= 0) {
     return gate ? { ...empty, activation: gate } : empty;
   }
 
@@ -812,6 +837,13 @@ export function serveField(store: MemoryBackend, query: string, opts: ServeOptio
     ? new Set([...preferredIds, ...semanticallyAdmitted])
     : semanticallyAdmitted;
 
+  // Resolve ties on declared transformations and closure only inside the sparse gate.
+  const functional = gateActivated && all.length > 1 ? functionalMatchFor(query) : undefined;
+  // A long brief makes overlap / query length tend towards zero. Keep a direct,
+  // multi-word declared phrase eligible even then. Never promote a loose token,
+  // reopen an exclusion or override a caller's explicit selection.
+  const explicitPhrases = new Set((gateRoute?.receipt.activated || [])
+    .filter(hit => hit.keys.some(key => key.includes(" "))).map(hit => hit.id));
   const rankedPreview = all
     .map((capsule) => {
       let base = baseRelevance(capsule, queryTerms, query);
@@ -826,14 +858,16 @@ export function serveField(store: MemoryBackend, query: string, opts: ServeOptio
        */
       const alwaysServed = alwaysServedSet.has(capsule.id);
       if (semanticallySelected || alwaysServed) base = 1;
+      else if (!preferredIds && explicitPhrases.has(capsule.id)) base = Math.max(base, MIN_SERVE_SALIENCE);
       return {
         capsule,
         base,
+        functionalRank: !semanticallySelected && !alwaysServed && functional ? functional(capsule).rank : 0,
         sal: semanticallySelected || alwaysServed ? 1 : salience(capsule, base),
       };
     })
     .filter((n) => n.base > 0 || (allowFailures && n.capsule.kind === "failure"))
-    .sort((a, b) => b.sal - a.sal);
+    .sort((a, b) => b.sal - a.sal || b.functionalRank - a.functionalRank);
 
   // Escalate peel for high-risk / audit contracts when dose allows (not compact).
   if (opts.modelDose !== "compact" && rankedPreview[0] && !opts.serveIntent) {
@@ -861,7 +895,7 @@ export function serveField(store: MemoryBackend, query: string, opts: ServeOptio
     const migratedDepth = legacyDepth === Layer.Context ? Layer.Experience : legacyDepth;
     if (!opts.throughBand) intentCap = migratedDepth as Layer;
   }
-  // spark/perform/harden never pay Evidence layer even if depthHint asks.
+  // Resolve audit after explicit depth and contract escalation, before receiver limits.
   if (intentCap >= Layer.Evidence) serveIntent = "audit";
   // Receiver plan is the upper bound on band depth, not a lower bound: a strong
   // receiver is allowed to stop at B0+B1, while the automatic salience/intent path
@@ -869,7 +903,7 @@ export function serveField(store: MemoryBackend, query: string, opts: ServeOptio
   if (receiverPlan) {
     const receiverMax = Math.max(
       0,
-      ...receiverPlan.bands.filter((band) => band !== "E").map((band) => bandToLayer(band as never)),
+      ...receiverPlan.bands.map(bandToLayer),
     );
     if (Number.isFinite(receiverMax)) {
       intentCap = Math.min(intentCap, receiverMax) as typeof intentCap;
@@ -885,7 +919,17 @@ export function serveField(store: MemoryBackend, query: string, opts: ServeOptio
       intentCap = Layer.Experience;
     }
   }
-  const budgetChars = opts.tokenBudget * CHARS_PER_TOKEN;
+  const cost = (value: string): number => {
+    if (opts.measureTokens) {
+      try {
+        const tokens = opts.measureTokens(value);
+        if (Number.isFinite(tokens) && tokens > 0) return Math.ceil(tokens);
+      } catch {
+        // Tokenizer unavailable for this render. Retain the legacy fallback.
+      }
+    }
+    return Math.ceil(value.length / CHARS_PER_TOKEN);
+  };
   const intentDepth = depthForIntent(serveIntent);
 
   // Defined preferOrder (including []) means a model made the final semantic
@@ -894,25 +938,6 @@ export function serveField(store: MemoryBackend, query: string, opts: ServeOptio
     opts.preferOrder !== undefined ? new Set(opts.preferOrder) : null;
   const rankedOrdered = applyPreferOrder(
     rankedPreview
-      .map((n) => {
-        let sal = n.sal;
-        // Never serve corrupt B2 — treat as irrelevant.
-        const stepsCorrupt = (n.capsule.b2?.steps || []).some((s) =>
-          isCorruptEnactText(String(s ?? "")),
-        );
-        const enactCorrupt =
-          isCorruptEnactText(n.capsule.procedure || "") || stepsCorrupt;
-        // Skills whose Enact was wiped after corruption are also unsafe to serve.
-        const enactMissingAfterCorrupt =
-          n.capsule.kind === "skill" &&
-          !String(n.capsule.procedure || "").trim() &&
-          !!n.capsule.b2 &&
-          !flattenB2Safe(n.capsule.b2);
-        if (enactCorrupt || enactMissingAfterCorrupt) {
-          sal = 0;
-        }
-        return { ...n, sal };
-      })
       .filter((n) => {
         if (allowFailures && n.capsule.kind === "failure") return true;
         // Flagged always-served capsules were already given the top prior and
@@ -936,7 +961,7 @@ export function serveField(store: MemoryBackend, query: string, opts: ServeOptio
   // archive diagnostics/migrations; it has no authority over live serving.
   const twinResult = suppressNearTwinCandidates(rankedOrdered);
   let ranked = twinResult.kept;
-  if (!ranked.length) return empty;
+  if (!ranked.length) return gate ? { ...empty, activation: gate } : empty;
   if (allowFailures) {
     ranked = [
       ...ranked.filter((node) => node.capsule.kind === "failure"),
@@ -953,10 +978,15 @@ export function serveField(store: MemoryBackend, query: string, opts: ServeOptio
    * bounded size, so an ordinary serve sees no change at all.
    */
   const competitionBudget = Math.min(
-    competitionReserve(ranked.map((node) => node.capsule)),
-    Math.floor(budgetChars / 4),
+    competitionReserve(ranked.map((node) => node.capsule), cost),
+    Math.floor(opts.tokenBudget / 4),
   );
-  const serveBudgetChars = Math.max(0, budgetChars - competitionBudget);
+  const serveBudget = Math.max(0, opts.tokenBudget - competitionBudget);
+  // An explicit ceiling (memory_read or a calibrated cap) takes precedence
+  // over automatic support pins. E remains opt-in at lower layers for callers
+  // that explicitly request the support plane alongside their chosen depth.
+  const supportCeiling = opts.throughBand ? layerForBand(opts.throughBand) : opts.depthHint ?? opts.maxLayerCap;
+  const includeExact = opts.includeExact ?? (supportCeiling !== undefined && supportCeiling < Layer.Evidence ? false : undefined);
 
   const served: ServedNode[] = [];
   const servedCapsuleList: Capsule[] = [];
@@ -977,44 +1007,43 @@ export function serveField(store: MemoryBackend, query: string, opts: ServeOptio
      * a capsule the primary ranking then served itself.
      */
     if (servedIds.has(capsule.id)) return true;
-    if (
-      capsuleStatus(capsule) === "pending" &&
-      capsule.kind === "failure" &&
-      opts.includePendingFailures &&
-      !opts.includePending
-    ) {
-      if (pendingFailServed >= maxPendingFail) return false;
-      pendingFailServed += 1;
-    }
-    const withExact = capsuleWantsExact(capsule, serveIntent, depth, includeExact);
-    const renderDepth = explicitDepthRequested ? depth : consolidatedDepth(capsule, depth);
+    const pendingFailure = capsuleStatus(capsule) === "pending" && capsule.kind === "failure" &&
+      opts.includePendingFailures && !opts.includePending;
+    if (pendingFailure && pendingFailServed >= maxPendingFail) return false;
+
+    const renderDepth = explicitDepthRequested || serveIntent === "audit"
+      ? depth : consolidatedDepth(capsule, depth);
     const consolidated = renderDepth < depth;
     const renderNote = consolidated
       ? [note, `consolidated to ${bandForLayer(renderDepth)} — deeper bands on request: memory_open ${capsule.id}`]
           .filter(Boolean)
           .join(" · ")
       : note;
-    const render = renderCapsule(
-      capsule,
-      renderDepth,
-      serveIntent,
-      renderNote,
-      withExact,
-      receiverPlan?.exemplars === true,
-    );
-    if (text.length + render.length > serveBudgetChars) return false;
-    text += render + "\n";
+    const prefix = text ? text + "\n\n" : "";
+    const render = fitCapsule(capsule, {
+      depth: renderDepth,
+      intent: serveIntent,
+      note: renderNote,
+      includeExact,
+      exemplars: receiverPlan?.exemplars,
+      carryBoundaries: consolidated || (!opts.throughBand && opts.depthHint === undefined &&
+        (opts.maxLayerCap === undefined || opts.maxLayerCap >= Layer.Experience)),
+    }, candidate => cost(prefix + candidate) <= serveBudget);
+    if (!render) return false;
+    if (pendingFailure) pendingFailServed += 1;
+    text = prefix + render.text;
     served.push({
       id: capsule.id,
       title: capsule.title,
       status: capsuleStatus(capsule),
-      depth: renderDepth,
-      throughBand: bandForLayer(renderDepth),
-      renderedBands: bandsThrough(renderDepth).filter((band) => band !== "E" || !!withExact),
+      depth: layerForBand(render.throughBand),
+      throughBand: render.throughBand,
+      renderedBands: render.renderedBands,
+      ...(render.deferredBands?.length ? { deferredBands: render.deferredBands } : {}),
       salience: Math.round(sal * 1000) / 1000,
       pulled,
       serveIntent,
-      facets: facetsRendered(capsule, renderDepth, !!withExact, receiverPlan?.exemplars === true),
+      facets: render.facets,
       breadthMode,
     });
     servedIds.add(capsule.id);
@@ -1022,19 +1051,7 @@ export function serveField(store: MemoryBackend, query: string, opts: ServeOptio
     return true;
   };
 
-  const pulledQueue: Array<{ id: string; depth: number; note: string }> = [];
-  const enqueued = new Set<string>();
-
-  const enqueueEdge = (id: string, depth: Layer, note: string): void => {
-    if (
-      enqueued.has(id) ||
-      servedIds.has(id)
-    ) {
-      return;
-    }
-    enqueued.add(id);
-    pulledQueue.push({ id, depth, note });
-  };
+  const pulledQueue: Array<{ source: Capsule; plan: ReturnType<typeof planBreadth> }> = [];
 
   // Primary ranked capsules: salience scales depth (peripheral stay shallow).
   // Breadth planner only shapes neighbor fan-out (D1×many vs D3×one coalition).
@@ -1045,8 +1062,7 @@ export function serveField(store: MemoryBackend, query: string, opts: ServeOptio
 
     // Salience-scaled depth (preserves peripheral = Cue+Grasp only). A calibrated B0 cap
     // (maxLayerCap === Trigger) drops the floor to Cue-only; uncapped serving keeps Essence.
-    const depthFloor =
-      opts.maxLayerCap === Layer.Trigger ? Layer.Trigger : Layer.Essence;
+    const depthFloor = Math.min(intentCap, Layer.Essence);
     /**
      * DEPTH IS THE CAPSULE'S OWN RELEVANCE, NOT THE BATCH'S BEST (§4c).
      *
@@ -1062,13 +1078,10 @@ export function serveField(store: MemoryBackend, query: string, opts: ServeOptio
       Math.min(intentCap, Math.floor(ownRelevance * intentCap)),
     );
     if (serveIntent === "spark") depth = Math.min(depth, Layer.Essence);
-    if (serveIntent === "audit") depth = Layer.Evidence;
+    if (serveIntent === "audit") depth = intentCap;
     if (opts.throughBand) depth = intentCap;
     // Narrative spines: keep primary shallow so micros can join (D1×many).
-    if (!opts.throughBand && plan.mode === "broad_many" && node.capsule.role === "spine") {
-      depth = Math.min(depth, Layer.Essence);
-    }
-    if (node.capsule.sourceSchema === "narrative" && node.capsule.role === "spine") {
+    if (!opts.throughBand && serveIntent !== "audit" && plan.mode === "broad_many" && node.capsule.role === "spine") {
       depth = Math.min(depth, Layer.Essence);
     }
     // deep_one top hit: ensure enact when intent allows AND this capsule's own relevance
@@ -1077,55 +1090,26 @@ export function serveField(store: MemoryBackend, query: string, opts: ServeOptio
       depth = Math.max(depth, Layer.Procedure);
     }
 
-    if (!tryAppend(node.capsule, depth, node.sal, false, undefined, plan.mode)) {
-      // Budget overflow retry at the floor — the B0 cap must survive it too.
-      depth = depthFloor;
-      if (!tryAppend(node.capsule, depth, node.sal, false, undefined, plan.mode)) break;
-    }
-
-    // Coalition expansion — only for strong hits; avoid loading entire books.
-    if (norm < 0.35) continue;
-    const edges = edgesFromCapsule(node.capsule);
-    let neighborLeft = plan.neighborBudget;
-    for (const edge of edges) {
-      if (neighborLeft <= 0) break;
-      if (edge.kind === "micro_children" && node.capsule.role !== "spine") continue;
-      if (edge.kind === "micro_children" && plan.mode === "deep_one") continue;
-      const nDepth = depthGradeToLayer(
-        edge.kind === "prereq" ? "D2" : plan.neighborDepth,
-        intentCap,
-      );
-      enqueueEdge(edge.to, nDepth, edge.kind);
-      neighborLeft -= 1;
-    }
-
-    // Legacy prereq / related when graph empty.
-    if (!edges.length) {
-      for (const depId of node.capsule.baseDependencies) {
-        if (neighborLeft <= 0) break;
-        enqueueEdge(depId, Math.min(Layer.Procedure, intentCap), "prereq");
-        neighborLeft -= 1;
-      }
-      if (depth >= Layer.Procedure) {
-        for (const relId of node.capsule.relatedIds) {
-          if (neighborLeft <= 0) break;
-          enqueueEdge(relId, Math.min(Layer.Essence, intentCap), "related");
-          neighborLeft -= 1;
-        }
-      }
-    }
+    // An unfit header is local to this capsule. It cannot starve the rest.
+    if (!tryAppend(node.capsule, depth, node.sal, false, undefined, plan.mode)) continue;
+    if (norm >= 0.35 && plan.neighborBudget > 0) pulledQueue.push({ source: node.capsule, plan });
   }
 
-  for (const item of pulledQueue) {
-    const capsule = memoryById.get(item.id);
-    if (!capsule) continue;
-    if (isUndistilledAttachmentAnchor(capsule)) continue;
-    const st = capsuleStatus(capsule);
-    if (st === "rejected") continue;
-    if (st === "pending" && !opts.includePending) continue;
-    const sal = salience(capsule, baseRelevance(capsule, queryTerms, query));
-    if (!tryAppend(capsule, item.depth, sal, true, item.note)) {
-      if (!tryAppend(capsule, Layer.Essence, sal, true, item.note)) break;
+  // Group by source and charge only neighbors actually served. Dependency and
+  // constraint edges precede generic links. Stable ties keep declared order.
+  for (const { source, plan } of pulledQueue) {
+    let remaining = plan.neighborBudget;
+    const priority = { prereq: 0, constrains: 0, contradict: 1, macro_parent: 2, micro_children: 2, implements: 2, specializes: 2, related: 3 };
+    const edges = edgesFromCapsule(source).sort((a, b) => priority[a.kind] - priority[b.kind]);
+    for (const edge of edges) {
+      if (!remaining) break;
+      if (edge.kind === "micro_children" && (source.role !== "spine" || plan.mode === "deep_one")) continue;
+      const capsule = memoryById.get(edge.to);
+      if (!capsule || servedIds.has(capsule.id)) continue;
+      const grade = edge.kind === "prereq" || edge.kind === "constrains" ? "D2" : plan.neighborDepth;
+      const depth = depthGradeToLayer(grade, intentCap);
+      const sal = salience(capsule, baseRelevance(capsule, queryTerms, query));
+      if (tryAppend(capsule, depth, sal, true, `from ${source.id} via ${edge.kind}`)) remaining--;
     }
   }
 
@@ -1140,17 +1124,17 @@ export function serveField(store: MemoryBackend, query: string, opts: ServeOptio
   if (competitionPairs.length) {
     for (let listed = Math.min(competitionPairs.length, MAX_COMPETITION_PAIRS); listed > 0; listed -= 1) {
       const candidate = renderCompetitionBlock(competitionPairs.slice(0, listed), competitionPairs.length - listed);
-      if (candidate.length <= competitionBudget) {
+      if (cost(`${text}\n\n${candidate}`) <= opts.tokenBudget) {
         competitionBlock = candidate;
         listedPairs = competitionPairs.slice(0, listed);
         break;
       }
     }
   }
-  if (competitionBlock) text += `\n${competitionBlock}\n`;
+  if (competitionBlock) text += `\n\n${competitionBlock}`;
 
   return {
-    text: text.trimEnd(),
+    text,
     served,
     serveIntent,
     suppressed: twinResult.suppressed,

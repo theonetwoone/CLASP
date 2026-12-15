@@ -2,6 +2,8 @@
 // B0–B3 + E (+ A via archive). Dual-read: prefer band aliases when present.
 
 import type { Capsule, LayerKey, ServeIntent } from "./capsule";
+import { renderExactAtoms, type ExactAtom } from "./exact";
+import { flattenB2, flattenB3 } from "./schemas";
 
 /** Reconstruction bands (hot) + exact plane (cold, audit/formal only). */
 export type Band = "B0" | "B1" | "B2" | "B3" | "E";
@@ -110,7 +112,62 @@ export function applyBandAliases(raw: Record<string, unknown>): Record<string, u
   return out;
 }
 
-/** Content for a band from a capsule (legacy fields). */
+/**
+ * Legacy fields can be a stored flattening, a separately authored instruction,
+ * or both. Preserve independent text and all typed branches. Do not feed the
+ * storage flattener back into a prompt: it selects one shape and limits lists.
+ * The comparison is exact, never a guess about equivalent meaning.
+ */
+function enactContent(capsule: Capsule): string {
+  const legacy = capsule.procedure ?? "";
+  const b = capsule.b2;
+  if (!b) return legacy;
+  const parts = new Set<string>();
+  const add = (value?: string): void => { if (value?.trim()) parts.add(value); };
+  if (legacy.trim() !== flattenB2(b).trim()) add(legacy);
+  add(b.body);
+  add(b.steps?.map((step, index) => `${index + 1}. ${step}`).join("\n"));
+  add(b.beats?.map(beat => `${beat.name}: ${beat.what}`).join("\n"));
+  add(b.claims?.map(c => `claim: ${c.claim}${c.warrant ? ` (warrant: ${c.warrant})` : ""}`).join("\n"));
+  add(b.causalLinks?.map(c => `${c.from} → ${c.to}${c.because ? ` because ${c.because}` : ""}`).join("\n"));
+  add(b.formalSteps?.map((step, index) => `${index + 1}. ${step}`).join("\n"));
+  if (b.embodimentRequired || capsule.embodimentRequired) add("Embodiment required.");
+  for (const [label, items] of [
+    ["source_supported", b.calibration?.source_supported],
+    ["unresolved", b.calibration?.unresolved],
+    ["uncertainty", b.uncertainty],
+    ["inferences", b.inferences?.map(i => `${i.claim}${i.because ? ` (because: ${i.because})` : ""}`)],
+  ] as const) {
+    if (items?.length) add(`${label}:\n${items.map(item => `- ${item}`).join("\n")}`);
+  }
+  return [...parts].join("\n");
+}
+
+/** When only a branch fits beside Enact, keep its stated limits and recovery together. */
+export function boundaryContent(capsule: Capsule): string {
+  const b = capsule.b3;
+  return b ? flattenB3({
+    body: "",
+    boundaries: b.boundaries,
+    failureModes: b.failureModes,
+    counterexamples: b.counterexamples,
+    terminalConditions: b.terminalConditions,
+    unresolved: b.unresolved,
+    epistemicTags: b.epistemicTags,
+    recovery: b.recovery,
+  }) : "";
+}
+
+/** Keep multiline values verbatim, with metadata outside the value's last line. */
+export function exactContent(atoms: readonly ExactAtom[]): string {
+  return atoms.map(atom => {
+    if (!/[\r\n]/.test(atom.value)) return renderExactAtoms([atom]);
+    const header = renderExactAtoms([{ ...atom, value: "" }]).trimEnd();
+    return `${header}\n${atom.value}`;
+  }).join("\n");
+}
+
+/** Human-readable projection only. Storage, canonical hashes and embeddings stay unchanged. */
 export function bandContent(capsule: Capsule, band: Band): string {
   switch (band) {
     case "B0":
@@ -118,17 +175,16 @@ export function bandContent(capsule: Capsule, band: Band): string {
     case "B1":
       return capsule.essence ?? "";
     case "B2":
-      return capsule.procedure ?? "";
-    case "B3":
-      return capsule.experience ?? "";
-    case "E": {
-      if (capsule.exactAtoms?.length) {
-        return capsule.exactAtoms
-          .map((a) => `${a.kind}: ${a.value}${a.checksum ? ` [${a.checksum.slice(0, 8)}]` : ""}`)
-          .join("; ");
-      }
-      return capsule.evidence ?? "";
+      return enactContent(capsule);
+    case "B3": {
+      const legacy = capsule.experience ?? "";
+      const structured = capsule.b3 ? flattenB3(capsule.b3) : "";
+      if (!structured) return legacy;
+      if (!legacy.trim() || legacy.trim() === structured || legacy.trim() === capsule.b3?.body?.trim()) return structured;
+      return `${legacy}\n${structured}`;
     }
+    case "E":
+      return [capsule.evidence, exactContent(capsule.exactAtoms || [])].filter(Boolean).join("\n");
     default:
       return "";
   }

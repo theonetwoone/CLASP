@@ -59,28 +59,6 @@ function has(root: string, rel: string): boolean {
   }
 }
 
-function files(root: string, predicate: (name: string) => boolean, limit = 400): string[] {
-  const out: string[] = [];
-  const walk = (dir: string, depth: number) => {
-    if (out.length >= limit || depth > 3) return;
-    let entries: fs.Dirent[];
-    try {
-      entries = fs.readdirSync(dir, { withFileTypes: true });
-    } catch {
-      return;
-    }
-    for (const entry of entries) {
-      if (out.length >= limit) return;
-      if (/^(?:node_modules|\.git|target|dist|build|\.clasp|vendor)$/i.test(entry.name)) continue;
-      const abs = path.join(dir, entry.name);
-      if (entry.isDirectory()) walk(abs, depth + 1);
-      else if (predicate(entry.name)) out.push(abs);
-    }
-  };
-  walk(root, 0);
-  return out;
-}
-
 function packageJson(root: string): Record<string, unknown> | null {
   try {
     return JSON.parse(read(root, "package.json")) as Record<string, unknown>;
@@ -111,40 +89,33 @@ function projectCommand(root: string, kind: "build" | "test" | "lint"): string |
   return undefined;
 }
 
-function inferLens(root: string, task: string): { lens: DomainLensId; label: string; reason: string } {
+function inferLens(task: string, uiOutcome?: boolean): { lens: DomainLensId; label: string; reason: string } {
   const t = String(task || "").toLowerCase();
-  const html = files(root, (name) => /\.(?:html?|css|js|jsx|ts|tsx|vue|svelte)$/i.test(name), 40);
-  const codeFiles = files(root, (name) => /\.(?:rs|go|cs|java|kt|py|c|cc|cpp|h|hpp)$/i.test(name), 80);
-  const dataFiles = files(root, (name) => /\.(?:ipynb|csv|parquet|arrow|sql|db)$/i.test(name), 40);
-  const docs = files(root, (name) => /\.(?:md|mdx|rst|txt)$/i.test(name), 40);
   const security = /\b(?:reverse[- ]?engineer|binary|disassembl|decompil|malware|exploit|apk|frida|ghidra|ida|shellcode)\b/i.test(t);
   if (security) return { lens: "security-re", label: "Security / reverse engineering", reason: "task names binary, APK, exploit or RE analysis" };
-  if (html.length || /\b(?:website|web ?site|frontend|front-end|ui|visual|design|css|webgl|shader|landing page)\b/i.test(t)) {
-    return { lens: "web-ui", label: "Web / UI delivery", reason: html.length ? "HTML/CSS/JS artifacts exist" : "task requests a visual web deliverable" };
-  }
-  if (dataFiles.length || /\b(?:data|dataset|ml|model|notebook|pandas|numpy|analysis|statistics)\b/i.test(t)) {
-    return { lens: "data-ml", label: "Data / ML analysis", reason: dataFiles.length ? "data/notebook files exist" : "task names data/ML analysis" };
-  }
-  if (has(root, "Cargo.toml") || has(root, "go.mod") || codeFiles.length || /\b(?:rust|golang|systems|cli|compiler|kernel|binary)\b/i.test(t)) {
-    return { lens: "systems", label: "Systems / compiled code", reason: has(root, "Cargo.toml") || has(root, "go.mod") ? "compiled project manifest exists" : "source files or systems task" };
-  }
-  if (has(root, "package.json") && /\b(?:api|server|backend|endpoint|database|auth)\b/i.test(t)) {
-    return { lens: "backend-api", label: "Backend / API", reason: "server/API task in a Node project" };
-  }
-  if (docs.length && /\b(?:docs?|readme|guide|documentation|article|report)\b/i.test(t)) {
-    return { lens: "docs-content", label: "Docs / content", reason: "documentation files and content task" };
-  }
-  return {
-    lens: has(root, "package.json") || codeFiles.length ? "backend-api" : "generic",
-    label: has(root, "package.json") || codeFiles.length ? "General code / API delivery" : "General task",
-    reason: "no stronger domain-specific signal",
-  };
+  // The host's current artifact/interaction contract is stronger than language
+  // hints. A neighbouring project, script or dataset says nothing about this task.
+  if (uiOutcome === true) return { lens: "web-ui", label: "Web / UI delivery", reason: "active UI target or interaction evidence" };
+  const hints: {lens:DomainLensId;label:string;reason:string}[] = [];
+  if (/\b(?:website|web ?site|frontend|front-end|ui|css|webgl|landing page)\b|\.(?:html?|css|tsx|jsx|vue|svelte)\b/i.test(t))
+    hints.push({ lens: "web-ui", label: "Web / UI delivery", reason: "web surface in the request" });
+  if (/\b(?:dataset|ml|notebook|pandas|numpy|statistics)\b|\.(?:ipynb|csv|tsv|parquet|arrow|xlsx)\b/i.test(t))
+    hints.push({ lens: "data-ml", label: "Data / ML analysis", reason: "data evidence in the request" });
+  if (/\b(?:rust|golang|systems|cli|compiler|kernel)\b|\.(?:rs|go|cpp|cs|java|kt)\b/i.test(t))
+    hints.push({ lens: "systems", label: "Systems / compiled code", reason: "systems scope in the request" });
+  if (/\b(?:api|server|backend|endpoint|database|auth)\b/i.test(t))
+    hints.push({ lens: "backend-api", label: "Backend / API", reason: "service interface in the request" });
+  if (/\b(?:docs?|readme|documentation|article|report)\b|\.(?:md|mdx|rst|docx|pdf)\b/i.test(t))
+    hints.push({ lens: "docs-content", label: "Docs / content", reason: "document in the request" });
+  if (hints.length === 1) return hints[0];
+  return {lens:"generic",label:"Task-specific evidence",reason:hints.length ? "multiple domains, use each requested outcome" : "no specific surface established"};
 }
 
 function checksFor(lens: DomainLensId, root: string, hasBaseline: boolean): DomainEvalCheck[] {
-  const build = projectCommand(root, "build");
-  const test = projectCommand(root, "test");
-  const lint = projectCommand(root, "lint");
+  const program = lens === "systems" || lens === "backend-api" || lens === "web-ui";
+  const build = program && projectCommand(root, "build");
+  const test = program && projectCommand(root, "test");
+  const lint = program && projectCommand(root, "lint");
   const base: DomainEvalCheck[] = [];
   if (build) base.push({ id: "build", label: "project builds", evidence: "build command exit 0", required: true, command: build });
   if (test) base.push({ id: "tests", label: "project tests", evidence: "test command exit 0, or a stated no-tests result", required: true, command: test });
@@ -194,20 +165,29 @@ export function buildDomainEvalPlan(input: {
   task: string;
   root: string;
   hasBaseline: boolean;
+  uiOutcome?: boolean;
+  analysisOnly?: boolean;
 }): DomainEvalPlan {
-  const inferred = inferLens(input.root, input.task);
-  const checks = checksFor(inferred.lens, input.root, input.hasBaseline);
+  const inferred = inferLens(input.task, input.uiOutcome);
+  const checks = checksFor(inferred.lens, input.root, input.hasBaseline)
+    .filter(c => !input.analysisOnly || !c.command)
+    .map(c => {
+      // Commands and comparison pairs are conditional, never proof of an unrelated task.
+      const conditional = c.command || input.analysisOnly || c.id === "baseline" || c.id === "compat" ||
+        (inferred.lens === "web-ui" && input.uiOutcome === false);
+      return conditional ? { ...c, required: false } : c;
+    });
   const lines = [
     `## DOMAIN EVALUATION — ${inferred.label.toUpperCase()}`,
     `Lens: ${inferred.lens}. Selected because: ${inferred.reason}.`,
-    `Baseline: ${input.hasBaseline ? "present — preservation/parity is part of the evaluation" : "absent — judge against the task contract and domain evidence; do not require before/after parity"}.`,
+    `Baseline: ${input.hasBaseline ? "present — compare only for requested preservation or parity. A quality reference supplies no layout, style or content requirements" : "absent — judge against the task contract and domain evidence; do not require before/after parity"}.`,
     "This is a reviewer lens, not a rigid universal checklist. Use only the checks that apply to this task; a failed check is evidence to fix or state, not permission to hide it.",
-    "Required evidence:",
+    "Use the task contract first. Omit unrelated project commands and checks. For mixed work, check each outcome separately. Distinguish observed facts from unknowns.",
     ...checks.map((check) => `- ${check.required ? "REQUIRED" : "optional"} ${check.label}: ${check.evidence}${check.command ? ` (project command: \`${check.command}\`)` : ""}`),
     "Before finish: run the applicable executable checks, inspect the actual result, and reconcile any skipped or unresolved check honestly in the assessment.",
   ];
   return {
-    active: true,
+    active: !(input.analysisOnly && inferred.lens === "generic"),
     lens: inferred.lens,
     label: inferred.label,
     reason: inferred.reason,

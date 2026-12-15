@@ -579,7 +579,7 @@ export async function runToolClassesCheck(
       name,
       declared: declared.join("|"),
       /** True when NOTHING but the name list classed this row as render proof. */
-      fallbackClassed: renderProof && !toolDeclaresCaptureKinds(semantics),
+      fallbackClassed: renderProof && !(toolDeclaresCaptureKinds(semantics) && resultShapeCarriesShots(semantics)),
       kind: auditRegistry.evidenceKindFor(name),
       renderProof,
       verification: toolDeclaresVerification(name, semantics),
@@ -593,13 +593,11 @@ export async function runToolClassesCheck(
     "(f) the audit table lists every shipped tool with its derived class; the render-proof class is EXACT",
     table.length >= 70 &&
       table.every((row) => !!row.name && !!row.kind && !!row.observation) &&
-      // The class that matters for a gate: exactly the two names the old code tested, plus the tool whose
-      // own declaration earns it. A tool added to this class in a later round turns this red on purpose.
+      // All three capture tools declare evidence kinds and shots. The separate
+      // revert check below still pins the two legacy fallback names.
       JSON.stringify(renderProofRows.map((row) => row.name)) ===
         JSON.stringify(["inspect_artifact", "verify_states", "verify_ui"]) &&
-      renderProofRows.filter((row) => row.fallbackClassed).length === 2 &&
-      renderProofRows.filter((row) => !row.fallbackClassed).length === 1 &&
-      renderProofRows.find((row) => row.name === "verify_states")?.declared === "render|browser-state" &&
+      renderProofRows.every(row => !row.fallbackClassed && row.declared === "render|browser-state") &&
       // `judge_artifact` is reachable and classified, and is NOT proof.
       table.find((row) => row.name === "judge_artifact")?.verification === true &&
       table.find((row) => row.name === "judge_artifact")?.renderProof === false,
@@ -682,9 +680,7 @@ export async function runToolClassesCheck(
     "(f) a tool that declares nothing is REPORTED as fallback-classed, never silently unclassified",
     bareToolRows.length > 0 &&
       bareToolRows.every((row) => !!observationFamily(row.name)) &&
-      // No bare row may be in the render-proof or verification class without the name list putting it
-      // there: `inspect_artifact`/`verify_ui` are bare rows and are proof BY NAME, which is exactly the
-      // fallback the doctrine requires to keep working.
+      // A bare row can only enter render proof through a legacy name.
       bareToolRows
         .filter((row) => row.renderProof)
         .every((row) => RENDER_PROOF_TOOL_NAMES.has(row.name)) &&

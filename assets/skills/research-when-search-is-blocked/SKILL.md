@@ -1,27 +1,17 @@
 # SKILL: research-when-search-is-blocked
-description: What to do when every search backend fails
+description: Recover missing sources
 
-## When every backend failed
-1. Read the recorded engine outcomes first. One failure repeated five times is not five findings, and
-   each engine's reason (captcha, no-results page, timeout) decides the next move.
-2. Retry with a DIFFERENT engine set and a real user-agent in a non-headless browser context — the
-   blocked set is a property of that context, not of the web.
-3. Open a search URL in the user's own configured browser via `browse_page`
-   (`https://duckduckgo.com/?q=…`, `https://www.bing.com/search?q=…`). Their authenticated session is
-   the asset: a logged-in browser reaches pages a fresh headless one is refused.
+## Procedure
+1. Inspect the failure and the requested source policy. Distinguish a missing document, rate limit, unsupported rendering, empty query, provider outage, account restriction and an exhausted budget.
+2. Pick the next method for that cause. For a script-rendered public page, inspect the allowed live page. For an inaccessible index, use permitted direct project links, another approved hub or an authorized local copy with version information. When evidence is incomplete, check adjacent sections before repeating the same query. Preserve the user's approved venue boundaries.
+3. Respect access controls, sign-in requirements and service limits. Do not send private text to a search service. Rephrase using only public subject terms when remote research is appropriate. For rate limits, respect the wait interval and continue independent work.
+4. Use alternate evidence only for what it demonstrates. State the unresolved issue, impact and what would settle it. If the task is still feasible, continue with explicit assumptions. Request user input only when the missing material changes a consequential decision and other permitted routes are exhausted.
 
-## If it is still blocked
-4. Record an honest degradation: the exact missing fact, what would close it, and that research did
-   NOT happen. Name it as an open need.
-5. Ask the user for reference URLs when the need is taste- or reference-driven. A named reference
-   beats a generic search.
+## What a pass proves
+The available evidence is accounted for, including any consequential limitation.
 
-If every search path is blocked, say so plainly and state the exact fact that is missing and what
-would close it. Do not substitute local-only content for external research and present it as
-grounding. Ask the user for reference URLs when the need is taste- or reference-driven.
+## What it does NOT prove
+Failure to retrieve a source does not establish absence.
 
 ## Failures that happen
-- Silent degradation: local files cited as if they were external grounding.
-- A captcha or no-results page parsed as an empty result set, so "no sources exist" is reported where
-  the truth is "this engine refused".
-- One retry inside the same blocked context, then a claim that research was attempted.
+A failed lookup returns cached unrelated material. A partial response omits a critical qualification. An account error is mistaken for an empty search.

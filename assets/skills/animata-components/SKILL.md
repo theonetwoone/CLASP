@@ -3,10 +3,10 @@ name: animata-components
 description: Use when website work needs Animata components, animated charts, bento widgets, interactive cards, tabs, text reveals, or other complex React and Tailwind visuals. Select and adapt components from the official catalog, integrate dependencies, and verify behavior.
 ---
 # SKILL: animata-components
-description: Animata charts, widgets, tabs and complex website components
+description: Use Animata where chosen
 
 ## When
-Website work involving animated charts, bento grids, interactive cards, tabs, image reveals, backgrounds or text effects; also when Animata is named. Load this before choosing the implementation. Use motion-animation for custom animation mechanics.
+Use when the user requests Animata or the chosen implementation already depends on it. Start from the intended behavior. A catalog of examples is optional research and carries no layout or visual authority.
 
 ## Do
 1. Inspect the website's framework, dependency versions, styling, aliases and existing primitives. Keep its visual language and actual content.

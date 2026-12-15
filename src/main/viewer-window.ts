@@ -1,6 +1,9 @@
 // CLASP live sandbox Viewer — BrowserWindow with dynamic toolbox + reload-on-write.
 
 import * as path from "path";
+import { pathToFileURL } from "node:url";
+import type { IpcMainInvokeEvent } from "electron";
+import { connectPreviewReceiver } from "./preview-follow";
 import { app, BrowserWindow, screen, shell } from "electron";
 
 export type ViewerPresentParams = {
@@ -121,6 +124,15 @@ function shellPath(): string {
   return path.join(app.getAppPath(), "src", "renderer", "viewer-shell.html");
 }
 
+/** A selected page can report observations. Only CLASP Live's own top-level
+ * shell can ask the main application to insert or submit an edit. */
+export function isPreviewEditor(event: IpcMainInvokeEvent): boolean {
+  const win = viewerWin;
+  return !!win && !win.isDestroyed() && event.sender === win.webContents &&
+    event.senderFrame === win.webContents.mainFrame &&
+    win.webContents.getURL().split("#")[0] === pathToFileURL(shellPath()).href;
+}
+
 function placeNear(
   win: BrowserWindow,
   near?: ViewerPresentParams["near"],
@@ -183,6 +195,7 @@ function ensureWindow(near?: ViewerPresentParams["near"]): BrowserWindow {
     },
   });
 
+  connectPreviewReceiver(viewerWin, shellPath());
   viewerWin.webContents.setWindowOpenHandler(({ url }) => {
     const target = String(url || "").trim();
     if (/^https?:\/\//i.test(target)) {
@@ -191,7 +204,12 @@ function ensureWindow(near?: ViewerPresentParams["near"]): BrowserWindow {
     return { action: "deny" };
   });
 
+  const instance = viewerWin;
   viewerWin.on("closed", () => {
+    if (viewerWin && viewerWin !== instance) return;
+    if (reasoningTimer) clearTimeout(reasoningTimer);
+    reasoningTimer = null;
+    reasoningPending = "";
     if (viewerReloadTimer) clearTimeout(viewerReloadTimer);
     viewerReloadTimer = null;
     shellLoadPromise = null;
@@ -204,7 +222,7 @@ function ensureWindow(near?: ViewerPresentParams["near"]): BrowserWindow {
 }
 
 /** Bump when viewer-shell.html toolbox/chrome changes — forces reload of open windows. */
-const SHELL_REV = 20;
+const SHELL_REV = 22;
 
 async function loadShell(win: BrowserWindow): Promise<void> {
   const current = win.webContents.getURL();
@@ -281,6 +299,30 @@ export function getLastViewerSession(): {
   };
 }
 
+export function resetViewerSession(): void {
+  if (reasoningTimer) clearTimeout(reasoningTimer);
+  reasoningTimer = null;
+  reasoningBuf = reasoningPending = reasoningProvider = reasoningModel = "";
+  reasoningLive = false;
+  const win = viewerWin;
+  if (win && !win.isDestroyed()) {
+    void win.webContents.executeJavaScript("window.__resetRun?.()",false).catch(()=>{});
+  }
+}
+
+export function resetViewerProject(): void {
+  ++viewerPresentSequence;
+  if (viewerReloadTimer) clearTimeout(viewerReloadTimer);
+  viewerReloadTimer = null;
+  lastSite = { url: "", previewPath: "", title: "Live" };
+  resetViewerSession();
+  const win = viewerWin;
+  if (win && !win.isDestroyed()) {
+    win.setTitle("CLASP Live");
+    void win.webContents.executeJavaScript("window.__resetProject?.()",false).catch(()=>{});
+  }
+}
+
 export function isViewerWindowOpen(): boolean {
   return !!(viewerWin && !viewerWin.isDestroyed() && viewerWin.isVisible());
 }
@@ -289,6 +331,9 @@ export function closeViewerWindow(): { ok: boolean; open: boolean } {
   if (viewerWin && !viewerWin.isDestroyed()) {
     viewerWin.close();
   }
+  if (viewerReloadTimer) clearTimeout(viewerReloadTimer);
+  viewerReloadTimer = null;
+  shellLoadPromise = null;
   viewerWin = null;
   return { ok: true, open: false };
 }
@@ -380,6 +425,8 @@ export function presentViewerWindow(
         clearTimeout(reasoningTimer);
         reasoningTimer = null;
       }
+      // A late shell load may span several deltas or the final event.
+      Object.assign(payload, {reasoning: reasoningBuf, reasoningLive, reasoningProvider, reasoningModel});
       const js = `window.__present && window.__present(${JSON.stringify(payload)})`;
       await win.webContents.executeJavaScript(js, true);
       try {

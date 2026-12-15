@@ -13,20 +13,21 @@ import { RunLedger } from "./run-ledger";
 function evidenceKindRemedy(kind: string): string {
   switch (kind) {
     case "tool":
-      return "run one workspace tool whose result is recorded as tool evidence (read_file, list_files, search_files, run_command, verify_ui, inspect_artifact) and attach that new evidence reference";
+      return "cite a relevant recorded tool result (for example, run_command)";
     case "code":
       return "write or edit the artifact (or reopen it with a focused read_file) so this run records code evidence, then attach that reference";
     case "semantic-audit":
-      return "run judge_artifact, verify_states or craft review so a semantic-audit evidence entry is recorded, then attach its reference";
+      return "cite a semantic assessment from judge_artifact";
     case "test":
-      return "run the project's checks/tests (run_tests or run_command) and attach the test evidence reference";
+      return "run the project's checks with run_tests and attach the test evidence reference";
     case "render":
       return "capture the running artifact with verify_ui/inspect_artifact and attach the render evidence reference";
     case "browser-state":
-      return "run verify_states and attach the browser-state evidence reference";
+      return "use browse_page and attach the relevant browser-state reference";
     case "source":
+      return "cite the relevant source observation from fetch_url or research_brief";
     case "document":
-      return "open the source/document with evidence_open or read_file and attach that evidence reference";
+      return "cite the relevant document observation";
     default:
       return `produce evidence of kind ${kind || "unknown"} and attach its reference`;
   }
@@ -97,14 +98,19 @@ export class CoreKernel {
         },
       };
     }
+    // Resolve each distinct receipt once per assessment. resolveAll scans the
+    // supersession index, so a separate call per criterion repeats disk work.
+    // Never cache across assessments, edits and supersessions must stay visible.
+    const refs = [...new Set(required.flatMap(c => c.status === "satisfied" ? c.evidenceRefs : []))];
+    const resolved = new Map((refs.length ? this.evidence.resolveAll(refs) : []).map(item => [item.ref, item]));
     const remaining = required.flatMap((criterion) => {
       if (criterion.status !== "satisfied") {
         return [{ id: criterion.id, status: criterion.status, rationale: criterion.rationale || "adequate evidence has not been recorded" }];
       }
       if (!criterion.evidenceRefs.length) {
-        return [{ id: criterion.id, status: criterion.status, rationale: "adequate evidence has not been recorded" }];
+        return [{ id: criterion.id, status: "unknown", rationale: "no successful evidence was cited for this criterion" }];
       }
-      const support = this.evidence.resolveAll(criterion.evidenceRefs);
+      const support = criterion.evidenceRefs.map(ref => resolved.get(ref)!);
       const missing = support.filter((item) => !item.exists);
       if (missing.length) {
         return [{ id: criterion.id, status: "unknown", rationale: `current supporting evidence is missing (${missing.map((item) => item.ref).join(", ")})` }];
@@ -123,12 +129,12 @@ export class CoreKernel {
         if (!kinds.some((kind) => allowed.has(kind))) {
           const recordedRefs = support.map((item) => String(item.ref || "")).filter(Boolean).slice(0, 4);
           const recorded = kinds.length ? [...new Set(kinds)].join("|") : "none";
-          const remedies = [...new Set(criterion.acceptableEvidence.map(String))].map(evidenceKindRemedy);
+          const remedies = [...new Set(criterion.acceptableEvidence.map(String))].slice(0, 2).map(evidenceKindRemedy);
           const fix =
             `${criterion.id} has ${recorded} evidence` +
             (recordedRefs.length ? ` (${recordedRefs.join(", ")})` : "") +
-            `, but accepts only ${criterion.acceptableEvidence.join("|")}. Fix before calling finish again: ${remedies.join(" OR ")}. ` +
-            "Then call finish with the new reference included; do not call finish again with the same refs.";
+            `, but accepts only ${criterion.acceptableEvidence.join("|")}. Fix before calling finish again: cite matching existing E-ids if they prove this claim. ` +
+            `If none exist, ${remedies.join(" OR ")}. Do not retry with unchanged evidence.`;
           return [{
             id: criterion.id,
             status: "unknown",

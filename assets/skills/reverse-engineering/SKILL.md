@@ -1,5 +1,5 @@
 # SKILL: reverse-engineering
-description: Reverse engineer any artifact: triage, decompile, prove
+description: Study authorized artifacts
 
 Reverse engineering is reading a shipped artifact to answer a question its source cannot. The rule is
 the same in every domain: **read the real artifact, don't guess.** A disassembly, a decompiled method,
@@ -81,3 +81,12 @@ sequence of states is evidence.
 
 Keep a running note of what you renamed, the offsets you found, the format fields you confirmed, and the
 questions still open. This outlives the session and is the difference between reversing and re-reversing.
+
+## What a pass proves
+The observed behavior is reproducible for the authorized sample, version and conditions tested.
+
+## What a pass does NOT prove
+An isolated observation cannot establish every case, the original author’s intent or compatibility with later versions.
+
+## Failures that happen
+An assumption is repeated as a fact, a different version is compared, or a test changes the original sample. Preserve the original and report uncertainty.

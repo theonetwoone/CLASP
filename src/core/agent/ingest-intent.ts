@@ -1,17 +1,33 @@
 import { instructionText } from "./task-input";
 
-/** Conservative nomination only; resolved model intent owns activation. */
+/**
+ * Determine the requested product from the instruction, never from a topic in the source.
+ * "make a high quality global capsule of this effect" and "... of this CSS button" request
+ * identical workflows. A creation verb near a quoted brief or a compound noun does not.
+ */
 export function isIngestAsk(task: string): boolean {
-  const t = instructionText(String(task || "")).toLowerCase();
-  if (!t.trim()) return false;
-  const trimmed = t.trim();
-  // Imperative "capsule X" starts ingestion; questions about capsule behavior
-  // do not. This keeps a natural composer shortcut without hijacking support
-  // questions such as "how do capsules work?".
-  if (!/^(?:how|why|what|when|where|can|could|does|do|is|are)\b/.test(trimmed) &&
-      /^(?:please\s+)?(?:capsule|capsulize|capsulise)\b/.test(trimmed)) return true;
-  if (/^(?:please\s+)?(?:ingest|digest)\b/.test(t.trim())) {
-    return true;
+  const t = instructionText(String(task || "")).toLowerCase().trim();
+  if (!t) return false;
+  const command = t.replace(/^(?:(?:can|could|would|will)\s+you\s+)?(?:please\s+)?/, "");
+  if (/^(?:ingest|digest|capsuli[sz]e)\b/.test(command)) return true;
+  // Preserve the established direct composer shortcut with a named source.
+  if (/^capsule(?:\s+ingest\b|[-:]|$|\s+(?:this|the|these|that|my|https?:\/\/|path\s*=|[a-z]:\\|["“]|[^\s]+\.(?:pdf|md|txt|docx?|epub)\b))/.test(command)) return true;
+
+  // Anchor the grammatical object. Do not scan explanatory text for words that veto
+  // a clear request, or accept words inside URLs, quotes, filenames or a second clause.
+  // A supplied path or URL can itself precede "as/into a capsule". Keep the
+  // destination visible without treating any word in the path as an instruction.
+  const clause = command
+    .replace(/https?:\/\/\S+|(?:[a-z]:\\|\/(?:home|users)\/)\S+/g, "source")
+    .replace(/["“][^"”\n]*["”]/g, "source");
+  const object = clause.match(/^(?:make|create|build|write|author|produce|craft|generate|save|distill|turn|store)\s+([^\n"'“”\x60:;.!?]{0,100}?)\bcapsules?\b(.*)/);
+  if (object) {
+    const prefix = object[1].trim();
+    const tail = object[2].trim();
+    const modifiers = prefix.split(/\b(?:into|as)\b/).pop()!.trim();
+    const direct = !/\b(?:the|this|my|our|that|existing|of|about|for|using|with|from|on|to|and|or|in|by|like|without)\b/.test(modifiers);
+    const sourceFollows = /^(?:$|[.,:;!?]|https?:\/\/|(?:of|from|for|about|on|that|to|using|based|so|with|into|in|covering|explaining|describing|called|named)\b)/.test(tail);
+    if (direct && sourceFollows) return true;
   }
   // "distill" alone often means DISTILL STANDARD — only count with capsule/memory wording.
   if (
@@ -21,7 +37,7 @@ export function isIngestAsk(task: string): boolean {
   ) {
     return true;
   }
-  if (/^(?:please\s+)?(learn from|remember (this|the|it)|put (this|it) in memory)\b/.test(t.trim())) {
+  if (/^(learn from|remember (this|the|it)|put (this|it) in memory)\b/.test(command)) {
     return true;
   }
   return false;

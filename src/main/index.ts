@@ -3,6 +3,7 @@
 // client that talks over clasp:rpc / clasp:event and never touches Node.
 
 import { app, BrowserWindow, screen, session, globalShortcut, dialog } from "electron";
+import { connectPreviewReceiver } from "./preview-follow";
 import { bootDesktop } from "./startup";
 import * as os from "os";
 import { stopDesktopSessions } from "../core/integrations/windows-desktop";
@@ -200,7 +201,20 @@ function createWindow(): void {
   host?.attachWindow(win);
   // Renderer sources stay uncompiled under src/renderer.
   bootTrace("window-created");
-  win.loadFile(path.join(app.getAppPath(), "src", "renderer", "index.html"));
+  const rendererPath = path.join(app.getAppPath(), "src", "renderer", "index.html");
+  connectPreviewReceiver(win, rendererPath);
+  // Chromium fires 'load' even for an iframe's internal error document.
+  // Route the actual network failure to the matching local preview only.
+  const owner = win.webContents;
+  owner.on("did-fail-load", (_event, code, description, url, main) => {
+    if (main || code === -3 || owner.isDestroyed()) return;
+    try {
+      const parsed = new URL(url);
+      if (parsed.protocol !== "http:" || parsed.hostname !== "127.0.0.1") return;
+      owner.send("clasp:preview-load-error", { url: parsed.href, reason: description || String(code) });
+    } catch { /* No matching IDE frame. */ }
+  });
+  win.loadFile(rendererPath);
   win.webContents.once("did-finish-load", openDownloadsWhenReady);
   win.on("closed", () => {
     bootTrace("window-closed");

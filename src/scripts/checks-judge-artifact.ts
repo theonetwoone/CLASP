@@ -3,7 +3,7 @@
  *
  * WHY THIS EXISTS
  *
- * MEASURED (`run_mupvh8g8_7b4ep8`, ledger seq 757 of 766): the craft verdict fired ONCE, after 62
+ * MEASURED (`run_example_748eca`, ledger seq 757 of 766): the craft verdict fired ONCE, after 62
  * iterations and 8.04M tokens — after the budget was spent — and reported "No render evidence
  * supplied (no screenshots, video, or browser state) — the entire request is judged only on source
  * files" while `wide.png`/`narrow.png` had been written 22 seconds earlier and eight

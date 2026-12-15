@@ -23,7 +23,7 @@ export function shouldBrainJudge(mode: BrainJudgmentMode): boolean {
  * Why this is a scanner and not `slice(indexOf("{"), lastIndexOf("}"))`: the
  * response is prose plus JSON, and a reflector looking at HTML/CSS/JS naturally
  * writes braces in that prose. Measured (the owner's live runs,
- * run_mu5xb7uc_ir2ytj and the two runs beside it — every one of them lost its
+ * run_example_b3a007 and the two runs beside it — every one of them lost its
  * progress reflection three times and then ran to completion with no reflection
  * at all): a response like
  *

@@ -4,6 +4,7 @@
 // parse) otherwise, with auto fallback on tool-related 4xx.
 
 import { ProviderConfig } from "../config";
+import { captureNativePrefix, type NativePrefixSnapshot } from "../context/native-prefix";
 import { chatCompletionContent, openAIContent } from "./content";
 import { normalizeReasoningConfig, type ReasoningConfig } from "../kernel/contracts";
 import type {
@@ -11,7 +12,9 @@ import type {
   SamplingPreset,
 } from "../integrations/llamacpp/model-presets";
 import { HttpError, postJson, postSse, withRetry } from "./http";
+import { asResponses, responsesModel, responsesResult, responsesStream } from "./openai-responses";
 import {
+  collectToolDelta, foreignChatMetadata, guardToolBatch, rejectsNativeToolTransport,
   parseNativeToolArguments,
   renderToolsPrompt,
   resolveToolCallsFromResponse,
@@ -45,6 +48,42 @@ import {
   StreamEvent,
   ToolSpec,
 } from "./types";
+
+/** HTTP 200 can still carry a generation failure inside a streaming event.
+ * Never return partial arguments as an executable result after such an event. */
+export class GenerationResponseError extends Error {
+  constructor(message: string, readonly recoverable: boolean) {
+    super(message);
+    this.name = "GenerationResponseError";
+  }
+}
+
+// The final choice often carries no delta or usage. Record its reason on
+// both delivery paths so the host can distinguish clipped text from a stop.
+function completionMetadata(meta: Record<string, unknown>, reason: unknown, calls: ParsedToolCall[]) {
+  const finish = typeof reason === "string" ? reason.trim() : "";
+  const withheld = calls.length > 0 && ["length", "max_tokens", "max_output_tokens", "incomplete"].includes(finish);
+  return {
+    ...meta,
+    ...(finish ? { finish_reason: finish } : {}),
+    ...(withheld ? { incompleteToolCalls: true } : {}),
+  };
+}
+
+function assertGenerationResponse(data: Record<string, unknown>, choice?: Record<string, unknown>): void {
+  const error = data.error ?? choice?.error;
+  if (!error && choice?.finish_reason !== "error") return;
+  const detail = error && typeof error === "object" ? error as Record<string, unknown> : {};
+  const code = Number(detail.status ?? detail.code ?? data.status);
+  const status = Number.isInteger(code) && code >= 400 && code <= 599 ? code : undefined;
+  const serverError = status ? status >= 500 : /^(?:server_error|internal_error|generation_error)$/.test(String(detail.type || "")) ||
+    /internal (?:server )?error|failed during generation/i.test(String(detail.message || error || ""));
+  // Avoid copying arbitrary provider payloads (possibly including prompt data) into the run log.
+  throw new GenerationResponseError(
+    `provider reported a generation error${status ? ` (HTTP ${status})` : ""}`,
+    serverError,
+  );
+}
 
 interface OaiMessage {
   role: string;
@@ -87,10 +126,13 @@ export function llamaToolParameters(parameters: Record<string, unknown>): Record
  */
 function openAiCacheCounters(usage: Record<string, unknown> | undefined): { cacheHit?: number; cacheMiss?: number } {
   const details = (usage?.prompt_tokens_details ?? {}) as Record<string, unknown>;
-  const cached = Number(details.cached_tokens);
-  if (!Number.isFinite(cached) || details.cached_tokens === undefined) return {};
-  const prompt = Number(usage?.prompt_tokens ?? 0);
-  return { cacheHit: Math.max(0, cached), cacheMiss: Math.max(0, prompt - Math.max(0, cached)) };
+  const cached = details.cached_tokens;
+  const prompt = usage?.prompt_tokens;
+  // An absent, null, negative or inconsistent reading is unknown. A reported
+  // zero on a real prompt is a measured miss and must remain distinguishable.
+  if (typeof prompt !== "number" || !Number.isSafeInteger(prompt) || prompt < 0 ||
+      typeof cached !== "number" || !Number.isSafeInteger(cached) || cached < 0 || cached > prompt) return {};
+  return { cacheHit: cached, cacheMiss: prompt - cached };
 }
 
 function exposedReasoningText(value: Record<string, unknown>): string {
@@ -229,6 +271,14 @@ export class OpenAIProvider implements Provider {
   }
 
   resolveReasoning(config: ReasoningConfig) {
+    if (this.responsesApi()) {
+      const requested = config.level;
+      const resolved = requested === "off" ? "low" : requested === "mid" ? "medium" :
+        requested === "xhigh" && /^gpt-5(?:\.1)?-codex(?:-mini)?$/i.test(this.config.model) ? "high" : requested;
+      return {requested, resolved, enabled:true, transport:"native" as const, provider:this.name,
+        model:this.config.model, field:"reasoning.effort", native:{reasoning:{effort:resolved}},
+        ...(requested === "off" ? {note:"This model requires reasoning. Using its minimum effort."} : {})};
+    }
     return resolveNativeReasoning({
       provider: this.name,
       model: this.config.model,
@@ -242,6 +292,10 @@ export class OpenAIProvider implements Provider {
 
   private get baseUrl(): string {
     return (this.config.baseUrl ?? "https://api.openai.com/v1").replace(/\/+$/, "");
+  }
+
+  private responsesApi(): boolean {
+    return this.name === "openai" && !this.localLike && !this.isCustomEndpoint() && responsesModel(this.config.model);
   }
 
   private headers(): Record<string, string> {
@@ -279,6 +333,9 @@ export class OpenAIProvider implements Provider {
         ? opts?.temperature ?? requestPreset?.temperature ?? this.config.temperature ?? FRONTIER_DEFAULT_TEMPERATURE
         : this.config.temperature ?? FRONTIER_DEFAULT_TEMPERATURE,
     };
+    // A runtime profile owns sampling defaults, even on non-thinking turns.
+    // A caller may still request a deterministic turn explicitly.
+    if (this.name === "clasp-runtime" && opts?.temperature == null) delete out.temperature;
     if (!this.config.useServerDefaults) {
       out.max_tokens = opts?.maxTokens ?? 8192;
       const topP = requestPreset?.top_p ?? this.config.topP;
@@ -324,15 +381,22 @@ export class OpenAIProvider implements Provider {
       const opaque = m.providerMeta && typeof m.providerMeta === "object" && !Array.isArray(m.providerMeta)
         ? m.providerMeta as Record<string, unknown>
         : {};
-      const out: OaiMessage = { ...opaque, role: m.role, content };
-      if (m.role === "assistant" && m.reasoningText) {
+      const compatible = (this.localLike || this.isCustomEndpoint()) && !foreignChatMetadata(m);
+      const out: OaiMessage & Record<string, unknown> = { ...(compatible ? opaque : {}), role: m.role, content };
+      delete out.finish_reason;
+      delete out.incompleteToolCalls;
+      delete out.requested_max_tokens;
+      // Reconstruct from the actual calls that survived validation or
+      // compaction. Never resurrect a removed tool batch from raw metadata.
+      delete out.tool_calls;
+      if (compatible && m.role === "assistant" && m.reasoningText) {
         out.reasoning_content = m.reasoningText;
       }
       if (m.role === "assistant" && m.toolCalls?.length) {
         out.tool_calls = m.toolCalls.map((tc) => ({
           id: tc.id,
           type: "function",
-          function: { name: tc.name, arguments: JSON.stringify(tc.arguments) },
+          function: { name: tc.name, arguments: tc.argumentError?.raw ?? JSON.stringify(tc.arguments) },
         }));
       }
       if (m.role === "tool") {
@@ -363,6 +427,11 @@ export class OpenAIProvider implements Provider {
     // any endpoint that is not the official one, resolve to "not supported" and
     // leave these bytes exactly as they were.
     const structuredResolution = this.structuredResolution();
+    if (this.responsesApi()) {
+      structuredResolution.toolStrict = true;
+      structuredResolution.json = "json_schema";
+      structuredResolution.toolStrictReason = structuredResolution.jsonReason = "Official OpenAI Responses API model.";
+    }
     const toolStrict = decideStrictTools(tools, structuredResolution);
     const envelope = decideJsonEnvelope({
       wire: "openai",
@@ -377,7 +446,8 @@ export class OpenAIProvider implements Provider {
           function: {
             name: t.name,
             description: t.description,
-            parameters: this.name === "llamacpp" ? llamaToolParameters(t.parameters) : strictParameters ?? t.parameters,
+            parameters: this.name === "llamacpp" || (this.name === "clasp-runtime" && this.config.model === "qwen4-atomic")
+              ? llamaToolParameters(t.parameters) : strictParameters ?? t.parameters,
             ...(strictParameters ? { strict: true } : {}),
           },
         };
@@ -393,7 +463,9 @@ export class OpenAIProvider implements Provider {
     });
     const resolution = this.resolveReasoning(canonicalReasoning);
     const thinkingOn = resolution.enabled;
-    if (this.name === "ninfer") {
+    const qwen4 = this.isCustomEndpoint() && this.name === "openai" &&
+      /(?:^|\/)qwen4(?:[-_.]|$)/i.test(this.config.model);
+    if (this.name === "ninfer" || this.name === "clasp-runtime" || qwen4) {
       // NInfer's Qwen4 server accepts the native Qwen reasoning control. CLASP
       // side-calls (progress reflection / finish decisions) deliberately run with
       // thinking off; without this the server-default xhigh consumed the whole
@@ -419,6 +491,14 @@ export class OpenAIProvider implements Provider {
       // Templates that implement thinking consume it; others safely ignore the
       // extra Jinja kwarg. Output routing below is likewise model-family agnostic.
       applyLlamaReasoningControls(body, thinkingOn, preset?.preserveThinking === true);
+      if (preset?.thinkingFamily === "qwen4") {
+        const level = canonicalReasoning.level;
+        // llama.cpp accepts "none" at the server level. Qwen4's Jinja
+        // template instead takes "off", "low", "high" or "xhigh".
+        const kwargs = body.chat_template_kwargs as Record<string, unknown>;
+        kwargs.reasoning_effort = !thinkingOn ? "off" :
+          level === "low" || level === "xhigh" ? level : "high";
+      }
     }
     const effort = resolveReasoningEffort({
       callEffort: normalizeReasoningEffort(opts?.reasoningEffort),
@@ -429,12 +509,15 @@ export class OpenAIProvider implements Provider {
     // llama.cpp is NOT one of those: thinking there is controlled via
     // chat_template_kwargs + --reasoning-budget, and the card sampling
     // (temperature!) must reach the server untouched.
-    if (!this.localLike && resolution.transport === "native") {
+    if (!this.localLike && !qwen4 && resolution.transport === "native") {
       Object.assign(body, resolution.native);
       // o-series / gpt-5 reasoning models REJECT a non-default temperature —
       // omit it on reasoning calls instead of sending it.
-      if (thinkingOn) delete body.temperature;
-    } else if (!this.localLike && thinkingOn && effort && this.isCustomEndpoint()) {
+      if (thinkingOn) {
+        delete body.temperature;
+        if (!this.isCustomEndpoint()) delete body.top_p;
+      }
+    } else if (!this.localLike && !qwen4 && thinkingOn && effort && this.isCustomEndpoint()) {
       // Legacy-compatible fallback for custom OpenAI-compatible endpoints only.
       //
       // It used to run for api.openai.com too, which meant a plain non-reasoning model
@@ -456,6 +539,26 @@ export class OpenAIProvider implements Provider {
       envelope,
       toolsSent: native,
     });
+    if (this.responsesApi()) {
+      return {body:asResponses(body, messages, resolution.resolved, report), native, structured:report};
+    }
+    if (this.name === "openai" && !this.localLike && !this.isCustomEndpoint()) {
+      if (resolution.transport === "native" && body.max_tokens != null) {
+        body.max_completion_tokens = body.max_tokens;
+        delete body.max_tokens;
+      }
+      // Local-only settings must not break cloud requests after a provider change.
+      for (const key of ["top_k", "min_p", "repeat_penalty", "chat_template_kwargs"]) delete body[key];
+    }
+    if (this.localLike && opts?.onNativePrefix) {
+      let snapshot: NativePrefixSnapshot | undefined;
+      try {
+        snapshot = captureNativePrefix(body, this.baseUrl, native ? [] : tools);
+      } catch {
+        // Telemetry must not block inference or retain an earlier failed attempt.
+      }
+      opts.onNativePrefix(snapshot);
+    }
     return { body, native, ...(report ? { structured: report } : {}) };
   }
 
@@ -473,7 +576,10 @@ export class OpenAIProvider implements Provider {
     tools: ToolSpec[],
     native: boolean,
   ): ChatResult {
+    if (this.responsesApi()) return responsesResult({...data, model:this.config.model}, tools, native);
     const choice = (data.choices as Array<Record<string, unknown>>)?.[0] ?? {};
+    assertGenerationResponse(data, choice);
+    if (choice.finish_reason === "content_filter") throw new GenerationResponseError("Provider filtered this response. No tools were executed.",false);
     const msg = (choice.message ?? {}) as Record<string, unknown>;
     const usage = (data.usage ?? {}) as Record<string, number>;
     const text = typeof msg.content === "string" ? msg.content : "";
@@ -490,20 +596,22 @@ export class OpenAIProvider implements Provider {
             raw: fn.arguments,
             meta: { provider: tc },
           });
-        })
-        .filter((tc) => tc.name);
+        });
     }
+    nativeCalls = guardToolBatch(nativeCalls, choice.finish_reason);
     this.observeNativeArguments(nativeCalls, tools);
     const names = tools.map((t) => t.name);
     // Text mode, or native returned nothing but fences may still be in content/reasoning.
     const needTextParse = tools.length > 0 && (!native || !nativeCalls.length);
     if (needTextParse) {
       const resolved = resolveToolCallsFromResponse({
+        allowReasoningCalls: false,
         content: text,
         reasoningText: reasoningRaw,
         nativeCalls: native ? nativeCalls : [],
-        toolNames: names,
+        toolNames: native && !this.localLike && !this.isCustomEndpoint() ? [] : names,
       });
+      resolved.toolCalls = guardToolBatch(resolved.toolCalls, choice.finish_reason);
       const resultParts: ChatContentPart[] = [
         ...(resolved.reasoningText ? [{ type: "reasoning" as const, text: resolved.reasoningText, providerMeta: msg }] : []),
         ...(resolved.text ? [{ type: "text" as const, text: resolved.text, providerMeta: msg.content }] : []),
@@ -521,7 +629,7 @@ export class OpenAIProvider implements Provider {
         },
         textToolParse: resolved.textToolParse,
         parts: resultParts,
-        providerMeta: msg,
+        providerMeta: completionMetadata(msg, choice.finish_reason, resolved.toolCalls),
         raw: data,
       };
     }
@@ -542,7 +650,7 @@ export class OpenAIProvider implements Provider {
       toolTransport: nativeCalls.length ? "native" : undefined,
       reasoningText: splitOnly.reasoningText || undefined,
       parts: resultParts,
-      providerMeta: msg,
+      providerMeta: completionMetadata(msg, choice.finish_reason, nativeCalls),
       usage: {
         prompt: usage.prompt_tokens ?? 0,
         completion: usage.completion_tokens ?? 0,
@@ -557,9 +665,7 @@ export class OpenAIProvider implements Provider {
   private static isToolRejection(err: unknown): boolean {
     return (
       err instanceof HttpError &&
-      err.status >= 400 &&
-      err.status < 500 &&
-      /tool|function/i.test(err.body)
+      rejectsNativeToolTransport(err.status, err.body)
     );
   }
 
@@ -571,17 +677,19 @@ export class OpenAIProvider implements Provider {
         const { body, native, structured } = this.buildBody(messages, tools, opts, false);
         try {
           const data = await postJson(
-            `${this.baseUrl}/chat/completions`,
+            this.baseUrl + (this.responsesApi() ? "/responses" : "/chat/completions"),
             this.headers(),
             body,
             opts?.signal,
             opts?.timeoutMs,
           );
-          return OpenAIProvider.withStructured(
-            this.fromApiResponse(data as Record<string, unknown>, tools, native),
-            structured,
-          );
+          const result = this.fromApiResponse(data as Record<string, unknown>, tools, native);
+          if (opts?.localStreamRecovery && !result.text.trim() && !result.reasoningText?.trim() && !result.toolCalls.length) {
+            throw new GenerationResponseError("local recovery returned no model output", false);
+          }
+          return OpenAIProvider.withStructured(result, structured);
         } catch (err) {
+          if (opts?.localStreamRecovery) throw err;
           if (this.name === "llamacpp" && !this.localStructuredRejected && body.response_format &&
             err instanceof HttpError && err.status === 400 && /response_format|json_schema|grammar|unsupported.*schema/i.test(err.body)) {
             this.localStructuredRejected = true;
@@ -596,6 +704,7 @@ export class OpenAIProvider implements Provider {
       }
     };
     return withRetry(attempt, {
+      ...(opts?.localStreamRecovery ? { maxRetries: 0 } : {}),
       shouldRetry: (err) =>
         err instanceof HttpError ? err.retryable : (err as { retryable?: boolean })?.retryable === true,
     });
@@ -607,6 +716,10 @@ export class OpenAIProvider implements Provider {
     opts?: ChatOpts,
   ): AsyncIterable<StreamEvent> {
     const { body, native, structured } = this.buildBody(messages, tools, opts, true);
+    if (this.responsesApi()) {
+      yield* responsesStream(this.baseUrl + "/responses", this.headers(), body, tools, native, structured, opts);
+      return;
+    }
     /**
      * Local native tool arguments can be cut off at the request's output
      * allowance. This controller lets the early argument-budget path abort the
@@ -649,6 +762,9 @@ export class OpenAIProvider implements Provider {
     // Indexed tool-call deltas: id/name arrive once, arguments stream in.
     const pending = new Map<number, { id: string; name: string; arguments: string }>();
     let usage: { prompt: number; completion: number; cacheHit?: number; cacheMiss?: number } = { prompt: 0, completion: 0 };
+    let usageFields: Record<string, unknown> = {};
+    let done = false;
+    let finishReason = "";
     try {
       for await (const chunk of postSse(
         `${this.baseUrl}/chat/completions`,
@@ -656,12 +772,29 @@ export class OpenAIProvider implements Provider {
         body,
         streamSignal,
         opts?.timeoutMs,
+        () => { done = true; },
       )) {
         const data = chunk as Record<string, unknown>;
-        const u = data.usage as Record<string, number> | undefined;
-        if (u) usage = { prompt: u.prompt_tokens ?? 0, completion: u.completion_tokens ?? 0, ...openAiCacheCounters(u) };
+        const u = data.usage as Record<string, unknown> | undefined;
+        if (u) {
+          // Some servers split cumulative counters over multiple events.
+          // Merge keyed totals; a trailing completion-only event must not
+          // erase a prompt/cache measurement or double-count previous totals.
+          const details = u.prompt_tokens_details;
+          usageFields = { ...usageFields, ...u, ...(details && typeof details === "object" ? {
+            prompt_tokens_details: { ...(usageFields.prompt_tokens_details as object), ...details },
+          } : {}) };
+          usage = {
+            prompt: typeof usageFields.prompt_tokens === "number" ? usageFields.prompt_tokens : 0,
+            completion: typeof usageFields.completion_tokens === "number" ? usageFields.completion_tokens : 0,
+            ...openAiCacheCounters(usageFields),
+          };
+        }
         const choice = (data.choices as Array<Record<string, unknown>>)?.[0];
+        assertGenerationResponse(data, choice);
         if (!choice) continue;
+        if (typeof choice.finish_reason === "string" && choice.finish_reason.trim()) finishReason = choice.finish_reason.trim();
+        if (finishReason === "content_filter") throw new GenerationResponseError("Provider filtered this response. No tools were executed.",false);
         const delta = (choice.delta ?? {}) as Record<string, unknown>;
         for (const [key, value] of Object.entries(delta)) {
           if (!["content", "reasoning", "reasoning_content", "thinking", "tool_calls"].includes(key)) {
@@ -683,14 +816,9 @@ export class OpenAIProvider implements Provider {
           }
         }
         if (Array.isArray(delta.tool_calls)) {
-          for (const rawTc of delta.tool_calls as Array<Record<string, unknown>>) {
-            const idx = Number(rawTc.index ?? 0);
-            const slot = pending.get(idx) ?? { id: "", name: "", arguments: "" };
-            if (rawTc.id) slot.id = String(rawTc.id);
+          for (const [pos, rawTc] of (delta.tool_calls as Array<Record<string, unknown>>).entries()) {
+            const {index:idx,slot} = collectToolDelta(pending,rawTc,pos,delta.tool_calls.length);
             const fn = (rawTc.function ?? {}) as Record<string, unknown>;
-            if (fn.name) slot.name += String(fn.name);
-            if (fn.arguments) slot.arguments += String(fn.arguments);
-            pending.set(idx, slot);
             /**
              * EARLY, ACTIONABLE ARGUMENT BUDGET.
              *
@@ -730,11 +858,11 @@ export class OpenAIProvider implements Provider {
                   type: "result",
                   result: OpenAIProvider.withStructured({
                     text,
-                    toolCalls: calls,
+                    toolCalls: guardToolBatch(calls, "length"),
                     toolTransport: "native",
                     ...(reasoningText ? { reasoningText } : {}),
                     usage,
-                    providerMeta: Object.keys(replayMeta).length ? { ...replayMeta } : undefined,
+                    providerMeta: completionMetadata(replayMeta, "length", calls),
                   }, structured),
                 };
                 toolBudgetAbort.abort(new Error("local tool argument budget reached"));
@@ -765,7 +893,16 @@ export class OpenAIProvider implements Provider {
     if (embeddedThinking) {
       yield* emitContentSegments(embeddedThinking.finish());
     }
-    const nativeCalls: ParsedToolCall[] = [...pending.entries()]
+    if (!done && !finishReason) {
+      throw Object.assign(new GenerationResponseError("Stream ended before the terminal tool or answer event. No calls were dispatched.",true),
+        { code: "CLASP_INCOMPLETE_STREAM" });
+    }
+    if (this.localLike && !["length", "max_tokens", "max_output_tokens", "incomplete"].includes(finishReason) &&
+        !text.trim() && !reasoningText.trim() && !pending.size &&
+        !usage.prompt && !usage.completion) {
+      throw new GenerationResponseError("local stream ended without model output or usage", true);
+    }
+    const nativeCalls: ParsedToolCall[] = guardToolBatch([...pending.entries()]
       .sort((a, b) => a[0] - b[0])
       .map(([idx, slot]) =>
         parseNativeToolArguments({
@@ -774,18 +911,19 @@ export class OpenAIProvider implements Provider {
           name: slot.name,
           raw: slot.arguments,
         }),
-      )
-      .filter((tc) => tc.name);
+      ), finishReason);
     this.observeNativeArguments(nativeCalls, tools);
     const names = tools.map((t) => t.name);
     const needTextParse = tools.length > 0 && (!native || !nativeCalls.length);
     if (needTextParse) {
       const resolved = resolveToolCallsFromResponse({
+        allowReasoningCalls: false,
         content: text,
         reasoningText,
         nativeCalls: native ? nativeCalls : [],
-        toolNames: names,
+        toolNames: native && !this.localLike && !this.isCustomEndpoint() ? [] : names,
       });
+      resolved.toolCalls = guardToolBatch(resolved.toolCalls,finishReason);
       yield {
         type: "result",
         result: OpenAIProvider.withStructured({
@@ -802,7 +940,7 @@ export class OpenAIProvider implements Provider {
             ...(resolved.text ? [{ type: "text" as const, text: resolved.text, providerMeta: { content: resolved.text } }] : []),
             ...resolved.toolCalls.map((call) => ({ type: "tool_call" as const, call, providerMeta: call.meta })),
           ],
-          providerMeta: Object.keys(replayMeta).length ? { ...replayMeta } : undefined,
+          providerMeta: completionMetadata(replayMeta, finishReason, resolved.toolCalls),
         }, structured),
       };
       return;
@@ -828,7 +966,7 @@ export class OpenAIProvider implements Provider {
           ...(splitOnly.text ? [{ type: "text" as const, text: splitOnly.text, providerMeta: { content: splitOnly.text } }] : []),
           ...nativeCalls.map((call) => ({ type: "tool_call" as const, call, providerMeta: call.meta })),
         ],
-        providerMeta: Object.keys(replayMeta).length ? { ...replayMeta } : undefined,
+        providerMeta: completionMetadata(replayMeta, finishReason, nativeCalls),
       }, structured),
     };
   }

@@ -37,7 +37,11 @@ async function main() {
   assert.equal(converted[0].toolCallId, "a");
   assert.equal(converted[1].toolCallId, "b");
   assert.ok(converted[2].parts?.some(p => p.type === "image"));
-  assert.deepEqual(anthropicContent(message, true).slice(0, 3).map(p => p.type), ["text", "image", "text"]);
+  const labeled = anthropicContent(message, true);
+  assert.deepEqual(labeled.map(p => p.type), ["text", "text", "image", "text", "text"]);
+  assert.deepEqual(labeled.filter(p => p.type === "text").map(p => p.text),
+    ["first", "Attachment: observation.png", "last", "Evidence: evidence://run/asset"]);
+  assert.deepEqual(labeled[2].source, {type:"base64",media_type:"image/png",data:image.image.data});
   assert.ok(geminiContent(message, true).some(p => p.inlineData));
   assert.match(JSON.stringify(observedParts(message, false)), /not inspected/);
   assert.ok(!JSON.stringify(observedParts(message, false)).includes("AAAA"));

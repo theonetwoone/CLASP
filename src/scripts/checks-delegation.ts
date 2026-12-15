@@ -3,7 +3,7 @@
 //
 // WHY THIS MODULE EXISTS
 //
-// `run_mukzppg6_9pfm66` (NORDFIX.dk redesign, uncapped parent run, 2026-09-28) is the
+// `run_example_75b74c` (NORDFIX.dk redesign, uncapped parent run, 2026-09-28) is the
 // measured failure every check here names:
 //
 //  1. All five analyze packages inherited the PARENT'S delivery bar. Their task text
@@ -97,7 +97,7 @@ function cleanup(root: string): void {
 
 /**
  * A delegated analyze package's own dispatch text, condensed from the recorded
- * `run_mukzppg6_9pfm66_pkg1` input: its goal, then the parent's evidence requirement
+ * `run_example_75b74c_pkg1` input: its goal, then the parent's evidence requirement
  * quoted verbatim under the label engine-session writes. The wording that trips the
  * delivery detectors ("Awwwards/editorial-brutalist reference findings", "rewrite
  * proposals for HeroSection", "the redesign: a many-section interactive build") is the
@@ -512,7 +512,7 @@ export async function runDelegationHonestyCheck(check: CheckFn): Promise<void> {
   /**
    * ---- 5a. SUCCESSIVE BATCHES CANNOT EACH SPEND THE WHOLE CAP ------------------
    *
-   * MEASURED (owner's run `run_mus2zgiw_kjzeyo`, the NORDFIX redesign): three batches of three
+   * MEASURED (sample run `run_example_b4c545`, a redesign task): three batches of three
    * packages were each sized against the run's CONFIGURED allowance, because `delegateChildBudget`
    * was handed `maxRunTokens` and nothing subtracted what earlier batches had been granted. The
    * children drew 1,740,587 tokens while the parent drew 4,432,475 — the two reported as separate
@@ -797,7 +797,7 @@ export async function runDelegationHonestyCheck(check: CheckFn): Promise<void> {
 
   // ---- 5c. THE ALLOWANCE IS DYNAMIC: COMPACT TO WHAT IS LEFT, THEN CONCLUDE ---------------
   /**
-   * MEASURED on the second real run (`nordfix-1/.clasp`, run_mupvh8g8_7b4ep8) AFTER the closing reserve
+   * MEASURED on the second real run (`nordfix-1/.clasp`, run_example_748eca) AFTER the closing reserve
    * landed: 3 of 5 packages finished (against 1 of 11 before it), but two still died —
    * **191,168 spent + 65,969 next prompt** and **200,006 + 64,497** against the 240,000 allowance —
    * because their context had grown to ~65k and a FIXED reserve can always be outgrown.
@@ -931,7 +931,7 @@ export async function runDelegationHonestyCheck(check: CheckFn): Promise<void> {
   /**
    * THE LIVE RUN'S OWN FIVE STOPS, REPLAYED — the strongest fixture this group can have.
    *
-   * MEASURED in `Ny mappe (16)/Ny mappe/nordfix-1/.clasp`, run_mupvh8g8_7b4ep8 (the user's second
+   * MEASURED in `sample-project/.clasp`, run_example_748eca (the user's second
    * attempt, taken WITH the closing reserve in effect: allowance 240,000). Nine packages ran, four
    * finished, and these five stopped on the allowance. Each had **already compacted twice** during its
    * work (`context.compacted` count 2) and its prompt was still 52-66k.
@@ -989,7 +989,7 @@ export async function runDelegationHonestyCheck(check: CheckFn): Promise<void> {
   const recordedInputs = fs.existsSync(fixtureDir)
     ? fs
         .readdirSync(fixtureDir)
-        .filter((name) => /^run_mukzppg6_9pfm66_pkg\d+\.txt$/.test(name))
+        .filter((name) => /^run_[a-z0-9]{8}_[a-z0-9]{6}_pkg\d+\.txt$/.test(name))
         .sort()
         .map((name) => path.join(fixtureDir, name))
     : [];
@@ -1027,7 +1027,7 @@ export async function runDelegationHonestyCheck(check: CheckFn): Promise<void> {
     !ownResearch.accepted && /research is required/i.test(ownResearch.result.output), ownResearch.result.output.slice(0, 240));
 
   // ---- 7. A CHILD CANNOT HOLD THE BATCH ON AN UNANSWERED APPROVAL -----------
-  // MEASURED (`run_mul2q5db_lahoba`, 2026-09-28): package `_b3_pkg1` asked to browse a remote host,
+  // MEASURED (`run_example_a14b02`, 2026-09-28): package `_b3_pkg1` asked to browse a remote host,
   // nobody answered, and the request sat pending for the child's ENTIRE 720-second clock — 12 of the
   // run's 39 minutes while the parent awaited `Promise.all` over the batch. Children now inherit a
   // session "always" grant for the same key and otherwise get a bounded wait.
@@ -1046,7 +1046,7 @@ export async function runDelegationHonestyCheck(check: CheckFn): Promise<void> {
   );
 
   // ---- 8. FAN-OUT CANNOT RE-BUY THE SAME UNITS ------------------------------
-  // MEASURED (`run_mumb00z1_wl8m9a`, 2026-09-29): SEVEN host batches re-delegating the same unit
+  // MEASURED (`run_example_a7b128`, 2026-09-29): SEVEN host batches re-delegating the same unit
   // groups — 28 packages, 3.97M child tokens, zero files written in 16 minutes — because accepted
   // packages' units stayed in the partition and one chronically failing package kept ok:false alive.
   const loopSrc = fs.readFileSync(path.resolve(__dirname, "../../src/core/agent/loop.ts"), "utf8");

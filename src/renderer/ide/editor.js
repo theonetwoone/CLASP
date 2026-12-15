@@ -2712,6 +2712,10 @@
       pendingFsPaths.clear();
       if (!changed.length) return;
       const changedSet = new Set(changed);
+      if (previewState.mode==="file" && specialShownNow("preview") &&
+          changed.some(name=>name===previewState.path || /\.(?:css|m?js|jpe?g|png|svg|webp|woff2?)$/i.test(name))) {
+        reloadPreview();
+      }
       for (const tab of tabs.slice()) {
         if (!tab.path || !changedSet.has(tab.path)) continue;
         if (tab.kind === "diff") continue;
@@ -2734,7 +2738,12 @@
       activeId = null;
       lexCache = null;
       closeSplitLayout();
-      teardownPreviewFrame();
+      preparePreviewEmpty();
+      dom.previewFollow?.clear();
+      dom.previewSources?.replaceChildren();
+      if (dom.previewSources) dom.previewSources.hidden=true;
+      if (dom.previewUrlInput) dom.previewUrlInput.value="";
+      pendingFsPaths.clear();
       hideStaleBanner();
       closeFindUI(false);
       closeGotoUI(false);
@@ -3005,6 +3014,15 @@
         placeholder: "http://127.0.0.1:5173/", "aria-label": "Preview URL",
         spellcheck: "false", autocomplete: "off",
       });
+      const followButton = el("button", { class:"ce-btn cpf-toggle", type:"button" }, "Follow");
+      dom.previewSources = el("select",{class:"ce-field ce-preview-sources",hidden:true,"aria-label":"Project preview source",title:"Choose a page or a running project server"});
+      dom.previewSources.addEventListener("change",()=>{
+        const value=dom.previewSources.value;
+        if (!value) return;
+        const splitMode=split.open && split.kind==="preview";
+        if (value.startsWith("file:")) openPreview({path:value.slice(5),split:splitMode});
+        else if (value.startsWith("url:")) openPreview({url:value.slice(4),split:splitMode});
+      });
       dom.previewStatus = el("span", { class: "ce-view-status" }, "EMPTY");
       dom.previewMode = el("span", { class: "ce-view-chars" }, "");
       dom.previewNote = el("div", { class: "ce-view-note", hidden: true }, "");
@@ -3021,7 +3039,7 @@
       },
         el("div", { class: "ce-view-bar" },
           el("span", { class: "ce-view-bar-label" }, "LIVE PREVIEW"),
-          dom.previewUrlInput,
+          dom.previewSources,dom.previewUrlInput,
           el("button", { class: "ce-btn", type: "button", dataset: { action: "preview-load" } }, "OPEN"),
           el("button", {
             class: "ce-btn", type: "button", dataset: { action: "preview-reload" },
@@ -3031,12 +3049,14 @@
             class: "ce-btn", type: "button", dataset: { action: "preview-external" },
             title: "Open the preview outside the IDE",
           }, "OPEN IN WINDOW"),
+          followButton,
           dom.previewStatus,
           dom.previewMode),
         dom.previewNote,
         el("div", { class: "ce-view-body ce-view-body-preview" },
           dom.previewFrame, dom.previewError, dom.previewEmpty));
       dom.previewEl.hidden = true;
+      dom.previewFollow = window.ClaspPreviewFollow?.mount(dom.previewFrame.parentElement,followButton);
     }
 
     // ----------------------------------------------------------- reasoning
@@ -3215,9 +3235,7 @@
       }
       const path = rest.startsWith("/") ? rest : "/" + rest;
       const url = scheme + "://" + host + (port ? ":" + port : "") + path;
-      const note = scheme === "https"
-        ? "HTTPS LOOPBACK PREVIEW — the app CSP only whitelists http://127.0.0.1:*; the browser may refuse this frame"
-        : "";
+      const note = "";
       return { url, error: "", note, title: "" };
     }
 
@@ -3300,8 +3318,21 @@
       state.errorTitle = "";
       state.note = "";
       try {
+        // Use the same loopback server as Live so nested pages, ES modules
+        // and absolute project assets work without file:// origin restrictions.
+        if (runtime.rpc && /\.(?:html?|xhtml|svg)$/i.test(state.path)) {
+          const result = await runtime.rpc("viewerResolveWorkspaceFile", {path:state.path});
+          if (destroyed || token !== state.token || state.mode!=="file") return;
+          if (result?.ok===false) throw new Error(result.error||"Could not serve this file");
+          if (result?.url && /^http:\/\/127\.0\.0\.1:\d+\//.test(result.url)) {
+            state.url=result.url;
+            state.fileUrl=result.url;
+            refreshPreviewIfShown(true);
+            return;
+          }
+        }
         const res = await ideCall("readFile", { path: state.path });
-        if (token !== state.token || state.mode !== "file") return;
+        if (destroyed || token !== state.token || state.mode !== "file") return;
         if (res && res.tooLarge) {
           state.loading = false;
           state.error = "File is " + formatSize(res.size) + " — too large to preview";
@@ -3319,7 +3350,7 @@
           state.note = "";
         }
       } catch (err) {
-        if (token !== state.token) return;
+        if (destroyed || token !== state.token) return;
         state.loading = false;
         state.error = "Cannot read " + state.path + ": " + errorMessage(err);
         state.errorTitle = "PREVIEW UNAVAILABLE";
@@ -3327,7 +3358,9 @@
       refreshPreviewIfShown(true);
     }
 
+    let unwatchPreviewError = null;
     function teardownPreviewFrame() {
+      if (unwatchPreviewError) { unwatchPreviewError(); unwatchPreviewError = null; }
       window.clearTimeout(previewState.timer);
       previewState.timer = 0;
       previewState.frameKind = null;
@@ -3367,21 +3400,38 @@
     function mountUrlFrame() {
       const state = previewState;
       if (!state.url) return;
+      const token = state.token;
+      if (!state.url.startsWith("http://127.0.0.1:") && !state.url.startsWith("http://127.0.0.1/")) {
+        state.loading = false;
+        state.errorTitle = "OPEN IN CLASP LIVE";
+        state.error = "Use Open in window for HTTPS or IPv6. The embedded preview supports HTTP on 127.0.0.1.";
+        return;
+      }
       const iframe = document.createElement("iframe");
+      const stale = () => destroyed || token !== state.token || iframe.parentNode !== dom.previewFrame;
       iframe.className = "ce-preview-iframe";
       iframe.setAttribute("sandbox", "allow-scripts allow-same-origin allow-forms");
       iframe.setAttribute("referrerpolicy", "no-referrer");
       iframe.setAttribute("title", "Live preview: " + state.url);
       let settled = false;
       const fail = (detail) => {
-        if (settled) return;
+        if (settled || stale()) return;
         settled = true;
         window.clearTimeout(state.timer);
         state.timer = 0;
         console.warn("[CLASP IDE] preview iframe refused:", detail);
         setPreviewError("BROWSER REFUSED TO LOAD", detail);
       };
+      let refused = false;
+      unwatchPreviewError = window.clasp?.onPreviewLoadError?.(issue => {
+        if (stale() || issue?.url?.split("#")[0] !== iframe.src.split("#")[0]) return;
+        refused = true;
+        window.clearTimeout(state.timer);
+        state.timer = 0;
+        setPreviewError("LOCAL PREVIEW UNAVAILABLE", (issue.reason || "Connection failed") + " — check the server and click Reload.");
+      });
       iframe.addEventListener("load", () => {
+        if (stale() || refused) return;
         settled = true;
         window.clearTimeout(state.timer);
         state.timer = 0;
@@ -3397,7 +3447,7 @@
       dom.previewFrame.append(iframe);
       dom.previewFrame.hidden = false;
       state.frameKind = "url";
-      state.frameMode = "url";
+      state.frameMode = state.mode;
       state.timer = window.setTimeout(() => {
         if (settled) return;
         fail(state.url + " did not load within 8s — is the dev server running? " +
@@ -3407,14 +3457,17 @@
 
     function mountFileFrame() {
       const state = previewState;
+      if (state.url && state.url===state.fileUrl) { mountUrlFrame(); return; }
       if (state.text && state.fileUrl && webviewAvailable()) {
         try {
           const webview = document.createElement("webview");
           webview.className = "ce-preview-webview";
           webview.setAttribute("title", "File preview: " + (state.path || ""));
           let settled = false;
+          const token = state.token;
+          const stale = () => destroyed || token !== state.token || webview.parentNode !== dom.previewFrame;
           const fallback = (reason) => {
-            if (settled) return;
+            if (settled || stale()) return;
             settled = true;
             window.clearTimeout(state.timer);
             state.timer = 0;
@@ -3422,6 +3475,7 @@
             mountStaticPreview(reason);
           };
           webview.addEventListener("dom-ready", () => {
+            if (stale()) return;
             settled = true;
             window.clearTimeout(state.timer);
             state.timer = 0;
@@ -3484,6 +3538,10 @@
       if (dom.previewMode) {
         dom.previewMode.textContent = state.mode === "url" ? "URL" : state.mode === "file" ? "FILE" : "";
       }
+      if (dom.previewSources && !dom.previewSources.hidden) {
+        const val=state.mode==="file"?"file:"+state.path:"url:"+state.url;
+        dom.previewSources.value=Array.from(dom.previewSources.options).some(o=>o.value===val)?val:"";
+      }
       if (forceFrame) teardownPreviewFrame();
       if (state.mode && !state.error) ensurePreviewFrame(forceFrame);
       const frameReady = !!(dom.previewFrame && dom.previewFrame.childElementCount);
@@ -3532,6 +3590,7 @@
         state.error = "";
         state.errorTitle = "";
         state.token += 1;
+        state.fileUrl=""; state.url=""; state.text="";
         teardownPreviewFrame();
         renderPreviewView(false);
         loadPreviewFile().catch(() => {});
@@ -3552,8 +3611,24 @@
       const state = previewState;
       const target = state.mode === "url" ? state.url : state.mode === "file" ? (state.fileUrl || "") : "";
       if (!target) return false;
-      // "OPEN IN WINDOW": a plain window.open target — the main window has no
-      // window-open handler, so Electron gives this its own sandboxed window.
+      // Use the same managed Live window as chat, including inspection and actions.
+      if (window.clasp?.rpc) {
+        const token = state.token;
+        const request = state.mode === "file"
+          ? window.clasp.rpc("viewerOpenWorkspaceFile",{path:state.path})
+          : window.clasp.rpc("viewerNavigate",{url:target});
+        void Promise.resolve(request).then(res => {
+          if (destroyed || state.token !== token) return;
+          if (!res?.ok || res.result?.ok === false) throw new Error(res?.error || res?.result?.error || "No preview window");
+          state.note = "OPENED IN CLASP LIVE";
+          refreshPreviewIfShown(false);
+        }).catch(err => {
+          if (destroyed || state.token !== token) return;
+          state.note = "Window unavailable — " + errorMessage(err);
+          refreshPreviewIfShown(false);
+        });
+        return true;
+      }
       if (typeof window.open === "function") {
         try {
           const opened = window.open(target, "_blank");
@@ -3610,6 +3685,49 @@
       return true;
     }
 
+    let discovery=0;
+    function openProjectPreview(options={}) {
+      const currentPath=getActive()?.path || "";
+      const active=/\.(?:html?|xhtml|svg)$/i.test(currentPath) ? currentPath : "";
+      const resume=!!(previewState.mode && !previewState.error && specialTab("preview") &&
+        (!active || active===previewState.path));
+      const splitMode=!!options.split;
+      if (active && !resume) openPreview({path:active,split:splitMode});
+      else openPreview({split:splitMode,resume});
+      if (!runtime.rpc) return;
+      const epoch=++discovery, currentRoot=runtime.root, token=previewState.token;
+      const alive=()=>!destroyed && epoch===discovery && currentRoot===runtime.root;
+      const untouched=()=>alive() && token===previewState.token && specialShownNow("preview") &&
+        !dom.previewUrlInput.value && document.activeElement!==dom.previewUrlInput;
+      if (!active && !resume) {
+        dom.previewUrlInput.value="";
+        dom.previewEmpty.textContent="Looking for a running app or workspace page…";
+      }
+      const query=(method)=>Promise.resolve().then(()=>runtime.rpc(method,{}));
+      void Promise.allSettled([query("viewerLocalApp"),query("viewerListPresentable")]).then(([local,listing])=>{
+        if (!alive()) return;
+        const pages=(Array.isArray(listing.value?.files)?listing.value.files:[])
+          .map(f=>String(f?.path||"").replace(/\\/g,"/")).filter(f=>/\.(?:html?|xhtml|svg)$/i.test(f));
+        if (active && !pages.includes(active)) pages.unshift(active);
+        const url=normalizePreviewUrl(local.value?.url||"").url;
+        const menu=dom.previewSources;
+        const option=(value,text)=>{const o=document.createElement("option");o.value=value;o.textContent=text;menu.append(o);};
+        menu.replaceChildren();
+        option("","Project pages");
+        if (url) option("url:"+url,"App · "+url);
+        for (const page of pages) option("file:"+page,page);
+        menu.hidden=!url && !pages.length;
+        const current=previewState.mode==="file"?"file:"+previewState.path:"url:"+previewState.url;
+        menu.value=Array.from(menu.options).some(o=>o.value===current)?current:"";
+        if (resume || active || !untouched()) return;
+        const page=pages.find(p=>/^index\.html?$/i.test(p)) || pages.find(p=>/(?:^|\/)index\.html?$/i.test(p))
+          || (pages.length===1 ? pages[0] : "");
+        if (url || page) openPreview(url?{url,split:splitMode}:{path:page,split:splitMode});
+        else dom.previewEmpty.textContent=pages.length?"Choose a project page above or enter a local address.":
+          "No running app or HTML page found. Open an HTML file or start the project server, then press Preview again.";
+      }).catch(e=>{if(untouched()) setPreviewError("PROJECT PREVIEW",errorMessage(e));});
+    }
+
     function openPreview(options) {
       const opts = options || {};
       lastSpecialKind = "preview";
@@ -3617,7 +3735,7 @@
       const hasPath = typeof opts.path === "string" && opts.path.trim() !== "";
       if (hasUrl) preparePreviewUrl(opts.url);
       else if (hasPath) preparePreviewFile(opts.path);
-      else preparePreviewEmpty();
+      else if (!opts.resume) preparePreviewEmpty();
       ensureSpecialTab("preview");
       updateSpecialTabTitle("preview");
       if (opts.split) {
@@ -3756,6 +3874,7 @@
     function destroy() {
       if (destroyed) return;
       destroyed = true;
+      dom?.previewFollow?.destroy();
       persistTabs();
       stashActive();
       if (split.open) closeSplitLayout();
@@ -3829,6 +3948,7 @@
       refreshFromDisk: (path) => refreshFromDisk(path),
       openReasoning: (options) => openReasoning(options || {}),
       openPreview: (options) => openPreview(options || {}),
+      openProjectPreview,
       openRunDiff: (options) => openRunDiffForPath((options && options.path) || ''),
       showRunChanges: () => openRunChangesOverview(),
       followTerminalUrl: (url) => followTerminalUrl(url),

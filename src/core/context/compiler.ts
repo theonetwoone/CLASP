@@ -11,7 +11,7 @@
 import { CLASP_PERSONALITY } from "../agent/personality";
 import * as fs from "fs";
 import { buildDomainEvalPlan, renderDomainEvalPrompt } from "../agent/domain-evals";
-import { ClaspConfig, normalizeReceiverPeelMode } from "../config";
+import { ClaspConfig, normalizeReceiverPeelMode, usesRuntimeConnection } from "../config";
 import { MemoryBackend } from "../memory/store";
 import { intentForDose, Layer, type ServeIntent } from "../memory/capsule";
 import {
@@ -106,6 +106,8 @@ export interface CompileContextOptions {
   task: string;
   store: MemoryBackend;
   config: ClaspConfig;
+  /** Synchronous receiver estimate. Never promotes an estimate into a measured cache hit. */
+  measureTokens?: (text: string) => number;
   /** Current todo items, rendered as the final volatile block when present. */
   todoList?: string[];
   modelDose?: ModelDose;
@@ -230,6 +232,8 @@ export interface CompileContextOptions {
 }
 
 export interface CompiledManifest {
+  /** Keep automatic follow-up reads under the same live receiver ceiling. */
+  liveMemoryCap?: number;
   servedMemory: Array<{
     id: string;
     depth: number;
@@ -632,7 +636,8 @@ export function compileContext(opts: CompileContextOptions): CompiledContext {
   // ordering it to emit fenced JSON instead suppressed its strongest agentic
   // behaviour. The effective mode is resolved from the same preset the provider
   // uses, so the prompt and the transport cannot disagree.
-  if (runtimeProfileFor(config.provider.provider).guidance.localGuidance) {
+  const runtimeId = usesRuntimeConnection(config.provider) ? "clasp-runtime" : config.provider.provider;
+  if (runtimeProfileFor(runtimeId).guidance.localGuidance) {
     const familyTool = inferModelRunPreset(
       config.provider.model || config.llama?.modelPath || "",
     ).recommendedToolMode;
@@ -655,14 +660,14 @@ export function compileContext(opts: CompileContextOptions): CompiledContext {
     const inspiration = renderPinterestInspirationBlock(root);
     if (inspiration) push("inspiration", inspiration);
     const hasBaseline = !!config.baselineDir && fs.existsSync(config.baselineDir);
-    const domainEval = buildDomainEvalPlan({ task, root, hasBaseline });
+    const domainEval = buildDomainEvalPlan({ task, root, hasBaseline, uiOutcome: opts.uiOutcome, analysisOnly });
     if (domainEval.active) push("domainEval", renderDomainEvalPrompt(domainEval));
   }
 
   /**
    * THE PROJECT'S OWN COMMANDS.
    *
-   * MEASURED (owner's session run_mueb52jm_5h9g6l): asked to redesign this project's frontend, the run
+   * MEASURED (owner's session run_example_9bb1d5): asked to redesign this project's frontend, the run
    * invented a port (`npm run start -- --port 3100`), spent 17 minutes on a server that could not
    * serve, made one edit, and closed `incomplete`. The project's `package.json` declared
    * `dev: next dev --webpack --port 4323` the whole time. The served context listed the repository
@@ -702,7 +707,7 @@ export function compileContext(opts: CompileContextOptions): CompiledContext {
     !ingestAsk && peelMode !== "off"
       ? findReceiverProfileForRuntime(serveFingerprintInputs(config))
       : null;
-  const peelProfile = peelLookup?.profile ?? null;
+  const peelProfile = peelLookup?.servableProfile ?? null;
   const peelCap = maxLayerCapFromProfile(peelProfile, defaultIntent);
   /** Cap actually served — live mode only; shadow measures but never caps. */
   const liveCap = peelMode === "live" ? peelCap : undefined;
@@ -798,6 +803,7 @@ export function compileContext(opts: CompileContextOptions): CompiledContext {
     // from model dose alone; honoring it here would change compact runs to B0+B1
     // and withhold E without task context. Keep the protected baseline.
     const field = serveField(store, retrievalTask, {
+      measureTokens: opts.measureTokens,
       tokenBudget: memoryTokenBudget(resolvedContextWindow),
       // The cap the MEMORY block is planned under follows the WINDOW, so a large window is not
       // served with a small window's sparsity and a small one is not asked for more than it holds.
@@ -1002,12 +1008,15 @@ export function compileContext(opts: CompileContextOptions): CompiledContext {
   // 7–8. Configured standards are served for visible outcomes. Analysis-only
   // and ingest runs stay clean of craft bars.
   if (!ingestAsk && !analysisOnly && visibleOutcome) {
-    const standards = loadStandards(root);
+    // Serve global and workspace standards so the editor and compiled context agree.
+    const standards = loadStandards(root, { includeGlobal: true });
     const renderedStandard = standards.length
       ? renderStandardBlockSliced(standards, {
           task: retrievalTask || task,
           workspaceDelivery: opts.workspaceDelivery,
-          tokenCap: 700,
+          // The style-agnostic bar has five floor sections (outcome / craft / verification /
+          // anti-patterns / range); 700 tokens truncated it mid-section. 1200 is the slicer cap.
+          tokenCap: 1200,
         })
       : "";
     const expectations = uiOutcome
@@ -1043,6 +1052,9 @@ export function compileContext(opts: CompileContextOptions): CompiledContext {
       task,
       attachmentCount: opts.attachmentCount,
       effort: dose,
+      // Contract judgment: a "required" look ask sets a two-source floor even without an
+      // unlimited-research invitation in the wording (see research-intent.ts).
+      taskResearchNeed: opts.researchNeed,
     });
     if (research) push("research", research);
 
@@ -1270,6 +1282,7 @@ export function compileContext(opts: CompileContextOptions): CompiledContext {
     promptSections: blockBodies.map((body) => ({ id: body.name, text: body.text })),
     manifest: {
       servedMemory,
+      ...(liveCap == null ? {} : { liveMemoryCap: liveCap }),
       // Passed through from the caller. This module never decides research relevance itself — the
       // canonical memory mirror is ranked by MemoryRetrievalService — so a value invented here
       // would be a claim about research that was never served.
@@ -1308,10 +1321,10 @@ export function compileContext(opts: CompileContextOptions): CompiledContext {
           facets: item.facets.slice(),
         })),
         serveIntent,
-        receiverProfileId: peelProfile?.runtime_fingerprint ?? null,
+        receiverProfileId: peelLookup?.profile?.runtime_fingerprint ?? null,
         receiverProfileStale: peelLookup?.stale || undefined,
         recalibrationDue:
-          peelLookup?.stale && peelProfile
+          peelLookup?.stale
             ? `recalibration due — runtime drift: ${peelLookup.mismatchedFields.join(", ")}`
             : undefined,
         promptHash: sha16(systemPrompt),

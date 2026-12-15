@@ -1,12 +1,12 @@
 # CLASP framework gap audit — 3 October 2026
 
-This audit changes no framework code. It examines the current checkout and the actual NordFix artifacts at `C:/Users/fotog/Desktop/Ny mappe (16)/Ny mappe/nordfix-/.clasp`. Recommendations below are proposed changes, not completed fixes.
+This audit changes no framework code. It examines the current checkout and the actual NordFix artifacts at `C:/Users/example-user/Desktop/example-workspace/Ny mappe/nordfix-/.clasp`. Recommendations below are proposed changes, not completed fixes.
 
 Several source files changed during this audit independently of this audit. Consequently, historical failures, current implementation, and demonstrated fixes are distinguished below. Source links describe the inspected version; line numbers may move with subsequent edits.
 
 ## What actually happened
 
-The main redesign run was `run_mus2zgiw_kjzeyo`, 09:39–10:06 Copenhagen time. The follow-up was `run_mus4225z_s26u0a`.
+The main redesign run was `example-run`, 09:39–10:06 Copenhagen time. The follow-up was `example-run`.
 
 | Measurement | Observed result |
 |---|---|

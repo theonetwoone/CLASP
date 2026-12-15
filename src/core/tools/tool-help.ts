@@ -8,6 +8,7 @@
 // nothing until a model asks for the tool it is about to call.
 
 import { Registry, ToolResult } from "./registry";
+import { lookupDesignMethods } from "../research/design-methods";
 
 export function registerToolHelpTool(registry: Registry): void {
   registry.register({
@@ -22,18 +23,23 @@ export function registerToolHelpTool(registry: Registry): void {
       properties: {
         name: {
           type: "string",
-          description: "Exact tool name as served in the tool list (e.g. write_file, inspect_artifact).",
+          description: "Exact tool name. For an unresolved design question, put the entire search in one name string starting with design:ideas followed by a space and useful keywords. Leave out if settled.",
         },
       },
     },
     handler: async (args, ctx): Promise<ToolResult> => {
       const name = String(args.name ?? "").trim();
+      if (name.startsWith("design:")) {
+        return { ok: true, output: lookupDesignMethods(name.slice(7), ctx.runId), data: { kind: "design-methods" } };
+      }
       // Hidden elevated tools are not discoverable by name on an ungranted run.
       if (/^system_elevated_/.test(name) && !ctx.elevatedControl) {
         return { ok: false, output: "", error: `unknown tool ${JSON.stringify(name)}` };
       }
       const def = registry.get(name);
       if (!def) {
+        const hint = registry.deferredToolHint(name);
+        if (hint) return { ok: true, output: hint, data: { name, active: false, schemaLoaded: false } };
         const available = registry
           .names()
           .filter((candidate) => registry.isExposed(candidate))

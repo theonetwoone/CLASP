@@ -4,6 +4,8 @@
 // off-default tabs/sections matching the ask are not silently missed.
 
 import { BrowserWindow, NativeImage } from "electron";
+import { compactDesignObservation, DESIGN_OBSERVATION_SCRIPT } from "../core/research/design-observation";
+import { probeViewFit } from "../core/research/view-fit";
 import * as fs from "fs";
 import * as path from "path";
 import * as crypto from "crypto";
@@ -11,6 +13,7 @@ import { pathToFileURL } from "url";
 import {
   CaptureAction,
   CaptureActionEvidence,
+  InteractionPair,
   CaptureCoverage,
   CaptureShot,
 } from "../core/tools/registry";
@@ -34,7 +37,9 @@ import {
   type SessionReuseDecision,
 } from "../core/browser/session-plan";
 import { parseActionsDetailed } from "../core/browser/action-contract";
-import { runActions, waitMs } from "./browser-actions";
+import { compareActionFrames, runActions, waitMs } from "./browser-actions";
+import { previewStep } from "./preview-follow";
+import { sampleRender } from "../core/research/visual-iteration";
 import { captureScrollNote, resetCaptureScroll } from "./capture-scroll";
 
 /**
@@ -163,6 +168,8 @@ export interface CaptureScrollMap {
 }
 
 export interface CaptureHtmlResult {
+  actionPairs?: InteractionPair[];
+  designObservation?: string;
   shots: CaptureShot[];
   coverage?: CaptureCoverage;
   actionTrace?: CaptureActionEvidence[];
@@ -428,6 +435,35 @@ async function probeCoverage(
   }
 }
 
+// Same-document links can silently resolve to an SVG definition instead of
+// the visible section. Report the DOM facts, without clicking or failing the task.
+export const FRAGMENT_DIAGNOSTICS_SCRIPT = `(() => {
+  const links = document.querySelectorAll('a[href^="#"]');
+  if (!links.length) return [];
+  const targets = new Map();
+  for (const link of links) {
+    if (targets.size >= 128) break;
+    const raw = link.getAttribute("href").slice(1);
+    if (!raw || raw.startsWith("/") || raw.startsWith("!") || raw.length > 200) continue;
+    try { targets.set(decodeURIComponent(raw), []); } catch { /* malformed fragment */ }
+  }
+  if (!targets.size) return [];
+  for (const node of document.querySelectorAll("[id]")) {
+    const found = targets.get(node.id);
+    if (found && found.length < 4) found.push(node.tagName.toLowerCase());
+  }
+  const named = new Set(Array.from(document.querySelectorAll("a[name]"), a => a.getAttribute("name")));
+  const warnings = [];
+  for (const [id, tags] of targets) {
+    const label = JSON.stringify("#" + id.slice(0, 72));
+    if (tags.length > 1) warnings.push("Ambiguous link " + label + " matches duplicate IDs on " + tags.join(", ") + ". Check the intended target and test the link.");
+    if (!tags.length && !named.has(id) && id.toLowerCase() !== "top")
+      warnings.push("Link " + label + " has no DOM target in this state. Check for a scripted action.");
+    if (warnings.length >= 4) break;
+  }
+  return warnings;
+})()`;
+
 /**
  * THE IN-PAGE COVERING-LAYER DETECTOR. Runs in the page, reports FACTS (never a verdict), and is
  * bounded by construction: at most `MAX_CANDIDATES` candidate nodes, at most 5 `elementFromPoint`
@@ -633,6 +669,27 @@ export const COVERING_LAYER_SCRIPT = `(() => {
     } catch (error) {
       /* the body children above are still candidates */
     }
+    // A scrollable document can have a first section as tall as the viewport.
+    // Its children win every hit test, just like those of an actual overlay.
+    // Require evidence of ordinary flow before omitting a second observation.
+    const flowsIntoNextSection = (el, box) => {
+      const st = box.st;
+      if (docHeight <= vh || (st.position !== "static" && st.position !== "relative") ||
+          st.zIndex !== "auto" || (st.animationName && st.animationName !== "none") ||
+          !el.matches("section, article, [role='region']") ||
+          !el.querySelector("h1, h2, [role='heading']")) return false;
+      const loading = "[aria-busy='true'], [aria-modal='true'], [role='progressbar'], [role='status'], progress, dialog[open]";
+      if (el.closest(loading) || el.querySelector(loading)) return false;
+      if (el.getAnimations && el.getAnimations().some(a => a.pending || a.playState === "running")) return false;
+      for (const root of [document.documentElement, document.body]) {
+        const overflow = window.getComputedStyle(root).overflowY;
+        if (overflow === "hidden" || overflow === "clip") return false;
+      }
+      const next = el.nextElementSibling;
+      const following = next && visibleBox(next);
+      return !!following && (following.st.position === "static" || following.st.position === "relative") &&
+        following.r.top >= box.r.bottom - 1;
+    };
     let best = null;
     for (const c of candidates) {
       if (c === document.body) continue;
@@ -640,8 +697,15 @@ export const COVERING_LAYER_SCRIPT = `(() => {
       if (isConsent(c)) continue;
       const box = visibleBox(c);
       if (!box) continue;
+      // A scrolling main landmark contains most hit-test points by design.
+      // Keep overlays, animated loading screens and busy landmarks eligible.
+      if (c.matches && c.matches('main, [role="main"]') &&
+          (box.st.position === "static" || box.st.position === "relative") &&
+          box.r.height > vh && c.getAttribute("aria-busy") !== "true" &&
+          (!box.st.animationName || box.st.animationName === "none")) continue;
       const share = clippedShare(box.r);
       if (share < MIN_COVER) continue;
+      if (flowsIntoNextSection(c, box)) continue;
       const hit = hitTest(c);
       if (!hit.hitTested) continue;
       if (!best || share > best.share) best = { el: c, st: box.st, r: box.r, share: share, hit: hit };
@@ -1123,12 +1187,12 @@ function writeShot(
   const sizePx = image.getSize();
   const outPath = path.join(outDir, `${name}.png`);
   fs.writeFileSync(outPath, image.toPNG());
-  return {
+  return sampleRender({
     viewport: name,
     path: outPath,
     width: sizePx.width,
     height: sizePx.height,
-  };
+  }, image);
 }
 
 async function syncHashRoute(
@@ -1159,6 +1223,7 @@ async function syncHashRoute(
 }
 
 export async function captureHtmlShots(opts: {
+  observeDesign?: boolean;
   settleMs?: number;
   htmlPath: string;
   /** Hash/query from inspect (e.g. #/models). Loaded with the file URL. */
@@ -1203,13 +1268,16 @@ export async function captureHtmlShots(opts: {
   const settleMs = Number.isFinite(opts.settleMs) ? Math.max(0, Math.min(30000, opts.settleMs!)) : INSPECT_SETTLE_MS;
   const settleWait = typeof opts.settleWait === "function" ? opts.settleWait : waitMs;
   const shots: CaptureShot[] = [];
+  const designObservations: string[] = [];
+  const viewFits: string[] = [];
   const taskTerms = (opts.taskTerms || []).map((t) => String(t).toLowerCase()).filter((t) => t.length >= 4);
-  const explicitActions = Array.isArray(opts.actions) ? opts.actions.filter((a) => a?.selector) : [];
+  const explicitActions = Array.isArray(opts.actions) ? opts.actions.filter((a) => a && (a.selector || a.type === "press" || a.type === "waitFor")) : [];
   const autoReveal = opts.autoReveal === true;
   let coverage: CaptureCoverage | undefined;
   let scrollMap: CaptureScrollMap | undefined;
   let covering: CaptureHtmlResult["coveringLayer"];
   const actionTrace: CaptureActionEvidence[] = [];
+  const actionPairs: InteractionPair[] = [];
   let runtime: RuntimeProbeSummary | undefined;
   const sessionId = String(opts.sessionId || "").trim() || undefined;
   let sessionDecision: SessionReuseDecision | undefined;
@@ -1218,6 +1286,7 @@ export async function captureHtmlShots(opts: {
   const viewportsFresh = freshViewportsOf(sessionPlan, !!sessionId);
 
     for (const name of sessionPlan) {
+      const startOfViewport = shots.length;
       const size = VIEWPORT_SIZES[name.viewport] ?? VIEWPORT_SIZES.wide;
       // Only the primary viewport can continue the live page: the session holds
       // one window, and a second window is by definition a fresh document.
@@ -1251,6 +1320,9 @@ export async function captureHtmlShots(opts: {
           : new BrowserWindow({
               width: size.width,
               height: size.height,
+              // The viewport describes page content, excluding window chrome.
+              useContentSize: true,
+              autoHideMenuBar: true,
               show: false,
               webPreferences: {
                 sandbox: true,
@@ -1269,13 +1341,13 @@ export async function captureHtmlShots(opts: {
           settleFacts = await settleRenderedPage(win, settleMs, settleWait);
         }
         if (usesSession) {
-          noteBrowserSessionState(sessionId, { url, sourceHash, usedAt: Date.now() });
+          noteBrowserSessionState(sessionId, { url, sourceHash, usedAt: Date.now() }, win);
         }
 
       const baseName = explicitActions.length ? `${name.viewport}-default` : name.viewport;
       /**
        * THE FRAME IS THE TOP OF THE PAGE UNLESS THE PAGE SAYS OTHERWISE. MEASURED (live
-       * `run_murejt47_hbk8i1`): the run's own narration — "The wide capture landed mid-page — Lenis kept
+       * `run_example_1355cf`): the run's own narration — "The wide capture landed mid-page — Lenis kept
        * its position", "The harness keeps landing mid-scroll" — came from a continued/reused window whose
        * scroll position was never reset, so the model re-browsed to get a top frame and every call opened
        * another window. Bounded, never fatal; the offset the page landed at rides in the shot's own note.
@@ -1284,6 +1356,8 @@ export async function captureHtmlShots(opts: {
       const scrollNote = captureScrollNote(scrollReset);
       const image = await win.webContents.capturePage();
       const baseShot = writeShot(image, opts.outDir, baseName);
+      let actionStart = { image, path: baseShot.path };
+      if (!explicitActions.length) await previewStep(win, "inspect")?.still(image);
       baseShot.note = `source sha256=${sourceHash}; original artifact; live JS/CSS timing; ${settleMs}ms settle after bounded font wait. Still appearance, not proof of motion or completion.`;
       if (scrollNote) baseShot.note = `${baseShot.note} ${scrollNote}.`;
       if (resumed) {
@@ -1313,7 +1387,8 @@ export async function captureHtmlShots(opts: {
         // `settledShotName` returns the FILE name (`wide-settled.png`); `writeShot` adds the extension.
         const settledShotFile = settledShotName(opts.outDir, name.viewport);
         const settledName = settledShotFile.replace(/\.png$/i, "");
-        const settledShot = writeShot(await win.webContents.capturePage(), opts.outDir, settledName);
+        const settledImage = await win.webContents.capturePage();
+        const settledShot = writeShot(settledImage, opts.outDir, settledName);
         const sourceEvidence = loaderSourceEvidence(layerFacts, opts.htmlPath);
         baseShot.note = coveringLayerNote({
           baseNote: baseShot.note,
@@ -1332,12 +1407,15 @@ export async function captureHtmlShots(opts: {
           sourceEvidence,
         });
         shots.push(settledShot);
+        actionStart = { image: settledImage, path: settledShot.path };
         covering = { facts: layerFacts, wait: settleFacts.wait, sourceEvidence, settledShot: settledShotFile };
       }
       shots.push(baseShot);
       if (uniformDarkShare(image) >= 0.992) {
         await settleRenderedPage(win, INSPECT_DARK_RETRY_MS, settleWait);
-        const later = writeShot(await win.webContents.capturePage(), opts.outDir, `${name.viewport}-later`);
+        const laterImage = await win.webContents.capturePage();
+        const later = writeShot(laterImage, opts.outDir, `${name.viewport}-later`);
+        actionStart = { image: laterImage, path: later.path };
         later.note = `additional observation after ${INSPECT_DARK_RETRY_MS}ms wait: first frame had mostly dark pixels. Both frames retained; cause and correctness are unassessed.`;
         shots.push(later);
       }
@@ -1357,14 +1435,20 @@ export async function captureHtmlShots(opts: {
       }
 
       if (revealActions.length) {
-        const viewportTrace = await runActions(win, revealActions);
+        for (const shot of shots.slice(startOfViewport)) shot.phase = "before-actions";
+        const viewportTrace = await runActions(win, revealActions, {offset:0,total:revealActions.length,viewport:name.viewport});
         actionTrace.push(...viewportTrace);
         const actionNotes = viewportTrace.map((item) =>
           item.ok ? `${item.type} ${item.selector}` : `failed ${item.type} ${item.selector}`,
         );
         await waitMs(200);
-        const revealed = writeShot(await win.webContents.capturePage(), opts.outDir, `${name.viewport}-revealed`);
-        revealed.note = `after ${actionNotes.join("; ")}`;
+        const afterImage = await win.webContents.capturePage();
+        const revealed = writeShot(afterImage, opts.outDir, `${name.viewport}-revealed`);
+        revealed.phase = "after-actions";
+        revealed.note = `after attempted steps (effect unassessed) ${actionNotes.join("; ")}`;
+        if (revealActions.some(a => a.type !== "waitFor")) {
+          actionPairs.push(compareActionFrames(name.viewport, actionStart.path, revealed.path, actionStart.image, afterImage));
+        }
         shots.push(revealed);
         // Re-probe after reveal
         probeCov = taskTerms.length
@@ -1378,11 +1462,35 @@ export async function captureHtmlShots(opts: {
         } else {
           probeCov.notes = [
             ...actionNotes.map((n) => `action: ${n}`),
-            ...(taskTerms.length ? ["ask terms visible after reveal actions"] : []),
+            ...(taskTerms.length ? ["lexical probe returned no gap after attempted actions"] : []),
           ];
         }
       }
 
+      // Measure the delivered state with exactly the same observation code as a reference.
+      // Keep wide and narrow samples separate. No input, timeline changes or replayed actions.
+      if (opts.observeDesign) {
+        let timeout: ReturnType<typeof setTimeout> | undefined;
+        try {
+          const groups = await Promise.race([
+            win.webContents.executeJavaScriptInIsolatedWorld(1213, [{ code: DESIGN_OBSERVATION_SCRIPT }], false),
+            new Promise<null>(resolve => { timeout = setTimeout(() => resolve(null), 650); }),
+          ]);
+          const compact = compactDesignObservation(groups, 1200);
+          if (compact) designObservations.push(name.viewport + " — " + compact);
+        } catch { /* Optional, and independent of image and link checks. */ }
+        finally { if (timeout) clearTimeout(timeout); }
+      }
+      try {
+        const issues: unknown = await win.webContents.executeJavaScript(FRAGMENT_DIAGNOSTICS_SCRIPT);
+        if (Array.isArray(issues) && issues.length) {
+          const notes = issues.slice(0, 4).filter((v): v is string => typeof v === "string")
+            .map(v => v.slice(0, 240));
+          probeCov.notes = [...notes, ...probeCov.notes];
+        }
+      } catch { /* optional DOM check, leave the captured evidence intact */ }
+      const fit = await probeViewFit(win.webContents);
+      if (fit) viewFits.push(fit);
       if (!coverage) coverage = probeCov;
       else {
         coverage = {
@@ -1410,15 +1518,20 @@ export async function captureHtmlShots(opts: {
         // did not finish is discarded rather than left looking like a live page
         // the next call could trust.
         if (usesSession) {
-          if (primaryCompleted || resumed) keepBrowserSession(sessionId);
-          else destroyBrowserSession(sessionId);
+          if (primaryCompleted) keepBrowserSession(sessionId, win);
+          else destroyBrowserSession(sessionId, win);
         } else if (!win.isDestroyed()) win.destroy();
       }
     }
+    // Keep all viewport sizes within the bounded coverage summary. These
+    // observations never alter lexical gap flags or trigger reveal actions.
+    if (coverage && viewFits.length) coverage.notes.unshift(viewFits.join(" | "));
     return {
       shots,
+      ...(designObservations.length ? { designObservation: designObservations.join("\n") } : {}),
       coverage,
       actionTrace,
+      actionPairs,
       runtime,
       // Additive and NAMED: a covering layer that was seen is reported, and its absence stays absent
       // rather than becoming an empty object a caller could mistake for a measurement.

@@ -84,6 +84,7 @@ export type ArtifactRasterizer = (
 export async function rasterizeArtifact(
   absPath: string,
   outDir: string,
+  budget?: import("../media/image-resize").VisionBudget,
 ): Promise<RasterizedArtifact | RasterGap> {
   const ext = path.extname(absPath).toLowerCase();
   if (!fs.existsSync(absPath) || !fs.statSync(absPath).isFile()) {
@@ -101,7 +102,7 @@ export async function rasterizeArtifact(
     return { reason: "ffmpeg is unavailable, so the delivered image could not be bounded for vision" };
   }
   try {
-    const scaled = await downscaleImageFileForVision(absPath, outDir);
+    const scaled = await downscaleImageFileForVision(absPath, outDir, budget);
     return { imagePath: scaled.path, method: "downscaled" };
   } catch (error) {
     return {
@@ -128,15 +129,17 @@ export interface VisualArtifactRefs {
 export async function visualArtifactRefs(
   absPath: string,
   outDir: string,
-  rasterize: ArtifactRasterizer = async (file, dir) => {
-    const result = await rasterizeArtifact(file, dir);
-    return "imagePath" in result ? { imagePath: result.imagePath } : { reason: result.reason };
-  },
+  rasterize?: ArtifactRasterizer,
+  budget?: import("../media/image-resize").VisionBudget,
 ): Promise<VisualArtifactRefs> {
   // THE REVERT PROOF'S OWN EXIT — remove 5b's recording step and the checks that describe it go red.
   if (process.env.CLASP_REVERT_VISUAL_ARTIFACTS === "1") return { refs: [] };
   if (!hasVisualSurface(absPath)) return { refs: [] };
-  const produced = await rasterize(absPath, outDir);
+  const fallback: ArtifactRasterizer = async (file, dir) => {
+    const result = await rasterizeArtifact(file, dir, budget);
+    return "imagePath" in result ? { imagePath: result.imagePath } : { reason: result.reason };
+  };
+  const produced = await (rasterize ?? fallback)(absPath, outDir);
   if (produced.imagePath && fs.existsSync(produced.imagePath) && fs.statSync(produced.imagePath).size > 0) {
     return { refs: [{ kind: "image", path: produced.imagePath, label: "current" }] };
   }

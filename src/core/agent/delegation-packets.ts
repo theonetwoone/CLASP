@@ -3,7 +3,7 @@
  *
  * WHY THIS MODULE EXISTS
  *
- * MEASURED — live user run `run_murejt47_hbk8i1`, 2026-10-02T20:15:46Z (read from its own ledger). The
+ * MEASURED — live user run `run_example_1355cf`, 2026-10-02T20:15:46Z (read from its own ledger). The
  * parent's progress record chose `delegate` with `target = portfolio-inspiration-research` and stated the
  * evidence it needed, verbatim: "Per-unit briefs: award-winning technical/portfolio sites (e.g. Awwwards
  * SOTD winners) that match the asked criteria — brutalist editorial layout, extreme restraint, strong
@@ -95,7 +95,7 @@ export function isResearchDelegationPacket(input: {
 /**
  * The research packet itself. ONE deliverable sentence for the bar, exactly like the unit builder, because
  * the child's contract compiler derives one criterion per instruction-shaped sentence it is handed (the
- * rule `loop.ts`'s `buildAnalyzePackages` records from `run_mubag64l_v9lw1r`). The parent's requirement
+ * rule `loop.ts`'s `buildAnalyzePackages` records from `run_example_65e159`). The parent's requirement
  * rides in the context, labelled for what it is.
  */
 export function buildResearchDelegationPacket(input: {

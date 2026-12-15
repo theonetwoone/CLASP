@@ -6,7 +6,7 @@
  * from these durable facts only." Every one of those is true, and together they framed the run as a
  * continuation of the previous attempt's repair agenda.
  *
- * MEASURED (`nordfix - Kopi`, 2026-09-23, `run_muef9g5g_u049qm`, a goal resumed with the same
+ * MEASURED (`nordfix - Kopi`, 2026-09-23, `run_example_838f3a`, a goal resumed with the same
  * full-redesign brief the user had sent before): the run's first thought was *"This is a resumed goal.
  * Prior run produced a homepage with a dot-lattice hero (HeroField.tsx) and there were issues
  * reported: [the previous attempt's complaints] … that's ST1. And ST2 asks for actual research."* Its

@@ -12,6 +12,7 @@ import { assessDistillFreshness } from "../context/distill";
 import { loadConfig } from "../config";
 import {
   amendStandard,
+  deleteGlobalStandard,
   deleteStandard,
   loadStandards,
   safeStandardName,
@@ -40,8 +41,8 @@ export function registerStandardTools(
       "Do not distill unprompted every run.",
     parameters: { type: "object", properties: {} },
     handler: async (_args, ctx): Promise<ToolResult> => {
-      // This explicit management surface may inspect global standards; normal
-      // prompt assembly serves project standards only.
+      // The same set the compiler serves: project standards over a promoted global
+      // (~/.clasp) bar; project wins on a same-name collision.
       const list = loadStandards(ctx.root, { includeGlobal: true });
       const cfg = loadConfig(ctx.root);
       const freshness = assessDistillFreshness(
@@ -220,17 +221,32 @@ export function registerStandardTools(
 
   registry.register({
     name: "standard_delete",
-    description: "Delete a named project standard.",
+    description:
+      "Delete a named standard. Default removes the project copy; scope \"global\" removes the " +
+      "promoted ~/.clasp copy (the one served in every project without its own override).",
     parameters: {
       type: "object",
-      properties: { name: { type: "string" } },
+      properties: {
+        name: { type: "string" },
+        scope: { type: "string", enum: ["project", "global"], description: "which copy to delete (default project, falling back to global)" },
+      },
       required: ["name"],
     },
     handler: async (args, ctx): Promise<ToolResult> => {
       const name = safeStandardName(str(args.name));
-      const ok = deleteStandard(ctx.root, name);
-      if (!ok) return { ok: false, output: "", error: `standard not found: ${name}` };
-      return { ok: true, output: `deleted standard "${name}"`, data: { name } };
+      const scope = str(args.scope);
+      if (scope === "global") {
+        const ok = deleteGlobalStandard(name);
+        if (!ok) return { ok: false, output: "", error: `global standard not found: ${name}` };
+        return { ok: true, output: `deleted global standard "${name}" from ~/.clasp`, data: { name, scope: "global" } };
+      }
+      if (deleteStandard(ctx.root, name)) {
+        return { ok: true, output: `deleted project standard "${name}"`, data: { name, scope: "project" } };
+      }
+      if (scope !== "project" && deleteGlobalStandard(name)) {
+        return { ok: true, output: `deleted global standard "${name}" from ~/.clasp`, data: { name, scope: "global" } };
+      }
+      return { ok: false, output: "", error: `standard not found: ${name}` };
     },
     toolsets: ["core"],
   });

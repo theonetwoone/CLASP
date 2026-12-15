@@ -237,7 +237,7 @@ export function noteIngestPass(opts: {
      * No pending pass. Two very different situations reach here, and telling them
      * apart is what stops a run from abandoning a finished ingest.
      *
-     * MEASURED (run_mub3254l_yyluao and run_mub3cx4t_9vob19, both live): the
+     * MEASURED (run_example_e4492c and run_example_c0023e, both live): the
      * automatic researcher notes the pack AND finalizes the notebook in the same
      * call, so the model's very next `ingest_note` — the step the prose block told it
      * was optional — hits "latest pending not found". In both runs the model then
@@ -324,7 +324,7 @@ export function finalizeIngestNotebook(opts: {
    * The caller affirms that the remaining `unresolved` entries are the SOURCE's own
    * uncertainty (what the source does not state), not an unfinished repair.
    *
-   * MEASURED (run_mub25yc8_va2v3z, a 989-byte runbook ingested live): the pass held
+   * MEASURED (run_example_a19272, a 989-byte runbook ingested live): the pass held
    * 15 grounded observations and 4 relations, its audit was NOT marked failed, and it
    * carried five open questions — e.g. "what 'treat that as unknown rather than as a
    * mismatch' requires operationally at step 3 … is not specified". Those are exactly

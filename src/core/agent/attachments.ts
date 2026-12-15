@@ -50,7 +50,7 @@ export const ATTACHMENT_PREFACE =
   "If the provider cannot inspect images, state that limitation rather than claiming a visual inspection. File hashes establish identity, not visual meaning.";
 
 /**
- * Prompt block listing full-size workdir copies (vision chat uses a separate 512px resize).
+ * Prompt block listing full-size workdir copies (vision chat uses an adaptive resize).
  */
 export function attachmentWorkdirPreface(staged: StagedWorkAttachment[]): string {
   if (!staged.length) return "";
@@ -63,6 +63,7 @@ export function attachmentWorkdirPreface(staged: StagedWorkAttachment[]): string
     "Originals are isolated under this run's .clasp storage, not workspace deliverables. The correspondingly ordered chat image is a resized vision derivative of the same upload.",
     "Original and derivative hashes can differ because resizing changes bytes. Reuse established observations; identity does not require pixel sampling, ASCII conversion or rediscovery.",
     "Do not search directories or re-read a manifest to establish these identities. Use evidence_open with the supplied reference only for a missing detail. Use attachment_export when the deliverable needs a physical asset; internal paths are not deployable assets.",
+    "For an unresolved fine detail, evidence_open accepts region [left,top,right,bottom] in percentages of the retained image. For example [0,0,50,50] inspects its top-left quarter. Keep the overall view for context.",
     ...lines,
   ].join("\n");
 }
@@ -127,7 +128,7 @@ export function validateAttachments(attachments: ChatImageAttachment[]): void {
 }
 
 /**
- * Gracefully downscale any attachment over the byte budget to ~0.5 MPx JPEG
+ * Gracefully downscale any attachment over the byte budget to at most 1 MP JPEG
  * (ffmpeg). No-ops when already small. Call before validateAttachments.
  */
 export async function prepareAttachments(
@@ -148,7 +149,7 @@ export async function prepareAttachments(
     if (!canDownscaleForVision()) {
       throw new Error(
         `image too large${att.name ? ` (${att.name})` : ""}: ${bytes} bytes (max ${MAX_BYTES_EACH}). ` +
-          "Install ffmpeg so CLASP can downscale to ~0.5 MPx, or attach a smaller image.",
+          "Install ffmpeg so CLASP can downscale to at most 1 MP, or attach a smaller image.",
       );
     }
     const scaled = await downscaleBase64ForAttach(
@@ -219,7 +220,7 @@ export function persistAttachments(
 
 /**
  * Copy full-size persisted attachments into the project workdir as tagged files
- * (clasp-attach-N.ext). Vision still uses a separate 512px resize for the model.
+ * (clasp-attach-N.ext). Vision uses a separate adaptive resize for the model.
  */
 export function stageAttachmentsToWorkdir(
   projectRoot: string,
@@ -274,7 +275,7 @@ export function stageAttachmentsToWorkdir(
         path.join(projectRoot, ...(runId ? [".clasp", "runs", runId] : []), "clasp-attachments.json"),
         JSON.stringify(
           {
-            note: "Full-size attachment copies for this run. Vision chat uses a separate 512px resize.",
+            note: "Full-size attachment copies for this run. Vision chat uses a separate adaptive resize.",
             files: staged,
           },
           null,
