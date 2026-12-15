@@ -36,6 +36,7 @@
 
 !ifndef BUILD_UNINSTALLER
 Var ClaspTarget
+Var ClaspUpdated
 Var ClaspDataHome
 Var ClaspOptionalDialog
 Var ClaspInstallMode
@@ -48,7 +49,7 @@ Var ClaspInstatic
 
 Function ClaspDetectMode
   StrCpy $ClaspInstallMode "fresh"
-  ${If} ${isUpdated}
+  ${If} $ClaspUpdated == "1"
   ${OrIf} ${FileExists} "$INSTDIR\CLASP.exe"
   ${OrIf} ${FileExists} "$INSTDIR\resources\app.asar"
   ${OrIf} ${FileExists} "$INSTDIR\Uninstall CLASP.exe"
@@ -57,6 +58,12 @@ Function ClaspDetectMode
 FunctionEnd
 
 !macro customInit
+  ; electron-builder may register StdUtils after including this file.
+  ; Query the switch here when the plug-in has been loaded.
+  StrCpy $ClaspUpdated "0"
+  ${If} ${isUpdated}
+    StrCpy $ClaspUpdated "1"
+  ${EndIf}
   ; Prefer the builder's existing scope and /D selection. Use the CLI
   ; marker only for legacy per-user installs missing a builder marker.
   ${StdUtils.GetParameter} $R0 "D" ""
