@@ -1,0 +1,2 @@
+# The Windows worker manifest verifies the exact encoder source bytes.
+Clasped-Vision/encoder/encode.py text eol=lf
