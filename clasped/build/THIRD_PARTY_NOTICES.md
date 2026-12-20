@@ -19,6 +19,10 @@ Clasped changes to that revision include a loopback-only Windows ABI and host, a
 | fmt | Copyright (c) 2012–present Victor Zverovich. [License and optional exception](licenses/qwengine/third_party/spdlog/fmt-LICENSE.txt) from the bundled formatting header |
 | utf8proc | Public Software Group, Steven G. Johnson, Jiahao Chen, Tony Kelman, Jonas Fonseca, other contributors and Unicode data providers. [License and Unicode notices](licenses/qwengine/third_party/utf8proc/LICENSE.md) |
 
+## Desktop controller
+
+The CLASP desktop payload redistributes [CPython 3.12.10 x64](https://www.nuget.org/packages/python/3.12.10) from the Python Software Foundation, retaining the third-party terms in `python/LICENSE.txt` and pip's included license. [Pinned Windows wheels](wheels.lock.txt) under `wheels/` carry their own metadata and upstream licenses. The [Apache 2.0 license for safetensors](licenses/safetensors.LICENSE) accompanies the safetensors wheel. Source and release information are available from the corresponding projects on [PyPI](https://pypi.org/). The separate standalone build uses a user-installed Python.
+
 ## Components installed separately
 
 The local build obtains NVIDIA CUDA and cuBLAS components from their Windows wheels. The [CUDA Toolkit agreement](https://docs.nvidia.com/cuda/eula/index.html) and license files inside the installed packages describe their terms. Microsoft Visual Studio Build Tools, its SDK and the [Visual C++ runtime](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist) come from Microsoft. Git, Python, CMake and Ninja are build tools. Model checkpoints, tokenizers, optional adapters, the DFlash2 drafter and separate Python runtime packages are obtained independently and retain their own licenses. The source build does not download model data.

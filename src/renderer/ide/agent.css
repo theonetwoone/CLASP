@@ -176,6 +176,9 @@
   color: var(--ide-muted);
 }
 
+.ag-speed.ag-meter { font-variant-numeric: tabular-nums; letter-spacing: 0.02em; text-transform: none; }
+.ag-speed.ag-meter.measured { color: var(--ide-accent, var(--acid)); }
+
 .ag-meter {
   flex: 0 0 auto;
   border: 1px solid var(--ide-line-soft);
@@ -1842,6 +1845,14 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.ag-live-progress.clasped .ag-live-progress-text {
+  min-width: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: 1.4;
+  font-variant-numeric: tabular-nums;
+}
+.ag-live-progress.clasped .ag-live-progress-meter { flex-basis: 34px; }
 .ag-live-progress-meter {
   flex: 0 0 70px;
   height: 3px;

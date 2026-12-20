@@ -406,12 +406,13 @@ export async function runJudgeCoverageCheck(checkFn: CheckFn): Promise<void> {
     const switchReads = visionSource.split(`process.env.${SWITCH}`).length - 1;
     const legacyCalls = visionSource.split("legacyPrimaryViewportShots(").length - 1;
     checkFn(
-      `(f) \`${SWITCH}\` is read inside the production selector (twice), and the old rule is reachable nowhere else`,
+      `(f) \`${SWITCH}\` controls both production selectors and disables action-pair priority on legacy runs`,
       // A switch read at a call site is a switch no check can falsify; a switch read inside the
       // functions the checks drive is the one they measure. The old rule is referenced from exactly
       // three places in `vision-feed.ts` — its own export and the two switch branches — so it cannot
       // quietly stay live on a path the switch misses.
-      switchReads === 2 &&
+      switchReads === 3 &&
+        visionSource.includes(`opts?.actionPairs?.length && process.env.${SWITCH} !== "1"`) &&
         legacyCalls === 3 &&
         ambient.length === ambientLimit &&
         (revertedWorld

@@ -5,11 +5,6 @@
 (() => {
   "use strict";
   const UI = () => window.UI || {};
-  const fmtGb = (bytes) => {
-    const n = Number(bytes || 0);
-    if (!n) return "";
-    return `${(n / (1024 ** 3)).toFixed(n > 10 * 1024 ** 3 ? 0 : 1)} GB`;
-  };
   // ── download-center guidance data ────────────────────────────────────────
   // Exact sizes come from the host RPCs when they expose one (llamaModelOverview
   // catalog + integrationsList manifests). These constants are only fallbacks for
@@ -48,9 +43,9 @@
     snapshot?.runtime?.managedLlamaCppInstalled === true ||
     snapshot?.runtime?.llamaServerInstalled === true;
   const embeddingInstalled = (snapshot) => snapshot?.runtime?.embeddingInstalled === true;
-const semanticEmbeddingActive = (snapshot) =>
-  snapshot?.embeddingState?.resolved?.healthy === true ||
-  (snapshot?.embeddingState?.models || []).some((choice) => choice.recognized === true && choice.healthy === true);
+  const semanticEmbeddingActive = (snapshot) =>
+    snapshot?.embeddingState?.resolved?.healthy === true ||
+    (snapshot?.embeddingState?.models || []).some((choice) => choice.recognized === true && choice.healthy === true);
   const runtimeDownloadBytes = (snapshot) => {
     const manifest = integrationFor(snapshot, "llama.cpp");
     const reported = Number(manifest?.sizeBytes || 0);
@@ -87,8 +82,23 @@ const semanticEmbeddingActive = (snapshot) =>
   let panel = null;
   let busy = false;
   let state = null;
+  let activeSection = "";
+  let previousFocus;
+  let setupTimer;
+  let profileSelection;
+  let modelSearch = "";
   const onModelKey = event => {
-    if (overlay && event.key === "Escape") close();
+    if (!overlay || document.querySelector("#dialogRoot .dialog")) return;
+    if (event.key === "Escape") { event.preventDefault(); close(); }
+    if (event.key !== "Tab") return;
+    const items = Array.from(panel.querySelectorAll("button:not(:disabled),input:not(:disabled),summary"))
+      .filter(node => node.getClientRects().length);
+    if (!items.length) return;
+    const edge = event.shiftKey ? items[0] : items.at(-1);
+    if (!panel.contains(document.activeElement) || document.activeElement === edge) {
+      event.preventDefault();
+      (event.shiftKey ? items.at(-1) : items[0]).focus();
+    }
   };
   let selectedClasped = "";
   let releaseMeter, releaseRunState;
@@ -99,105 +109,11 @@ const semanticEmbeddingActive = (snapshot) =>
   let lastError = "";
 
 
-  function ensureCss() {
-    if (document.getElementById("clasp-model-manager-css")) return;
-    const style = document.createElement("style");
-    style.id = "clasp-model-manager-css";
-    style.textContent = `
-.mm-overlay{position:fixed;inset:0;z-index:10000;background:rgba(8,8,10,.72);backdrop-filter:blur(4px);display:flex;align-items:stretch;justify-content:center;padding:28px;box-sizing:border-box}
-.mm-panel{width:min(1040px,100%);max-height:100%;overflow:auto;background:#111215;color:#f1f1ee;border:1px solid #4a4b4f;box-shadow:12px 12px 0 rgba(0,0,0,.45);font-family:'IBM Plex Mono',ui-monospace,monospace;display:flex;flex-direction:column;color-scheme:dark;scrollbar-color:#555 #111}
-.mm-head{position:sticky;top:0;z-index:2;display:flex;align-items:center;gap:12px;justify-content:space-between;padding:14px 18px;border-bottom:1px solid #3a3b3f;background:#16171a}
-.mm-title{font:800 16px/1.1 'Archivo Black',sans-serif;letter-spacing:.04em;color:#f5f5f0}
-.mm-sub{color:#b9b9b2;font-size:11px;margin-top:3px}
-.mm-close{border:1px solid #666;background:transparent;color:#f5f5f0;padding:6px 10px;cursor:pointer;font:inherit}
-.mm-body{padding:16px 18px 24px}
-.mm-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(270px,1fr));gap:12px}
-.mm-card{border:1px solid #3a3b3f;padding:12px;background:#18191d}
-.mm-card h3{margin:0 0 8px;font:800 11px/1.2 'Archivo Black',sans-serif;letter-spacing:.08em;text-transform:uppercase;color:#f0f0e8}
-.mm-row{display:flex;gap:10px;align-items:center;justify-content:space-between;padding:7px 0;border-top:1px dashed rgba(255,255,255,.14);font-size:12px;color:#e9e9e2}
-.mm-row:first-of-type{border-top:0}
-.mm-name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#f4f4ec}
-.mm-meta{font-size:10px;color:#a9aaa4;margin-top:2px;white-space:normal;word-break:break-all}
-.mm-badge{font:700 9px/1 'IBM Plex Mono',monospace;border:1px solid currentColor;padding:3px 5px;white-space:nowrap;color:#cfd0c8}
-.mm-badge.hot{color:#d8ff00;background:rgba(216,255,0,.1)}
-.mm-badge.ok{color:#8af58a}
-.mm-badge.warn{color:#ffb45e}
-.mm-btn{border:1px solid #666;background:#1d1e22;color:#f1f1ea;font:inherit;font-size:11px;padding:5px 8px;cursor:pointer;white-space:nowrap}
-.mm-btn:hover{border-color:#d8ff00;color:#d8ff00}
-.mm-btn.primary{border-color:#d8ff00;color:#111;background:#d8ff00;font-weight:700}
-.mm-btn:disabled{opacity:.35;cursor:not-allowed}
-.mm-toolbar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:12px 0}
-.mm-input{background:#0c0d10;border:1px solid #55565b;color:#f1f1ea;font:inherit;font-size:11px;padding:6px 8px;min-width:220px;flex:1 1 260px}
-.mm-note{font-size:11px;color:#b9bab2;line-height:1.5}
-.mm-progress{font-size:11px;color:#d8ff00;min-height:16px;margin-top:8px}
-.mm-empty{font-size:11px;color:#a4a59e;padding:6px 0}
-.mm-section-title{font:800 12px/1.2 'Archivo Black',sans-serif;letter-spacing:.08em;text-transform:uppercase;margin:18px 0 6px;border-bottom:1px solid #3a3b3f;padding-bottom:6px;color:#f0f0e8}
-.mm-top{border-color:#d8ff00;background:linear-gradient(135deg,rgba(216,255,0,.1),#18191d 60%)}
-.mm-top .mm-name{font-weight:700;font-size:14px;white-space:normal;line-height:1.35}
-.mm-clasped-head{display:flex;justify-content:space-between;align-items:baseline;gap:6px;flex-wrap:wrap}
-.mm-clasped-head .mm-note{font-size:11px;color:#d3d4c9}
-.mm-profiles{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:7px;margin:12px 0}
-.mm-profile{min-width:0;display:grid;gap:5px;border:1px solid #444740;color:#f6f5ee;background:#101114;padding:10px 12px;font:inherit;text-align:left;cursor:pointer}
-.mm-profile:hover{border-color:#9c9f96}
-.mm-profile[aria-pressed=true]{border-color:#d8ff00;box-shadow:inset 3px 0 #d8ff00;background:#202416}
-.mm-profile:focus-visible{outline:2px solid #fff;outline-offset:1px}
-.mm-profile:disabled{opacity:.55;cursor:default}
-.mm-profile-row{display:flex;justify-content:space-between;align-items:baseline;flex-wrap:wrap;gap:4px 8px;line-height:1.25}
-.mm-profile .mm-cap{font-size:11px;font-weight:700;color:#e3e3dc}
-.mm-profile .mm-cap.images{color:#95ddee}
-.mm-profile .mm-name{font-size:13px;overflow-wrap:anywhere}
-.mm-profile .mm-badge{font-size:10px}
-.mm-ctx{font-size:11px;color:#cccdc5;font-variant-numeric:tabular-nums}
-.mm-ctx.over{color:#ffb45e}
-.mm-ctx-track{height:3px;background:#383a35}
-.mm-ctx-track span{height:100%;display:block;background:#cafd00}
-.mm-ctx.over + .mm-ctx-track span{background:#ffb45e}
-.mm-profile-speed{display:flex;align-items:baseline;gap:4px 8px;flex-wrap:wrap;font-size:11px;color:#dcddd4}
-.mm-profile-speed b{font-size:15px;letter-spacing:-.03em;color:#f6f5ee}
-.mm-speed-win{color:#d8ff00;font-size:10px;font-weight:bold}
-.mm-clasped summary{cursor:pointer;color:#cecec8;line-height:1.55}
-.mm-clasped details{margin-top:5px}
-.mm-clasped details[open] summary{color:#d8ff00}
-.mm-clasped .mm-meta{font-size:11px;word-break:normal;line-height:1.5;color:#dadad3}
-.mm-clasped .mm-toolbar{margin:8px 0}
-.mm-clasped .mm-btn{padding:7px 12px}
-@media(max-width:720px){.mm-profiles{grid-template-columns:1fr}.mm-profile{gap:4px;padding:8px 10px}.mm-clasped .mm-btn{white-space:normal;flex:auto}}
-.mm-setup{border:1px solid #d8ff00;background:linear-gradient(135deg,rgba(216,255,0,.16),#18191d 62%);padding:14px 16px;margin:0 0 16px}
-.mm-setup h3{margin:0 0 4px;font:800 13px/1.2 'Archivo Black',sans-serif;letter-spacing:.08em;text-transform:uppercase;color:#f5f5f0}
-.mm-setup ol{margin:10px 0 8px;padding-left:20px;font-size:12px;line-height:1.65;color:#ecece4}
-.mm-setup li{margin:0 0 3px}
-.mm-setup .mm-actions-row{margin-top:10px}
-.mm-alert{border:1px solid #ff6b6b;background:rgba(255,107,107,.08);color:#ffbcbc;font-size:11px;line-height:1.5;padding:8px 10px;margin:8px 0;white-space:pre-wrap;word-break:break-word}
-.mm-dl{border:1px solid #3a3b3f;background:#18191d;margin:0 0 12px}
-.mm-dl-head{padding:10px 12px;border-bottom:1px solid #3a3b3f;display:flex;gap:10px;align-items:baseline;justify-content:space-between;flex-wrap:wrap}
-.mm-dl-head .mm-name{font:800 11px/1.2 'Archivo Black',sans-serif;letter-spacing:.08em;text-transform:uppercase;white-space:normal}
-.mm-dl-row{display:flex;gap:12px;align-items:flex-start;justify-content:space-between;padding:11px 12px;border-top:1px dashed rgba(255,255,255,.14);flex-wrap:wrap}
-.mm-dl-row:first-of-type{border-top:0}
-.mm-dl-main{flex:1 1 240px;min-width:0}
-.mm-dl-side{display:flex;gap:8px;align-items:center;flex-wrap:wrap;justify-content:flex-end}
-.mm-size{font:700 11px/1 'IBM Plex Mono',monospace;color:#d8ff00;white-space:nowrap}
-.mm-dl-note{font-size:10px;color:#a9aaa4;margin-top:4px;line-height:1.5}
-.mm-actions-row{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:6px}
-.mm-linkish{background:none;border:0;color:#d8ff00;font:inherit;font-size:11px;text-decoration:underline;cursor:pointer;padding:0}
-.mm-linkish:hover{color:#f5f5f0}
-.mm-details{margin-top:6px}
-.mm-details summary{cursor:pointer;font-size:11px;color:#cfd0c8}
-.mm-details[open] summary{color:#d8ff00}
-.mm-token-row{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:8px}
-.mm-token-row .mm-input{flex:1 1 240px}
-.mm-token-row .mm-btn{flex:0 0 auto}
-.mm-hf-list{margin:8px 0 0;padding-left:18px;font-size:11px;line-height:1.6;color:#d7d7ce}
-.mm-hf-list li{margin:0 0 3px}
-.mm-pill{font:700 9px/1 'IBM Plex Mono',monospace;border:1px solid currentColor;padding:3px 5px;white-space:nowrap;color:#cfd0c8}
-.mm-pill.ok{color:#8af58a}
-.mm-pill.warn{color:#ffb45e}
-.mm-pill.hot{color:#d8ff00;background:rgba(216,255,0,.1)}
-@media(max-width:640px){.mm-overlay{padding:0}.mm-panel{border:0;box-shadow:none}.mm-body{padding:12px}.mm-dl-side{justify-content:flex-start}}
-`;
-    document.head.appendChild(style);
-  }
-
   function close() {
+    window.clearTimeout(setupTimer);
+    activeSection = modelSearch = "";
+    profileSelection = null;
+    if(!busy)state=null;
     releaseMeter?.();
     releaseRunState?.();
     releaseMeter=releaseRunState=undefined;
@@ -206,31 +122,23 @@ const semanticEmbeddingActive = (snapshot) =>
     if (overlay) overlay.remove();
     overlay = null;
     panel = null;
-    if (busyTimer) {
-      window.clearInterval(busyTimer);
-      busyTimer = null;
-    }
-    busy = false;
-    busyLabel = "";
+    if (previousFocus?.isConnected) previousFocus.focus();
+    previousFocus=undefined;
+    // A long download can finish while the dialog is closed. Retain the
+    // operation lock so reopening it cannot request another copy.
+    window.clearInterval(busyTimer);
+    busyTimer = null;
     lastError = "";
   }
 
   function paintProgress() {
     if (!panel) return;
-    const loading = panel.querySelector("[data-clasped-progress]");
-    if (loading) {
-      loading.hidden = !busy;
-      if (busy) loading.textContent = busyLabel + " · " + Math.floor((Date.now() - busySince) / 1000) + "s";
-    }
     const progress = panel.querySelector(".mm-progress");
     if (!progress) return;
-    if (busy) {
-      const seconds = Math.max(0, Math.round((Date.now() - busySince) / 1000));
-      progress.textContent =
-        `${busyLabel || "Working"} · ${seconds}s elapsed — keep CLASP open; large model downloads can take a long time.`;
-    } else {
-      progress.textContent = lastError ? `ERROR · ${lastError}` : "";
-    }
+    progress.hidden = !busy && !lastError;
+    progress.classList.toggle("mm-alert",!!lastError);
+    const seconds = Math.max(0, Math.round((Date.now() - busySince) / 1000));
+    progress.textContent = busy ? (busyLabel || "Working")+" · "+seconds+"s" : lastError;
   }
 
   function setBusy(next, label, errorMessage) {
@@ -248,60 +156,70 @@ const semanticEmbeddingActive = (snapshot) =>
       }
       if (errorMessage) lastError = String(errorMessage);
     }
-    if (!panel) return;
-    panel.querySelectorAll("button[data-mm-action]").forEach((button) => {
-      if (!button.dataset.mmWasDisabled) {
-        button.dataset.mmWasDisabled = button.disabled ? "1" : "0";
-        if (next) button.disabled = true;
-      }
-      if (!next) {
-        button.disabled = button.dataset.mmWasDisabled === "1";
-        delete button.dataset.mmWasDisabled;
+    if (!panel) { if(!next)state=null; return; }
+    lockActions(next);
+    paintProgress();
+    if (!next && errorMessage) render();
+  }
+
+  function lockActions(locked) {
+    panel.querySelectorAll("[data-mm-action]").forEach((control) => {
+      if (locked && !control.dataset.mmWasDisabled) {
+        control.dataset.mmWasDisabled = control.disabled ? "1" : "0";
+        control.disabled = true;
+      } else if (!locked && control.dataset.mmWasDisabled) {
+        control.disabled = control.dataset.mmWasDisabled === "1";
+        delete control.dataset.mmWasDisabled;
       }
     });
-    paintProgress();
-    // A failed action leaves the error in the download-center banner as well as
-    // the progress line, so it cannot be missed or overwritten by a re-render.
-    if (!next && errorMessage) render();
   }
 
   function modelRow(row, kind) {
     const { el } = UI();
-    const name = el("div", { class: "mm-name", title: row.path || row.label || row.filename || "" },
-      el("div", {}, row.label && kind === "recommended" ? row.label : (row.filename || row.label || "model")),
-      el("div", { class: "mm-meta" },
-        [
-          kind === "installed" ? (row.relPath || row.path || "") : (row.hfRepo ? `${row.hfRepo} / ${row.filename}` : row.filename || ""),
-          fmtGb(row.sizeBytes),
-          kind === "installed" && row.vision ? "VISION" : "",
-          kind === "recommended" && row.vision ? "VISION" : "",
-        ].filter(Boolean).join(" · ")));
-    const badges = el("div", { style: "display:flex;gap:5px;align-items:center;flex-shrink:0" });
-    if (kind === "recommended" && row.topPick) badges.append(el("span", { class: "mm-badge hot" }, "TOP PICK"));
-    else if (kind === "recommended" && row.recommended) badges.append(el("span", { class: "mm-badge hot" }, "RECOMMENDED"));
-    if (kind === "installed" && row.current) badges.append(el("span", { class: "mm-badge ok" }, "CURRENT"));
-    if (kind === "installed" && state?.topPick?.filename === row.filename) badges.append(el("span", { class: "mm-badge hot" }, "TOP PICK"));
-    if (kind === "installed" && row.quick) badges.append(el("span", { class: "mm-badge" }, "QUICK"));
-    if (kind === "installed" && row.external) badges.append(el("span", { class: "mm-badge warn" }, "OUTSIDE FOLDER"));
-    if (kind === "recommended" && row.installed) badges.append(el("span", { class: "mm-badge ok" }, "INSTALLED"));
-    let action = null;
-    if (kind === "recommended" && !row.installed) {
-      action = el("button", {
-        class: "mm-btn primary",
-        type: "button",
-        "data-mm-action": "download",
-        title: `Download ${row.filename} from Hugging Face into the LM Studio folder layout`,
-        onClick: () => void downloadCatalog(row),
-      }, "DOWNLOAD");
-    }
-    return el("div", { class: "mm-row" }, name, badges, ...(action ? [action] : []));
+    const installed = kind === "installed";
+    const projector = topPickProjectorBytes(row);
+    const size = row.sizeBytes ? fmtSize(Number(row.sizeBytes) + projector) : "Size unknown";
+    const title = installed ? row.filename : row.label || row.filename;
+    const meta = [
+      row.vision ? "Text + images" : "Text only",
+      row.suggestedCtx ? Number(row.suggestedCtx).toLocaleString("en-US")+" suggested context" : "",
+      installed ? row.relPath || row.path : row.hfRepo,
+      !installed && row.mmprojFilename ? (projector ? "Includes projector" : "Plus projector") : ""
+    ].filter(Boolean).join(" · ");
+    const control = installed
+      ? el("button",{class:"mm-btn",type:"button","data-mm-action":"select",
+        disabled:!!state.clasped?.selected || !!state.clasped?.running || !runtimeInstalled(state),
+        onClick:()=>void useLocalModel(row)}, "Select")
+      : el("button",{class:"mm-btn",type:"button","data-mm-action":"download",
+        disabled:!!state.clasped?.selected || !!state.clasped?.running,
+        title:"Download "+row.filename+" from Hugging Face",onClick:()=>void downloadCatalog(row)},"Download…");
+    return el("div", { class:"mm-row mm-gguf" },
+      el("div", { class:"mm-name",title:row.path || row.filename }, title,
+        el("div",{class:"mm-meta"},meta)),
+      el("div",{class:"mm-actions-row"},
+        row.current ? statusPill("CURRENT","ok") : "",
+        row.quick ? statusPill("QUICK") : "",
+        row.external ? statusPill("EXTERNAL","warn") : "",
+        row.topPick ? statusPill("TOP PICK","hot") : "",
+        el("span",{class:"mm-size"},size),control));
   }
 
-  // ── install essentials / download center ─────────────────────────────────
-  // One row per artifact a normal installer user needs, with the existing RPC
-  // actions behind it. Sizes prefer host data (catalog sizeBytes /
-  // integrationsList manifest sizeBytes); the pinned-build constants above are
-  // only a fallback for artifacts the build does not size.
+  async function useLocalModel(row) {
+    if (busy || !row.path || !window.confirm("Use "+row.filename+" with llama.cpp?\n\nThis changes your saved provider and tunes this file for this PC.")) return;
+    await runUiAction("Selecting "+row.filename, "llama.cpp", async () => {
+      const {rpc,notify}=UI();
+      const tuned=await rpc("llamaAutoTune",{modelPath:row.path,force:true});
+      if (tuned?.ok===false) throw Error(tuned.message || "Auto-tune failed");
+      await rpc("saveConfig",{provider:{provider:"llamacpp",model:row.filename,
+        contextWindow:tuned.llama.contextSize, useServerDefaults:false,
+        toolMode:tuned.profile?.toolMode,vision:!!tuned.llama.mmprojPath && tuned.llama.visionMmproj!==false}});
+      await window.ClaspApp?.refreshChrome?.();
+      await refreshStateQuiet();
+      render();
+      notify?.("Selected "+row.filename,{tone:"ok",title:"llama.cpp"});
+    });
+  }
+
   function openExternalUrl(url) {
     UI().rpc("openExternal", { url }).catch((error) => {
       UI().notify?.(error?.message || String(error), { tone: "error", title: "OPEN LINK" });
@@ -351,80 +269,10 @@ const semanticEmbeddingActive = (snapshot) =>
     }
   }
 
-  /** Re-read the same three host views load() uses, without touching busy state. */
+  /** Refresh without changing the operation lock. */
   async function refreshStateQuiet() {
     state = await fetchOverview();
     return state;
-  }
-
-  function setupBanner() {
-    const { el } = UI();
-    return el("div", { class: "mm-setup", role: "region", "aria-label": "Installer setup checklist" },
-      el("h3", {}, "START HERE · INSTALLER SETUP"),
-      el("p", { class: "mm-note", style: "margin:0" },
-        "CLASP was started with --setup=downloads and opened the download center for you. Work down this list; each item is also reachable later from MODELS in the top bar, and nothing here blocks normal app use."),
-      el("ol", {},
-        el("li", {}, "Install the llama.cpp runtime (small managed engine)."),
-        el("li", {}, "Semantic retrieval: your configured embedding backend is used; install the optional local Qwen3 embedding (~639 MB) only if you want it fully offline."),
-        el("li", {}, "Download the recommended Qwen4 GGUF — the model that does the work."),
-        el("li", {}, "Optional: add a Hugging Face READ token only for gated repositories."),
-        el("li", {}, "Optional: the NInfer boost packs are large and are never downloaded automatically; see the explanation below.")),
-      el("div", { class: "mm-actions-row" },
-        actionButton("INSTALL ESSENTIALS", () => void installEssentials()),
-        el("button", { class: "mm-btn", type: "button", onClick: close }, "CLOSE AND USE THE APP"),
-        el("button", { class: "mm-btn", type: "button", "data-mm-action": "refresh", onClick: () => void load(true) }, "REFRESH")));
-  }
-
-  async function installEssentials() {
-    if (busy || !state) return;
-    const top = state.topPick;
-    const topInstalled = !!(top && state.catalog?.find((row) => row.id === top.id)?.installed);
-    const steps = [];
-    if (!runtimeInstalled(state)) steps.push("llama.cpp runtime");
-    if (!semanticEmbeddingActive(state)) steps.push("embedding model");
-    if (top && !topInstalled) steps.push(`recommended model (${fmtSize(top.sizeBytes)})`);
-    if (!steps.length) {
-      UI().notify?.("Essentials are already installed.", { tone: "ok", title: "MODELS" });
-      return;
-    }
-    const proceed = window.confirm(
-      `Install the missing essentials now?\n\n• ${steps.join("\n• ")}\n\nDownloads can take a long time; you can keep using the app while they run.`,
-    );
-    if (!proceed) return;
-    setBusy(true, "Installing essentials…");
-    let failure = "";
-    try {
-      if (!runtimeInstalled(state)) {
-        const installed = await UI().rpc("llamaInstall");
-        if (!installed?.ok) throw new Error(installed?.message || "llama.cpp install failed");
-        await refreshStateQuiet();
-        render();
-      }
-      if (!semanticEmbeddingActive(state)) {
-        await UI().rpc("integrationInstall", { id: "qwen3-embedding-0.6b-q8" });
-        await refreshStateQuiet();
-        render();
-      }
-      const currentTop = state.topPick;
-      const alreadyInstalled = !!(currentTop && state.catalog?.find((row) => row.id === currentTop.id)?.installed);
-      if (currentTop && !alreadyInstalled) {
-        const downloaded = await UI().rpc("llamaDownloadModel", {
-          repo: currentTop.hfRepo,
-          filename: currentTop.filename,
-          catalogId: currentTop.id,
-        });
-        if (!downloaded?.ok) throw new Error(downloaded?.message || "model download failed");
-      }
-      await refreshStateQuiet();
-      render();
-      UI().notify?.("Essentials installed.", { tone: "ok", title: "MODELS" });
-    } catch (error) {
-      failure = String(error?.message || error || "install failed");
-      render();
-      UI().notify?.(failure, { tone: "error", title: "MODELS" });
-    } finally {
-      setBusy(false, "", failure);
-    }
   }
 
   async function refreshNinferStatus() {
@@ -458,100 +306,52 @@ const semanticEmbeddingActive = (snapshot) =>
     }
   }
 
-  function downloadCenterCard() {
-    const { el } = UI();
-    const top = state.topPick;
-    const topInstalled = !!(top && state.catalog?.find((row) => row.id === top.id)?.installed);
-    const runtimeReady = runtimeInstalled(state);
-    const embeddingReady = embeddingInstalled(state);
-  const semanticActive = semanticEmbeddingActive(state);
-  const semanticLabel = state.embeddingState?.resolved?.label || "";
-    const runtimeBytes = runtimeDownloadBytes(state);
-    const embeddingBytes = embeddingDownloadBytes(state);
-    const projectorBytes = top ? topPickProjectorBytes(top) : 0;
-    const runtimeVersion = state.runtime?.managedLlamaCppVersion || "";
-    const loopPath = String(state.ninfer?.config?.loopAdapterPath || "").trim();
-    const loopPasses = Number(state.ninfer?.config?.loopPasses || 0);
-    const modelsNeeded = topInstalled ? 0 : Number(top?.sizeBytes || 0) + projectorBytes;
-    const dataNeeded = (runtimeReady ? 0 : runtimeBytes) + (embeddingReady ? 0 : embeddingBytes);
-    const readyCount = [runtimeReady, embeddingReady, topInstalled].filter(Boolean).length;
-    const diskText = modelsNeeded || dataNeeded
-      ? `Disk for essentials: ${modelsNeeded ? `≈ ${fmtSize(modelsNeeded)} free in ${state.modelsDir || "the models folder"}` : ""}` +
-        `${modelsNeeded && dataNeeded ? " + " : ""}` +
-        `${dataNeeded ? `≈ ${fmtSize(dataNeeded)} in the CLASP data folder` : ""}. ` +
-        "Sizes are the pinned-build downloads; the runtime expands on disk and auto-tune measures the real fit."
-      : "Essentials are installed — no essential downloads remain.";
-    const rows = [
+  function engineCard() {
+    const ready=runtimeInstalled(state), runtime=state.runtime || {};
+    const version=runtime.managedLlamaCppVersion;
+    return downloadRow({
+      title:"llama.cpp engine", meta:ready ?
+        [version, runtime.configuredServerBinary || "Local GGUF inference"].filter(Boolean).join(" · ") :
+        "Install this engine to run GGUF models on this PC.",
+      size:ready ? "" : fmtSize(runtimeDownloadBytes(state)),
+      status:ready ? "Detected" : "Required for GGUF", statusTone:ready?"ok":"",
+      actions:ready ? [] : [actionButton("Install engine",()=>void installRuntime())],
+    });
+  }
+
+  function embeddingDownload() {
+    const ready=embeddingInstalled(state), online=semanticEmbeddingActive(state);
+    return downloadRow({
+      title:"Qwen3 Embedding 0.6B", meta:"Optional local search for files and capsules",
+      status:ready ? (state.runtime?.embeddingHealthy ? "Healthy" : "Installed") : online?"Optional":"Available",
+      statusTone:ready?"ok":"",size:ready?"":fmtSize(embeddingDownloadBytes(state)),
+      actions:ready?[]:[actionButton("Install embedding",()=>void installEmbedding())],
+    });
+  }
+
+  function ninferDownloads() {
+    const {el}=UI();
+    const loopPath=state.ninfer?.config?.loopAdapterPath;
+    return el("div", {class:"mm-card"},
       downloadRow({
-        title: "llama.cpp runtime (managed)",
-        meta: `Managed llama-server engine${runtimeVersion ? ` · ${runtimeVersion}` : ""}`,
-        size: runtimeReady ? "" : runtimeBytes ? `≈ ${fmtSize(runtimeBytes)} download` : "size not reported",
-        status: runtimeReady ? (state.runtime?.managedLlamaCppHealthy ? "INSTALLED · HEALTHY" : "INSTALLED") : "MISSING",
-        statusTone: runtimeReady ? "ok" : "warn",
-        note: runtimeReady
-          ? "Used for local GGUF models, embeddings, and helper services."
-          : "Install this first: local models, embeddings, and helper services run on it.",
-        actions: runtimeReady ? [] : [actionButton("INSTALL RUNTIME", () => void installRuntime())],
+        title:"Base + Engram example packs",
+        meta:"Heretic V2 + Engram IQ4_NL",
+        size:fmtSize(FALLBACK_SIZES.ninferBase)+" + "+fmtSize(FALLBACK_SIZES.ninferEngram),
+        note:"For standalone NInfer, choose the paths to your own files in Setup.",
       }),
       downloadRow({
-        title: "Local embedding model (managed)",
-        meta: "Qwen3-Embedding 0.6B Q8 · offline semantic memory + file search",
-        size: embeddingReady ? "" : `≈ ${fmtSize(embeddingBytes)}`,
-        status: embeddingReady ? (state.runtime?.embeddingHealthy ? "INSTALLED · HEALTHY" : "INSTALLED") : semanticActive ? "OPTIONAL" : "MISSING",
-        statusTone: embeddingReady ? "ok" : semanticActive ? "" : "warn",
-        note: embeddingReady
-          ? "Local embedding retrieval is ready."
-          : semanticActive
-            ? `Semantic retrieval is already active via ${semanticLabel || "the configured embedding provider"}; install this only for offline/local use.`
-            : "No embedding backend is active; install this or configure an embedding provider for semantic memory and search.",
-        actions: embeddingReady ? [] : [actionButton(semanticActive ? "INSTALL LOCAL" : "INSTALL EMBEDDING", () => void installEmbedding())],
-      }),
-      downloadRow({
-        title: "Recommended GGUF model · Qwen4 top pick",
-        meta: top ? `${top.hfRepo} / ${top.filename}` : "No top pick in this build",
-        size: top
-          ? `${top.sizeBytes ? fmtSize(top.sizeBytes) : "size not reported"}${projectorBytes ? ` + ${fmtSize(projectorBytes)} vision projector` : ""}`
-          : "",
-        status: top ? (topInstalled ? "INSTALLED" : "MISSING") : "UNAVAILABLE",
-        statusTone: top ? (topInstalled ? "ok" : "warn") : "warn",
-        note: "Coding/research model with vision projector; hardware auto-tune picks the final -c/-ngl for this machine. Large download.",
-        actions: top && !topInstalled ? [actionButton(`DOWNLOAD · ${fmtSize(top.sizeBytes)}`, () => void downloadCatalog(top))] : [],
-      }),
-      downloadRow({
-        title: "NInfer loop adapter (optional, small)",
-        meta: "MIT · WaveCut Looped-Qwen4-35B-A3B adapter",
-        size: `≈ ${fmtSize(FALLBACK_SIZES.loopAdapter)}`,
-        status: loopPath ? (loopPasses > 1 ? `CONFIGURED · ×${loopPasses}` : "CONFIGURED") : "OPTIONAL · NOT SET",
-        statusTone: loopPath ? "ok" : "",
-        note: "Adds recurrent depth to the NInfer boost server. CLASP never auto-downloads it: get the .ninfer adapter from Hugging Face, then choose the file with SET UP LOOP. Restart NInfer to apply.",
-        actions: [
-          ...(window.UI && typeof window.UI.ninferQuickDialog === "function"
-            ? [actionButton("SET UP LOOP", () => void openLoopAdapterSetup(), { primary: false })]
-            : []),
-          actionButton("GET ADAPTER ↗", () => openExternalUrl(HF_ADAPTER_URL), { primary: false }),
-        ],
-      }),
-      downloadRow({
-        title: "NInfer base + Engram packs (large, optional)",
-        meta: "Qwen4-35B-A3B Heretic V2 pack + Engram IQ4_NL · paths come from your NInfer settings",
-        size: `≈ ${fmtSize(FALLBACK_SIZES.ninferBase)} + ${fmtSize(FALLBACK_SIZES.ninferEngram)}`,
-        status: state.ninfer?.installed ? (state.ninfer?.healthy ? "RUNTIME RUNNING" : "RUNTIME INSTALLED") : "NOT CONFIGURED",
-        statusTone: state.ninfer?.installed ? "ok" : "",
-        note: "Never downloaded automatically. These packs are tens of gigabytes and machine-specific: install them once, point NInfer at the paths in SETUP, then use NINFER BOOST below.",
-        actions: [actionButton("NINFER STATUS", () => void refreshNinferStatus(), { primary: false })],
-      }),
-    ];
-    return el("div", { class: "mm-dl" },
-      el("div", { class: "mm-dl-head" },
-        el("div", { class: "mm-name" }, `INSTALL ESSENTIALS · ${readyCount}/3 READY`),
-        el("div", { class: "mm-note", style: "margin:0" }, diskText)),
-      lastError ? el("div", { class: "mm-alert" }, lastError) : "",
-      ...rows,
-      el("details", { class: "mm-details" },
-        el("summary", {}, "Why are the large NInfer packs not one-click downloads?"),
-        el("p", { class: "mm-dl-note", style: "margin:6px 0 0" },
-          "The NInfer base and Engram packs are tens of gigabytes and are provisioned outside the model catalog (their paths live in SETUP → NInfer). Auto-downloading them would commit that disk space without consent, so CLASP only explains and verifies them here. The small loop adapter is separate: its size and license are shown, but it stays a manual download because it is optional.")),
-      el("div", { class: "mm-progress", "aria-live": "polite" }));
+        title:"Optional loop adapter",
+        meta:"WaveCut Looped-Qwen4-35B-A3B · MIT",
+        size:fmtSize(FALLBACK_SIZES.loopAdapter),
+        status:loopPath ? "Configured" : "Optional",statusTone:loopPath?"ok":"",
+        note:"Choose the adapter file in Loop settings and restart NInfer to apply.",
+        actions:[
+          ...(typeof UI().ninferQuickDialog==="function" ?
+            [actionButton("Loop settings",()=>void openLoopAdapterSetup(),{primary:false})]:[]),
+          actionButton("Get adapter ↗",()=>openExternalUrl(HF_ADAPTER_URL),{primary:false})
+        ]
+      })
+    );
   }
 
   function hfAccessCard() {
@@ -611,36 +411,185 @@ const semanticEmbeddingActive = (snapshot) =>
   }
 
   function profileCard() {
-    const { el } = UI();
-    const runtimeReady = runtimeInstalled(state);
-    const embeddingReady = embeddingInstalled(state);
-    return el("div", { class: "mm-card" },
-      el("h3", {}, "PORTABLE PROFILE"),
-      el("p", { class: "mm-note", style: "margin:0" },
-        "Portable profile = installed model list + Hugging Face sources + mmproj + quick picks + model settings. It contains NO HF token or provider API keys. Import it on another computer, paste a READ token there, and CLASP downloads missing files into the models folder. Hardware tuning is re-evaluated locally."),
-      el("div", { class: "mm-toolbar", style: "margin:8px 0" },
-        el("label", { class: "mm-note", style: "display:flex;gap:6px;align-items:center" },
-          el("input", { type: "checkbox", "data-mm-runtime": "1", checked: runtimeReady, disabled: runtimeReady }),
-          runtimeReady ? "llama.cpp detected" : "also install llama.cpp"),
-        el("label", { class: "mm-note", style: "display:flex;gap:6px;align-items:center" },
-          el("input", { type: "checkbox", "data-mm-embedding": "1", checked: embeddingReady, disabled: embeddingReady }),
-          embeddingReady ? "embedding detected" : "also install embedding"),
-        el("label", { class: "mm-note", style: "display:flex;gap:6px;align-items:center" },
-          el("input", { type: "checkbox", "data-mm-all": "1" }), "download every library model")),
-      el("div", { class: "mm-toolbar" },
-        el("button", { class: "mm-btn primary", type: "button", "data-mm-action": "export", onClick: () => void exportProfile() }, "EXPORT PORTABLE PROFILE"),
-        el("button", { class: "mm-btn", type: "button", "data-mm-action": "import", onClick: () => void importProfile() }, "IMPORT PROFILE"),
-        el("button", { class: "mm-btn", type: "button", "data-mm-action": "refresh", onClick: () => void load(true) }, "REFRESH")));
+    const {el}=UI();
+    const importButton=el("input",{type:"file",accept:".json,application/json",hidden:true,
+      "aria-label":"Select a portable CLASP profile","data-mm-file":"1",
+      onChange:()=>void previewProfile(importButton.files?.[0])});
+    const card=el("section",{class:"mm-card"},
+      el("h3",{},"Portable GGUF profile"),
+      el("p",{class:"mm-note"},"Move model references and quick picks to another PC. Exports exclude weights and credentials. Only import a profile from a trusted source."),
+      el("div",{class:"mm-toolbar"},importButton,
+        el("button",{type:"button",class:"mm-btn primary","data-mm-action":"import",onClick:()=>importButton.click()},"Choose profile…"),
+        el("button",{type:"button",class:"mm-btn","data-mm-action":"export",onClick:()=>void exportProfile()},"Export profile")));
+    const preview=profileSelection;
+    if (!preview) return card;
+    const {profile,selected}=preview;
+    const total=el("div",{class:"mm-note",role:"status"});
+    const submit=el("button",{class:"mm-btn primary",type:"button","data-mm-action":"import-selected",
+      onClick:()=>void importProfile()},"Import selected");
+    const modelList=el("div",{class:"mm-import-list"});
+    const update=()=>{
+      let size=0,unknown=false;
+      for(const row of preview.rows) if(selected.has(row.model.id)){
+        if(!row.installed){
+          if(!row.model.sizeBytes)unknown=true;
+          size+=Number(row.model.sizeBytes||0);
+        }
+        if(row.projector){
+          if(!topPickProjectorBytes(row.model))unknown=true;
+          size+=topPickProjectorBytes(row.model);
+        }
+      }
+      total.textContent=selected.size+" of "+profile.models.length+" chosen · "+
+        (size?fmtSize(size)+" in model downloads":"")+(unknown?(size?" + ":"")+"additional sizes unknown":size?"":"No model download");
+      submit.disabled=!selected.size;
+    };
+    for(const row of preview.rows){
+      const m=row.model;
+      const check=el("input",{type:"checkbox","data-mm-choice":m.id,"data-mm-action":"choose",
+        checked:selected.has(m.id), disabled:!row.available});
+      check.addEventListener("change",()=>{if(check.checked)selected.add(m.id);else selected.delete(m.id);update()});
+      modelList.append(el("label",{class:"mm-check"},check,
+        el("span",{},String(m.label||m.filename||m.id),
+          el("span",{class:"mm-meta"},row.installed?"Installed"+(row.projector?" · Fetch "+m.mmprojFilename+" from "+m.hfRepo:""):row.available?
+            [m.hfRepo,m.filename,m.mmprojFilename?"Includes "+m.mmprojFilename:"",fmtSize(m.sizeBytes)].filter(Boolean).join(" · "):
+            "Local file unavailable"))));
+    }
+    const addon=(key,label,size)=>el("label",{class:"mm-check"},
+      el("input",{type:"checkbox","data-mm-action":"choose",checked:preview[key],
+        onChange:e=>{preview[key]=e.target.checked}}),label+" · "+fmtSize(size));
+    card.append(el("h3",{},preview.file),modelList,
+      !runtimeInstalled(state)?addon("runtime","Also install llama.cpp",runtimeDownloadBytes(state)):"",
+      !embeddingInstalled(state)?addon("embedding","Also install local embedding",embeddingDownloadBytes(state)):"",
+      el("p",{class:"mm-note"},"Only selected entries are imported. Quick picks and the current GGUF selection may change."),total,
+      el("div",{class:"mm-toolbar"},submit,actionButton("Cancel",()=>{profileSelection=null;render()},{primary:false})));
+    update();
+    return card;
+  }
+
+  async function previewProfile(file) {
+    if (!file || busy) return;
+    const currentPanel=panel;
+    profileSelection=null;
+    try {
+      if(file.size>4*1024*1024)throw Error("Choose a portable JSON profile under 4 MB.");
+      const profile=JSON.parse(await file.text());
+      if(!panel || panel!==currentPanel) return;
+      if(profile?.kind!=="clasp-model-profile"||profile.schemaVersion!==1||!Array.isArray(profile.models))
+        throw Error("Choose a CLASP model profile JSON file.");
+      if(!profile.models.length || profile.models.length>1024)throw Error("Choose a profile with 1 to 1,024 entries.");
+      const rows=profile.models.map(model=>{
+        if(!model || typeof model.id!=="string" || !model.id ||
+          ["label","filename","hfRepo","mmprojFilename","relativePath"].some(k=>model[k]!=null && typeof model[k]!=="string") ||
+          (model.sizeBytes!=null && (!Number.isSafeInteger(model.sizeBytes)||model.sizeBytes<0)))
+          throw Error("This profile has an invalid model entry.");
+        const installed=model.filename && state.installed?.find(m=>!m.external && m.filename.toLowerCase()===model.filename.toLowerCase());
+        const available=!!(installed || (!model.localOnly && model.hfRepo && model.filename));
+        const projector=model.mmprojFilename && !model.localOnly && model.hfRepo &&
+          installed?.mmprojPath?.split(/[\\/]/).pop().toLowerCase()!==model.mmprojFilename.toLowerCase();
+        return {model,installed,available,projector};
+      });
+      if(new Set(rows.map(r=>r.model.id)).size!==rows.length)throw Error("This profile contains duplicate model IDs.");
+      profileSelection={profile,file:file.name,rows,selected:new Set()};
+      lastError="";
+    }catch(error){lastError=String(error.message||error)}
+    render();
+  }
+
+  const number = n => Number(n).toLocaleString("en-US");
+  const inputs = p => p.vision ? "Text + images" : "Text only";
+  const warmRate = p => p.speed?.warm && p.speed.warm.context===p.context ? p.speed.warm.output : 0;
+  const setupRunning = () => state?.clasped?.setup?.phase==="running";
+  const launchBlocked = () => setupRunning() || state?.clasped?.running || state?.clasped?.busy;
+
+  function scheduleSetupPoll() {
+    window.clearTimeout(setupTimer);
+    const target=panel;
+    if(!target || !setupRunning()) return;
+    setupTimer=window.setTimeout(async()=>{
+      if(panel!==target) return;
+      if(busy){scheduleSetupPoll();return}
+      const previous=state.clasped;
+      try{
+        const data=await UI().rpc("claspedStatus");
+        if(panel!==target || state?.clasped!==previous || busy) return;
+        state.clasped=data;
+        if(!setupRunning()){
+          if(data.setup?.phase==="complete"){
+            const pack=data.catalog?.find(row=>row.key===data.setup.key);
+            const added=data.profiles?.filter(row=>row.installed && pack?.profiles.includes(row.id));
+            selectedClasped=(added?.find(row=>row.vision)||added?.[0])?.id || selectedClasped;
+          }
+          render();
+        }else paintSetup();
+      }catch(error){
+        if(panel===target)paintSetup("Checking setup again… "+String(error.message||error));
+      }finally{if(panel===target)scheduleSetupPoll()}
+    },1000);
+  }
+
+  function paintSetup(override) {
+    const message=panel?.querySelector(".mm-transfer-message");
+    const job=state?.clasped?.setup;
+    if(!message || !job)return;
+    const label=state.clasped.catalog?.find(c=>c.key===job.key)?.label || job.key;
+    const display={running:"Setting up",complete:"Ready",cancelled:"Cancelled",failed:"Setup failed"};
+    const text=override || [display[job.phase],label,job.message].filter(Boolean).join(" · ");
+    if(message.textContent!==text)message.textContent=text;
+  }
+
+  async function setupClasped(key,mode) {
+    if(busy || (key && (launchBlocked() || state.clasped?.selected)))return;
+    await runUiAction(key?"Choose the model folder…":"Cancelling setup…","Clasped",async()=>{
+      const next=await UI().rpc(key?"claspedSetup":"claspedSetupCancel",key?{key,mode}:{});
+      if(!state)return;
+      if(next && !next.canceled && !next.cancelled)state.clasped=next;
+      render();
+    });
+  }
+
+  function claspedCatalog(data) {
+    const {el}=UI();
+    const available=data.catalog?.filter(entry=>!entry.installed)||[];
+    if(!data.bundled || !available.length)return "";
+    const section=el("section",{class:"mm-card mm-catalog","aria-label":"Available Clasped models"},
+      el("h3",{},"Available to install"),
+      el("p",{class:"mm-note"},"Download one model or verify files you already have. Sizes include adapters. Engine libraries may need extra space and internet access."));
+    if(data.selected)section.append(el("p",{class:"mm-note"},"Restore the saved provider above to set up another model."));
+    for(const entry of available){
+      const modes=(data.profiles||[]).filter(row=>entry.profiles.includes(row.id));
+      const button=(mode,text)=>el("button",{class:"mm-btn"+(mode==="download"?" mm-download":""),type:"button",
+        "data-mm-action":"clasped-"+mode,"data-key":entry.key,"aria-label":text+" "+entry.label,
+        disabled:launchBlocked() || !!data.selected,onClick:()=>void setupClasped(entry.key,mode)},text+"…");
+      const source=el("details",{class:"mm-details"},
+        el("summary",{},"Files and licenses"),
+        ...entry.sources.map(item=>el("div",{class:"mm-meta"},String(item.repo)+" · "+String(item.license),
+          /^https:\/\/huggingface\.co\//i.test(item.url)?
+            el("button",{class:"mm-linkish",type:"button",onClick:()=>openExternalUrl(item.url)},"View ↗"):"")));
+      section.append(el("div",{class:"mm-package","data-package":entry.key},
+        el("div",{},el("div",{class:"mm-pack-title"},entry.label),
+          ...modes.sort((a,b)=>Number(b.vision)-Number(a.vision)).map(row=>
+            el("div",{class:"mm-pack-mode"},el("span",{class:"mm-cap"+(row.vision?" images":"")},inputs(row)),
+              " · "+number(row.context)+" CTX"+
+              (warmRate(row)?" · ≈ "+number(warmRate(row))+" tok/s warm JS":
+                row.speed?" · ≈ "+number(row.speed.output)+" tok/s mixed"+(row.context===row.speed.context?"":" at "+number(row.speed.context)+" CTX"):""))),
+          modes.length>1?el("div",{class:"mm-note"},"Both modes share this download."):"",
+          source),
+        el("div",{class:"mm-pack-actions"},el("strong",{class:"mm-size",title:number(entry.bytes)+" bytes"},fmtSize(entry.bytes)),
+          button("import","Use files"),button("download","Download"))));
+    }
+    if(launchBlocked()&&!setupRunning())section.append(el("p",{class:"mm-note"},"Finish the current run or model change before starting setup."));
+    return section;
   }
 
   function claspedCard() {
     const { el, rpc, notify } = UI();
     const data = state.clasped;
-    if (!data || (!data.available && !data.selected)) return "";
-    const number = n => Number(n).toLocaleString("en-US");
-    const inputs = p => p.vision ? "Text + images" : "Text only";
-    const warmRate = p => p.speed?.warm && p.speed.warm.context===p.context ? p.speed.warm.output : 0;
-    const rows = [...data.profiles].sort((a,b)=>Number(b.installed)-Number(a.installed)||
+    if (!data || (!data.bundled && !data.available && !data.selected)) {
+      return el("div",{class:"mm-card mm-note"},state.claspedError ?
+        "Cannot read Clasped status. "+state.claspedError : "Clasped isn't available in this installation. Use a Windows build with Clasped included, or configure the standalone runtime and refresh.");
+    }
+    const rows = [...(data.profiles || [])].filter(p=>p.installed || !data.bundled).sort((a,b)=>Number(b.installed)-Number(a.installed)||
       warmRate(b)-warmRate(a)||(b.speed?.output||0)-(a.speed?.output||0)||b.context-a.context);
     // Keep both ways of using the same checkpoint together without sharing benchmarks.
     const visionIndex=rows.findIndex(row=>row.id==="qwen4-abliterated-vision");
@@ -651,14 +600,21 @@ const semanticEmbeddingActive = (snapshot) =>
     }
     const active = rows.find(row=>row.id===data.selected);
     const current = data.active || active;
-    const heading=el("div",{class:"mm-clasped-head"},el("h3", {}, "CLASPED / QWEN4 35B-A3B"));
-    const card = el("section", { class:"mm-card mm-top mm-clasped", "aria-label":"Clasped local runtime" },
-      heading,el("div", { class:"mm-name" }, data.selected
-        ? (data.disconnected ? "Disconnected · " : "Selected · ") + (active?.label || data.selected) +
+    const heading=el("div",{class:"mm-clasped-head"},
+      el("h2", {}, "Clasped"),
+      data.bundled?statusPill("INCLUDED","ok"):statusPill("STANDALONE"));
+    const card = el("section", { class:"mm-clasped", "aria-label":"Clasped local runtime" },
+      heading,el("p", { class:"mm-note" }, data.selected
+        ? (data.disconnected ? "Disconnected · " : "In use · ") + (active?.label || data.selected) +
           (current?.context ? "  /  "+inputs(current)+" · "+number(current.context)+" CTX" : "")
-        : "Choose a local model"));
+        : "Qwen4 35B-A3B · RTX 4090 benchmarks. Warm JS measures short code. Mixed includes varied tasks."));
     if (data.external) {
       card.append(el("p", {class:"mm-note"}, "This session belongs to the Clasped launcher. Use that window to manage the model."));
+      return card;
+    }
+    const catalog=claspedCatalog(data);
+    if(!rows.length){
+      card.append(catalog || el("div",{class:"mm-card mm-note"},"No models registered. Use Refresh after setup."));
       return card;
     }
     const grid=el("div",{class:"mm-profiles",role:"group","aria-label":"Clasped model"});
@@ -678,29 +634,27 @@ const semanticEmbeddingActive = (snapshot) =>
     const comparable=measured.filter(r=>warmRate(r)>0);
     const fastest=comparable.length>1 ? Math.max(...comparable.map(warmRate)) : 0;
     const leader=comparable.filter(r=>fastest>0&&warmRate(r)>=fastest*0.98);
-    const details=el("details",{class:"mm-note"},el("summary",{},"How speed was measured · RTX 4090"),
-      el("div",{},"Warm JS uses the same short JavaScript prompt after warm-up, reasoning off, 256 output tokens. Mixed runs include first requests and different prompts or load settings. Compare like measurements. First text excludes model load. Larger contexts, tool calls and competing workloads can change the ranking."));
-    if(leader.length>1){
-      card.append(el("div",{class:"mm-note"},"Fastest warm JS results are within 2% · "+leader.map(p=>p.label).join(" and ")+"."));
-    }else if(leader.length===1){
-      card.append(el("div",{class:"mm-note"},"Fastest on short code after warm-up · "+leader[0].label+
-        "  /  ≈ "+number(fastest)+" tokens per second across "+comparable.length+" tested profiles."));
-    }
+    const details=el("details",{class:"mm-details mm-benchmarks"},el("summary",{},"Speed and setup details"),
+      el("p",{class:"mm-note"},"The warm JS test used a short JavaScript prompt, reasoning off and 256 output tokens on an RTX 4090. Mixed tests varied the prompts and settings and included first requests. First text excludes model load. Context remaining is an estimate before new input, tools, images and reply tokens."));
+    let leaderNote="";
+    if(leader.length>1)leaderNote="Fastest warm JS results are within 2% of each other.";
+    else if(leader.length===1)leaderNote="Fastest on short code after warm-up · "+leader[0].label+" · ≈ "+number(fastest)+" tokens per second";
     const sync=()=>{
       const row=candidate;
       for(const [id,button] of options) button.setAttribute("aria-pressed",String(id===row?.id));
-      apply.disabled = !row?.installed || data.running || data.busy;
-      restore.disabled = data.running || data.busy;
+      apply.disabled = !row?.installed || !!launchBlocked();
+      restore.disabled = !!launchBlocked();
       apply.textContent = row && row.id===data.selected ? (data.disconnected ? "RECONNECT" : "RELOAD IF IDLE") : data.selected ? "SWITCH MODEL" : "LOAD & USE";
-      info.textContent = row ? [row.label,inputs(row),number(row.context)+" tokens",row.draft.toUpperCase(),"T"+row.depth].join("  ·  ") : "No model files available";
+      info.textContent = row ? [row.label,inputs(row),number(row.context)+" tokens",String(row.draft||"").toUpperCase(),"T"+row.depth].join(" · ") : "No model files available";
       if(row && row.id===data.selected && !data.disconnected && data.expertCacheMiB) {
         info.textContent+=" · Expert cache at load "+number(data.expertCacheMiB)+" MiB";
       }
       status.textContent = data.running ? "Finish or cancel the current run to switch models."
+        : setupRunning() ? "Wait for model setup to finish before switching."
         : data.placement==="disk" ? "Disk experts active. Free system memory, then restore and reload for speed."
-        : state.ninfer?.running ? "NInfer is running separately. Stop it before loading Clasped to free GPU memory."
+        : state.ninfer?.running ? "Stop standalone NInfer before loading Clasped to free GPU memory."
         : row && used>=row.context ? "This context may require compaction. Choose a larger window to keep more history."
-        : row && row.context<98304 ? "Short tasks only · choose a larger window for long sessions. Your saved provider stays unchanged."
+        : row && !row.vision ? "Text only. Choose an image profile for screenshot review."+(row.context<98304?" Best for shorter tasks.":"")
         : "Applies to Chat and IDE for this session. Your saved provider stays unchanged.";
     };
     for(const row of rows) {
@@ -710,115 +664,92 @@ const semanticEmbeddingActive = (snapshot) =>
       const cap=el("span",{class:"mm-cap"+(row.vision?" images":"")},inputs(row).toUpperCase());
       const estimate=hasUsage ? (remaining<0 ? "≈ "+number(-remaining)+" over" : "≈ "+number(remaining)+" left") : "Usage unknown";
       const s=row.speed;
-      const badge = leader.includes(row) ? (leader.length===1?"FASTEST WARM JS":"TOP WARM JS · WITHIN 2%") : "";
-      const rate=s ? el("span",{class:"mm-profile-speed"},
-        el("b",{},(warmRate(row)?"Warm JS":"Mixed")+" ≈ "+number(warmRate(row)||s.output)+" tok/s"),
-        badge?el("span",{class:"mm-speed-win"},badge):"",
-        warmRate(row)?el("span",{},"Mixed "+number(s.output)+" tok/s"):el("span",{},"Warm JS unmeasured"),
+      const badge=leader.includes(row)?(leader.length===1?"FASTEST WARM JS":"TOP WARM JS"):"";
+      const rate=s?el("span",{class:"mm-profile-speed"},
+        el("b",{},"≈ "+number(warmRate(row)||s.output)+" tok/s"),
+        el("span",{class:badge?"mm-speed-win":""},badge || (warmRate(row)?"Warm JS":"Mixed")),
         row.context!==s.context?el("span",{},"tested at "+number(s.context)+" CTX"):"")
-        : el("span",{class:"mm-profile-speed"},"Speed unmeasured");
-      if (s) details.append(el("div",{},row.label+" · "+number(s.context)+" CTX · "+(warmRate(row)?s.warm.samples+" warm samples · ":"")+s.samples+" mixed samples, "+s.low+"–"+s.high+
-        " tok/s · "+(s.long ? s.long.toFixed(2)+"s to first text at 37K input" : "37K input unmeasured")));
+        :el("span",{class:"mm-profile-speed"},"Speed unmeasured");
+      if(s)details.append(el("div",{class:"mm-note"},
+        el("b",{},row.label),
+        " · "+number(s.context)+" CTX · "+(warmRate(row)?s.warm.samples+" warm samples · ":"")+s.samples+" mixed samples, "+s.low+"–"+s.high+
+        " tok/s · "+s.output+" tok/s mixed. First text at 7K input "+s.first.toFixed(2)+"s · "+(s.long ? s.long.toFixed(2)+"s at 37K input" : "37K input unmeasured")+
+        (s.warm?.cache && warmRate(row)?" · Warm JS with "+number(s.warm.cache)+" MiB cache "+number(s.warm.output)+" tok/s · "+number(s.warm.compactCache)+" MiB "+number(s.warm.compact)+" tok/s":"")+
+        (row.id==="qwen4-abliterated-vision"?" · CPU image encoding. Longer requests move 4 layers to RAM.":"")));
       const button=el("button",{type:"button",class:"mm-profile","data-mm-action":"clasped-pick","data-profile":row.id,
-        disabled:!row.installed || data.busy || data.running},
-        el("span",{class:"mm-profile-row"},cap,tag?el("span",{class:"mm-badge "+(!row.installed?"warn":tag==="ACTIVE"?"ok":"hot")},tag):""),
-        el("span",{class:"mm-name"},row.label+(row.context<98304?" · Short tasks":"")),rate,
-        !row.vision ? el("span",{class:"mm-ctx"},"No screenshot review · source and runtime checks only") : "",
-        row.id==="qwen4-abliterated-vision" ? el("span",{class:"mm-ctx"},"CPU image encoding · longer requests move 4 layers to RAM") : "",
-        s?.warm?.cache && warmRate(row) ? el("span",{class:"mm-ctx"},
-          "Warm JS · "+number(s.warm.cache)+" MiB cache "+number(s.warm.output)+" tok/s · "+number(s.warm.compactCache)+" MiB "+number(s.warm.compact)+" tok/s") : "",
-        s?el("span",{class:"mm-ctx"},"First text · 7K input "+s.first.toFixed(2)+"s"+(s.long?" / 37K input "+s.long.toFixed(2)+"s":"")):"",
-        el("span",{class:"mm-profile-row mm-ctx"+(remaining<=0?" over":"")},
-          el("span",{},number(row.context)+" CTX"),el("span",{},estimate)),
-        el("span",{class:"mm-ctx-track","aria-hidden":"true"},el("span",{style:"width:"+Math.min(100,used*100/row.context)+"%"})));
+        disabled:!row.installed || !!launchBlocked()},
+        el("span",{class:"mm-model"},el("b",{},row.label),el("span",{class:"mm-flags"},cap,
+          tag?el("span",{class:"mm-badge "+(!row.installed?"warn":tag==="ACTIVE"?"ok":"hot")},tag):"")),
+        el("span",{class:"mm-ctx"+(remaining<=0?" over":"")},
+          el("span",{},number(row.context)+" CTX"),el("span",{},estimate),
+          hasUsage?el("span",{class:"mm-ctx-track","aria-hidden":"true"},
+            el("span",{style:"width:"+Math.min(100,used*100/row.context)+"%"})):""),
+        rate);
       button.addEventListener("click",()=>{if(!busy){selectedClasped=row.id;candidate=row;sync();}});
       options.set(row.id,button);
       grid.append(button);
     }
     const change=async id=>runUiAction(id?"Loading Clasped…":"Releasing Clasped…","Clasped",async()=>{
-      state.clasped=await rpc(id?"claspedSelect":"claspedRelease",id?{id}:{});
-      selectedClasped=id;
+      const next=await rpc(id?"claspedSelect":"claspedRelease",id?{id}:{});
+      if(state){
+        state.clasped=next;
+        if(!id)state.provider=(await rpc("getState").catch(()=>null))?.provider;
+      }
+      selectedClasped=panel?id:"";
       await window.ClaspApp?.refreshChrome?.();
-      window.dispatchEvent(new CustomEvent("clasped-selection",{detail:{id,usage:state.clasped.usage}}));
+      window.dispatchEvent(new CustomEvent("clasped-selection",{detail:{id,usage:next.usage}}));
       render();
       notify?.(id?"Clasped is ready · "+id:"Restored the saved provider",{title:"Clasped",tone:"ok"});
     });
     apply.addEventListener("click",()=>{if(candidate)void change(candidate.id);});
     restore.addEventListener("click",()=>void change(""));
     sync();
-    card.append(grid,info,el("div",{class:"mm-toolbar"},apply,data.selected?restore:""),
-      el("div",{class:"mm-progress-inline","data-clasped-progress":"",role:"status",hidden:true,style:"margin-top:6px;color:#d8ff00"}),
-      status,el("div",{class:"mm-note"},"Space left is estimated before new input, tools, images and reply tokens."),
-      measured.length?details:"");
+    card.append(grid,el("div",{class:"mm-confirm"},el("div",{},info,status),
+      el("div",{class:"mm-actions-row"},data.selected?restore:"",apply)),
+      leaderNote?el("div",{class:"mm-note"},leaderNote):"",measured.length?details:"",catalog);
     return card;
   }
 
-  function render() {
-    if (!panel) return;
-    const { el } = UI();
-    const body = panel.querySelector(".mm-body");
-    body.textContent = "";
-    if (!state) {
-      body.append(el("p", { class: "mm-note" },
-        lastError ? `Model overview unavailable: ${lastError}` : "Loading model overview…"));
-      return;
-    }
-    const top = state.topPick;
-    const runtimeState = state.runtime || {};
-    const llamaDetected = runtimeState.llamaServerInstalled === true || runtimeState.managedLlamaCppInstalled === true;
-    const embeddingDetected = runtimeState.embeddingInstalled === true;
-    const topInstalled = top && state.catalog.find((row) => row.id === top.id)?.installed;
-    const topCard = el("div", { class: "mm-card mm-top" },
-      el("h3", {}, "LLAMA.CPP  /  TOP PICK"),
-      el("div", { class: "mm-name" }, top ? top.label : "Qwen4 top pick not available in this build"),
-      el("div", { class: "mm-meta" },
-        top
-          ? `${top.hfRepo} / ${top.filename} · ${fmtGb(top.sizeBytes)} · ${top.vision ? "vision + mmproj" : "text"} · ${topInstalled ? "installed" : "download available"}`
-          : ""),
-      el("p", { class: "mm-note", style: "margin:8px 0 0" },
-        "Current recommended local model for coding, research and RE. Qwen4 35B-A3B MoE, 98,304-token tested profile, vision projector, q8_0 KV. Hardware auto-tune chooses the final -c/-ngl for this machine."),
-      el("div", { class: "mm-toolbar" },
-        !topInstalled
-          ? el("button", { class: "mm-btn primary", type: "button", "data-mm-action": "download", onClick: () => top && void downloadCatalog(top) }, "DOWNLOAD TOP PICK")
-          : el("span", { class: "mm-badge ok" }, "TOP PICK INSTALLED")));
+  function ggufCard() {
+    const {el}=UI();
+    const folder=el("div",{class:"mm-card"},
+      el("div",{class:"mm-row"},
+        el("div",{},el("div",{class:"mm-name"},"Models folder"),
+          el("div",{class:"mm-meta"},state.modelsDir || "Default folder",
+            state.modelsDirIsLmStudio ? " · LM Studio" : "")),
+        el("button",{class:"mm-btn",type:"button","data-mm-action":"folder",onClick:()=>void chooseFolder()},"Change folder…")),
+      engineCard());
+    const installed=state.installed||[];
+    const available=(state.catalog||[]).filter(row=>!row.installed &&
+      !installed.some(local=>local.filename.toLowerCase()===row.filename.toLowerCase()));
+    const list=el("div",{class:"mm-library"});
+    const update=()=>{
+      const term=modelSearch.toLowerCase().trim();
+      const matches=row=>[row.label,row.filename,row.hfRepo,row.quant].join(" ").toLowerCase().includes(term);
+      const group=(title,kind,rows)=>{
+        const visible=rows.filter(matches);
+        return el("div", {class:"mm-card"},
+          el("h3",{},title+" · "+visible.length),
+          ...visible.map(row=>modelRow(row,kind)),
+          visible.length?"":el("p",{class:"mm-note"},term?"No matches.":rows===installed?"No GGUF files found.":"No additional downloads."));
+      };
+      list.replaceChildren(group("Installed","installed",installed),group("Available","recommended",available));
+      if(busy)lockActions(true);
+    };
+    update();
+    return el("section",{},
+      el("h2",{},"GGUF library"),
+      el("p",{class:"mm-note"},"Use llama.cpp for local GGUF files. Downloading a model also selects it as your saved provider."),
+      state.overviewError?el("div",{class:"mm-alert",role:"alert"},"GGUF overview unavailable · "+state.overviewError):"",
+      folder,
+      state.clasped?.selected?el("p",{class:"mm-note"},"Restore the saved provider under Clasped to change models."):
+        state.clasped?.running?el("p",{class:"mm-note"},"Finish the current run before changing models."):"",
+      el("input",{class:"mm-input",type:"search",value:modelSearch,"aria-label":"Search GGUF models",placeholder:"Search installed files and downloads…",onInput:e=>{modelSearch=e.target.value;update()}}),
+      list);
+  }
 
-    const current = el("div", { class: "mm-card" },
-      el("h3", {}, "LLAMA.CPP  /  CURRENT"),
-      el("div", { class: "mm-name" }, state.currentModel?.filename || "No local model selected"),
-      el("div", { class: "mm-meta" }, state.currentModel?.path || `models folder: ${state.modelsDir || "(not configured)"}`),
-      el("div", { class: "mm-meta" }, state.modelsDir ? `models folder: ${state.modelsDir}` : ""),
-      el("div", { class: "mm-meta" }, state.modelsDirIsLmStudio ? "LM Studio layout detected" : "folder is not ~/.lmstudio/models — downloads use LM Studio publisher/model folders inside it"),
-      el("div", { class: "mm-toolbar" },
-        el("button", { class: "mm-btn", type: "button", "data-mm-action": "folder", onClick: () => void chooseFolder() }, "CHANGE MODELS FOLDER"),
-        el("button", { class: "mm-btn", type: "button", "data-mm-action": "refresh", onClick: () => void load(true) }, "REFRESH")));
-
-    const runtime = el("div", { class: "mm-card" },
-      el("h3", {}, "RUNTIME / ADDONS"),
-      el("div", { class: "mm-note" },
-        `llama-server: ${runtimeState.llamaServerInstalled ? "detected" : "missing"}${runtimeState.configuredServerBinary ? ` · ${runtimeState.configuredServerBinary}` : ""}`),
-      el("div", { class: "mm-note" },
-        `managed llama.cpp: ${runtimeState.managedLlamaCppInstalled ? `installed${runtimeState.managedLlamaCppVersion ? ` · ${runtimeState.managedLlamaCppVersion}` : ""}${runtimeState.managedLlamaCppHealthy ? " · healthy" : ""}` : "not installed"}`),
-      el("div", { class: "mm-note" },
-        `embedding: ${embeddingDetected ? `installed${runtimeState.embeddingVersion ? ` · ${runtimeState.embeddingVersion}` : ""}${runtimeState.embeddingHealthy ? " · healthy" : ""}` : "not installed"}`),
-      el("div", { class: "mm-toolbar" },
-        el("button", {
-          class: llamaDetected ? "mm-btn" : "mm-btn primary",
-          type: "button",
-          "data-mm-action": "runtime",
-          disabled: llamaDetected,
-          title: llamaDetected ? "llama.cpp is already detected on this machine" : "Install the managed llama.cpp runtime",
-          onClick: () => void installRuntime(),
-        }, llamaDetected ? "LLAMA.CPP DETECTED" : "INSTALL LLAMA.CPP"),
-        el("button", {
-          class: embeddingDetected ? "mm-btn" : "mm-btn primary",
-          type: "button",
-          "data-mm-action": "embedding",
-          disabled: embeddingDetected,
-          title: embeddingDetected ? "The local embedding model is already installed" : "Install the managed embedding model",
-          onClick: () => void installEmbedding(),
-        }, embeddingDetected ? "EMBEDDING DETECTED" : "INSTALL EMBEDDING")));
-
-    const embeddingCard = (() => {
+  function embeddingBackend() {
+    const {el}=UI();
     const { rpc, notify } = UI();
     const embeddingState = state.embeddingState || {};
     const choices = Array.isArray(embeddingState.models) ? embeddingState.models : [];
@@ -860,7 +791,7 @@ const semanticEmbeddingActive = (snapshot) =>
       return el("div", { class: "mm-row" },
         el("div", {},
           el("div", { class: "mm-name" }, choice.label || "(embedding model)"),
-          el("div", { class: "mm-meta" }, `${choice.ref?.source === "managed" ? "managed" : "local file"}${choice.sizeBytes ? ` · ${fmtGb(choice.sizeBytes)}` : ""}`),
+          el("div", { class: "mm-meta" }, `${choice.ref?.source === "managed" ? "managed" : "local file"}${choice.sizeBytes ? ` · ${fmtSize(choice.sizeBytes)}` : ""}`),
           el("div", { class: "mm-note" }, choice.reason || (choice.recognized ? "recognized embedding family" : "not recognized as an embedding model"))),
         el("div", { class: "mm-toolbar" }, use));
     };
@@ -895,21 +826,15 @@ const semanticEmbeddingActive = (snapshot) =>
             el("p", { class: "mm-note" },
               "Files whose names do not identify an embedding family are ignored for embedding use. This is why instruct/chat models do not appear above."))]
         : []));
-  })();
+  }
 
-  // NInfer card. It is built inside an IIFE that RETURNS the card: appending
-    // to `ninferCard` from an initializer of that same const is a temporal dead
-    // zone ReferenceError, and the old version also called bare rpc()/notify()
-    // where only `el` was in scope — together they made render() throw and the
-    // whole model manager show "Model overview unavailable".
-    const ninferCard = (() => {
+  function ninferCard() {
+      const {el}=UI();
       const { rpc, notify } = UI();
-      const card = el("div", { class: "mm-card mm-top" },
-        el("h3", {}, "NINFER BOOST — QUICK START"),
-        el("div", { class: "mm-name" }, "Qwen4-35B-A3B Heretic V2 · uncensored · 200K"),
-        el("div", { class: "mm-meta" }, "DFlash2 K6 · host experts · Engram IQ4_NL · port 8090"),
-        el("p", { class: "mm-note", style: "margin:8px 0 0" },
-          "Local NInfer engine for this machine. Quick start stops llama.cpp, loads the .ninfer pack, waits for the server, then makes NInfer the active provider. Switch back any time in SETUP."));
+      const card = el("div", { class: "mm-card" },
+        el("h3",{},"Standalone NInfer"),
+        el("div",{class:"mm-name"},state.ninfer?.config?.modelPath || "Qwen4 35B-A3B"),
+        el("p",{class:"mm-note"},"Uses your NInfer settings, stops llama.cpp and sets NInfer as the saved provider. For the Clasped version of Heretic V2, choose Clasped instead."));
       const status = el("div", { class: "mm-note", style: "margin-top:8px" }, "Checking NInfer…");
       const use = el("button", { class: "mm-btn primary", type: "button", "data-mm-action": "ninfer-use" }, "START & USE NINFER");
       const stop = el("button", { class: "mm-btn", type: "button", "data-mm-action": "ninfer-stop" }, "STOP NINFER");
@@ -922,7 +847,7 @@ const semanticEmbeddingActive = (snapshot) =>
           return;
         }
         status.textContent = st.message || (st.healthy ? `running at ${st.url}` : "not running");
-        use.disabled = !!st.healthy || !!state.clasped?.selected;
+        use.disabled = !!st.healthy || !!state.clasped?.selected || !!launchBlocked();
         if (state.clasped?.selected) use.title = "Restore the saved provider before starting standalone NInfer.";
         stop.disabled = !st.managed;
       };
@@ -972,50 +897,92 @@ const semanticEmbeddingActive = (snapshot) =>
       card.append(el("div", { class: "mm-toolbar" }, use, stop, refreshBtn), status);
       paint(state.ninfer || null);
       return card;
-    })();
-    const installed = el("div", { class: "mm-card" },
-      el("h3", {}, `INSTALLED (${state.installed?.length || 0})`),
-      ...(state.installed?.length
-        ? state.installed.map((row) => modelRow(row, "installed"))
-        : [el("div", { class: "mm-empty" }, "No GGUF weights found in the configured models folder.")]));
-
-    const recommendations = el("div", { class: "mm-card" },
-      el("h3", {}, "RECOMMENDED CATALOG"),
-      ...(state.catalog?.filter((row) => !state.installed?.some((installedRow) => installedRow.filename === row.filename)).slice(0, 10).map((row) => modelRow(row, "recommended")) || []),
-      el("div", { class: "mm-empty" }, "Recommended models can be downloaded directly; download progress appears in the RUN log/status."));
-
-    body.append(
-      setupLaunch ? setupBanner() : "",
-      claspedCard(),
-      state.overviewError ? el("div", { class:"mm-note", role:"alert" }, "GGUF overview unavailable · "+state.overviewError) : "",
-      el("div", { class: "mm-section-title" }, "INSTALL ESSENTIALS · DOWNLOAD CENTER"),
-      downloadCenterCard(),
-      el("div", { class: "mm-section-title" }, "HUGGING FACE ACCESS"),
-      hfAccessCard(),
-      el("div", { class: "mm-grid" }, topCard, current, runtime, embeddingCard, ninferCard),
-      el("div", { class: "mm-section-title" }, "PORTABLE PROFILE"),
-      profileCard(),
-      el("div", { class: "mm-section-title" }, "INSTALLED + QUICK PICKS"),
-      installed,
-      el("div", { class: "mm-section-title" }, "CATALOG"),
-      recommendations);
   }
 
-  /** One authoritative read of the three host views this modal shows. */
+  function render() {
+    if (!panel) return;
+    const {el}=UI();
+    const body=panel.querySelector(".mm-body");
+    if (!state) {
+      body.replaceChildren(el("p",{class:"mm-placeholder"},lastError?"Model overview unavailable. Refresh to try again.":"Reading local models…"));
+      return;
+    }
+    const nav=el("nav",{class:"mm-nav","aria-label":"Model groups"});
+    const available=state.clasped?.bundled||state.clasped?.available||state.clasped?.selected;
+    if (!activeSection) activeSection=available?"clasped":"gguf";
+    const content=el("div",{class:"mm-content","data-section":activeSection,role:"region"});
+    const provider=state.provider || {};
+    const current=state.clasped?.selected;
+    const visible=current ? "Clasped / "+current.replace(/^qwen4-/,"") : [provider.provider,provider.model].filter(Boolean).join(" / ");
+    const now=panel.querySelector(".mm-sub");
+    now.textContent=visible?(state.clasped?.disconnected?"Disconnected · ":"Current · ")+visible:"Choose a provider or a local model";
+    now.title=now.textContent;
+    const groups=[
+      ["clasped","Clasped","Qwen4 35B-A3B",claspedCard],
+      ["gguf","GGUF library","llama.cpp",ggufCard],
+      ["ninfer","NInfer","Standalone",()=>[el("h2",{},"NInfer"),ninferCard(),ninferDownloads()]],
+      ["embedding","Embeddings","Search and memory",()=>[el("h2",{},"Embeddings"),
+        el("div",{class:"mm-card"},engineCard(),embeddingDownload()),embeddingBackend()]],
+      ["profiles","Profiles","Import or export",()=>[el("h2",{},"Profiles"),profileCard()]],
+      ["access","Hugging Face","Download access",()=>[el("h2",{},"Hugging Face"),hfAccessCard()]],
+    ];
+    const previous=panel.querySelector(".mm-content");
+    const scroll=previous?.dataset.section===activeSection?previous.scrollTop:0;
+    for(const [id,title,sub,draw] of groups) {
+      const selected=activeSection===id;
+      nav.append(el("button",{class:"mm-nav-btn",type:"button","data-group":id,
+        "aria-current":selected?"page":null,onClick:()=>{
+          if(activeSection===id)return;
+          activeSection=id;
+          render();
+          panel.querySelector('[data-group="'+id+'"]')?.focus({preventScroll:true});
+        }},el("strong",{},title),el("span",{},sub)));
+      if(selected){
+        content.setAttribute("aria-label",title);
+        const section=draw();
+        content.append(...(Array.isArray(section)?section:[section]));
+      }
+    }
+    if(typeof window.ClaspApp?.go==="function"){
+      const ide=window.ClaspIDE?.api;
+      nav.append(el("button",{class:"mm-nav-btn mm-provider",type:"button",onClick:()=>{
+        close();
+        if(ide?.isEnabled?.())ide.disable();
+        window.ClaspApp.go("setup");
+      }}, el("strong",{},"Provider setup ↗"),el("span",{},ide?.isEnabled?.()?"Opens outside IDE":"Cloud and local")));
+    }
+    body.replaceChildren(nav,content);
+    content.scrollTop=scroll;
+    const job=state.clasped?.setup;
+    const transfer=panel.querySelector(".mm-transfer");
+    transfer.hidden=!job;
+    transfer.classList.toggle("mm-alert",job?.phase==="failed");
+    if(job){
+      transfer.replaceChildren(el("span",{class:"mm-transfer-message",role:"status"}),
+        ...(setupRunning()?[el("button",{class:"mm-btn",type:"button","data-mm-action":"clasped-cancel",
+          onClick:()=>void setupClasped()},"Cancel setup")]:[]));
+      paintSetup();
+    }
+    scheduleSetupPoll();
+    if(busy)lockActions(true);
+    paintProgress();
+  }
+
   async function fetchOverview() {
     const { rpc } = UI();
-    const [overview, integrations, ninfer, embeddingState, clasped] = await Promise.all([
-    rpc("llamaModelOverview").catch(error=>({catalog:[],installed:[],overviewError:error.message})),
-    rpc("integrationsList").catch(() => []),
-    rpc("ninferStatus").catch(() => null),
-    rpc("embeddingModels").catch(() => null),
-    rpc("claspedStatus").catch(() => null),
-  ]);
+    const [overview,integrations,ninfer,embeddingState,clasped,session]=await Promise.all([
+      rpc("llamaModelOverview").catch(error=>({catalog:[],installed:[],overviewError:error.message})),
+      rpc("integrationsList").catch(()=>[]),
+      rpc("ninferStatus").catch(()=>null),
+      rpc("embeddingModels").catch(()=>null),
+      rpc("claspedStatus").catch(error=>({error:error.message})),
+      rpc("getState").catch(()=>null)
+    ]);
     return {
       ...(overview || {}),
-      integrations: Array.isArray(integrations) ? integrations : [],
-      ninfer: ninfer || null,
-      embeddingState, clasped,
+      integrations:Array.isArray(integrations)?integrations:[],
+      ninfer:ninfer || null, embeddingState:embeddingState || overview?.embeddingState,
+      clasped:clasped?.error?null:clasped,claspedError:clasped?.error,provider:session?.provider
     };
   }
 
@@ -1043,18 +1010,17 @@ const semanticEmbeddingActive = (snapshot) =>
     if (busy || !row) return;
     const projectorBytes = topPickProjectorBytes(row);
     const totalBytes = Number(row.sizeBytes || 0) + projectorBytes;
-    if (totalBytes >= 5 * 1024 ** 3) {
-      const proceed = window.confirm(
-        `Download ${row.filename}?\n\n≈ ${fmtSize(totalBytes)}${projectorBytes ? " (model + vision projector)" : ""}. ` +
-          "Large downloads can take a long time — keep CLASP open while the download runs.",
-      );
-      if (!proceed) return;
-    }
+    const cost=row.sizeBytes ? fmtSize(totalBytes)+(projectorBytes?" including the vision projector":"") : "Unknown size";
+    const extra=row.mmprojFilename&&!projectorBytes?" + "+row.mmprojFilename:"";
+    if(!window.confirm("Download "+row.filename+"?\n\n"+cost+extra+"\n"+(state.modelsDir||"Default models folder")+
+      "\n\nThis selects llama.cpp as your saved provider. Keep CLASP open during the download."))return;
     setBusy(true, `Downloading ${row.filename}…`);
     let failure = "";
     try {
       const result = await rpc("llamaDownloadModel", { repo: row.hfRepo, filename: row.filename, catalogId: row.id });
       if (!result?.ok) throw new Error(result?.message || "download failed");
+      await window.ClaspApp?.refreshChrome?.();
+      modelSearch="";
       await refreshStateQuiet();
       render();
       notify(result.message || "Model downloaded", { tone: "ok", title: "MODELS" });
@@ -1087,21 +1053,25 @@ const semanticEmbeddingActive = (snapshot) =>
   async function importProfile() {
     const { rpc, notify } = UI();
     if (busy) return;
-    const token = panel && panel.querySelector('input[data-mm-token]')?.value || "";
-    const installRuntime = !!(panel && panel.querySelector('input[data-mm-runtime]')?.checked);
-    const installEmbedding = !!(panel && panel.querySelector('input[data-mm-embedding]')?.checked);
-    const downloadAll = !!(panel && panel.querySelector('input[data-mm-all]')?.checked);
-    setBusy(true, "Choose a portable profile JSON file…");
+    const preview=profileSelection;
+    if(!preview?.selected.size)return;
+    const models=preview.rows.filter(r=>r.available&&preview.selected.has(r.model.id))
+      .map(row=>({...row.model,selected:true,...(row.installed&&!row.projector?{localOnly:true}:{})}));
+    if(!models.length)return;
+    const ids=new Set(models.map(m=>m.id));
+    const profile={...preview.profile,models,
+      quickRuns:(Array.isArray(preview.profile.quickRuns)?preview.profile.quickRuns:[]).filter(r=>r&&ids.has(r.modelId)),
+      currentModelId:ids.has(preview.profile.currentModelId)?preview.profile.currentModelId:undefined};
+    setBusy(true, "Importing selected models…");
     let failure = "";
     try {
       const result = await rpc("importModelProfile", {
-        ...(token.trim() ? { hfToken: token.trim() } : {}),
-        installRuntime,
-        installEmbedding,
-        downloadAll,
+        profile,installRuntime:!!preview.runtime,installEmbedding:!!preview.embedding,downloadAll:false
       });
       if (result?.canceled) return;
       if (!result?.ok) throw new Error(result?.message || "import failed");
+      profileSelection=null;
+      await window.ClaspApp?.refreshChrome?.();
       await refreshStateQuiet();
       render();
       notify(result.message || "Model profile imported", { tone: "ok", title: "MODEL PROFILE" });
@@ -1176,24 +1146,30 @@ const semanticEmbeddingActive = (snapshot) =>
       return;
     }
     setupLaunch = detectSetupLaunch();
-    ensureCss();
+    previousFocus=document.activeElement;
     const { el } = UI();
-    panel = el("div", { class: "mm-panel", role: "dialog", "aria-modal": "true", "aria-label": "CLASP model manager" });
-    const closeButton = el("button", { class: "mm-close", type: "button", title: "Close model manager", onClick: close }, "CLOSE ×");
+    panel = el("div", { class:"mm-panel", role:"dialog", "aria-modal":"true", "aria-label":"CLASP model manager" });
+    const closeButton=el("button",{class:"mm-close",type:"button",title:"Close model manager · Esc",onClick:close},"Close ×");
     panel.append(
-      el("div", { class: "mm-head" },
-        el("div", {},
-          el("div", { class: "mm-title" }, "MODEL MANAGER"),
-          el("div", { class: "mm-sub" }, setupLaunch
-            ? "installer download center · start here"
-            : "Clasped · local models · downloads · portable profile")),
+      el("div",{class:"mm-head"},
+        el("div",{},el("div",{class:"mm-title"},"Models"),el("div",{class:"mm-sub"},"Reading provider…")),
+        el("button",{class:"mm-btn",type:"button","data-mm-action":"refresh",onClick:()=>void load(true)},"Refresh"),
         closeButton),
-      el("div", { class: "mm-body" }));
+      ...(setupLaunch?[el("div",{class:"mm-start"},"Choose a model or open Provider setup for cloud access. Nothing downloads automatically.")]:[]),
+      el("div",{class:"mm-progress",role:"status",hidden:true}),
+      el("div",{class:"mm-transfer",hidden:true}),
+      el("div",{class:"mm-body"}));
     overlay = el("div", { class: "mm-overlay" });
     overlay.append(panel);
     overlay.addEventListener("click", (event) => { if (event.target === overlay) close(); });
     document.addEventListener("keydown", onModelKey);
     document.body.append(overlay);
+    closeButton.focus();
+    if(busy){
+      busyTimer=window.setInterval(paintProgress,1000);
+      lockActions(true);
+      paintProgress();
+    }
     // Keep comparisons current while a turn is running. Update only the
     // disabled comparison panel and leave download forms and scroll intact.
     const updateComparison=()=>{
@@ -1201,8 +1177,11 @@ const semanticEmbeddingActive = (snapshot) =>
       if(!current || busy || !state?.clasped)return;
       const fresh=claspedCard();
       if(!fresh)return;
-      if(current.querySelector("details[open]"))fresh.querySelector("details")?.setAttribute("open","");
+      const focused=document.activeElement;
+      const markers=focused && current.contains(focused) ? [focused.dataset.profile,focused.dataset.mmAction,focused.dataset.key] : null;
+      current.querySelectorAll("details").forEach((detail,i)=>{if(detail.open&&fresh.querySelectorAll("details")[i])fresh.querySelectorAll("details")[i].open=true});
       current.replaceWith(fresh);
+      if(markers)Array.from(fresh.querySelectorAll("button")).find(b=>b.dataset.profile===markers[0]&&b.dataset.mmAction===markers[1]&&b.dataset.key===markers[2])?.focus({preventScroll:true});
     };
     releaseMeter=window.clasp?.onContextUsage?.(usage=>{
       const c=state?.clasped;
@@ -1213,7 +1192,8 @@ const semanticEmbeddingActive = (snapshot) =>
     releaseRunState=window.ClaspApp?.run?.onState?.(({running})=>{
       if(!state?.clasped || state.clasped.running===running || typeof running!=="boolean")return;
       state.clasped.running=running;
-      updateComparison();
+      if(["gguf","ninfer"].includes(activeSection)&&!busy)render();
+      else updateComparison();
     });
     render();
     void load(false);
@@ -1237,7 +1217,7 @@ const semanticEmbeddingActive = (snapshot) =>
         topbarModels.type = "button";
         topbarModels.className = "btn mini topbar-models";
         topbarModels.textContent = "MODELS";
-        topbarModels.title = "Model manager — install essentials (runtime, embedding, recommended model), Hugging Face access, portable profiles";
+        topbarModels.title = "Choose a model, manage downloads or open provider setup";
         topbarModels.addEventListener("click", open);
         Object.assign(topbarModels.style, { marginLeft: "8px", flexShrink: "0" });
         modelCell.append(topbarModels);

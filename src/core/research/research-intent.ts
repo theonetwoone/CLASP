@@ -6,6 +6,8 @@ export type ResearchStance = "auto" | "eager" | "deep" | "off";
 
 /** Fresh task-contract judgment about whether external research is required. */
 export type ResearchTaskNeed = "required" | "optional" | "not_needed" | "unknown";
+/** Optional artistic exploration and factual verification are independent decisions. */
+export type VisualResearchNeed = "explore" | "locked" | "unknown";
 
 export interface ResearchBreadthInput {
   /** The user's ask, verbatim. */
@@ -79,14 +81,36 @@ const UNLIMITED_INVITATION_RES: RegExp[] = [
   /\b(?:take\s+(?:your\s+)?time|no\s+(?:time|budget|token)\s+(?:limit|cap)|unlimited\s+(?:research|time|browsing|budget))\b/i,
 ];
 
-/**
- * True when the ask itself invites research as broadly/deeply as the run judges useful.
- * Caps ("no need to research", "use only local files", "quick search") win over invitation words.
- */
+/** The user's limits apply equally to suggested exploration and explicit surveys. */
+export function hasResearchCap(task: string): boolean {
+  const t = String(task ?? "").replace(/\s+/g, " ").trim();
+  return RESEARCH_CAP_RES.some((re) => re.test(t));
+}
+
+/** Restrictions on the use of outside material. An embedded URL alone does
+ * not authorize fetching a reference when the user restricted this task. */
+export function hasLocalSourceLimit(task: string): boolean {
+  const t = String(task ?? "").replace(/\s+/g, " ").trim();
+  return /\b(?:offline|local[- ]only|stay local|keep (?:it|this) local|without (?:a )?network|no network|no external (?:requests?|sources?|references?|inspiration)|no inspiration|no search|no lookups?|no browsing|no web|no internet|uden (?:ekstern |online )?(?:research|netadgang)|ingen (?:ekstern |online )?(?:research|netadgang)|søg ikke|brug kun (?:mine|lokale))\b/i.test(t) ||
+    /\b(?:no|without|skip) (?:any )?(?:web |online |external )?(?:research|browsing|search)\b/i.test(t) ||
+    /\b(?:don['’]?t|do not|never) (?:go online|browse|search|research|visit|fetch|access the web)\b/i.test(t);
+}
+
+/** Negative scope constraints only. These can suppress an optional lookup,
+ * never activate one or change a factual research requirement. */
+export function hasVisualScopeLimit(task: string): boolean {
+  const t = String(task ?? "").replace(/\s+/g, " ").trim();
+  return hasResearchCap(t) || hasLocalSourceLimit(t) ||
+    /\b(?:quick(?:ly)?|in a hurry|as fast as (?:possible|you can)|hurry|hurtigt?|tidspres)\b/i.test(t) ||
+    /\b(?:clone|recreate|replicate|reproduce|copy)\s+(?:the |our |my |this |that |these |provided |attached |existing |exact )*(?:site|page|design|layout|mockup|reference|screenshot|website|ui)\b/i.test(t) ||
+    /\b(?:preserve|keep|retain|follow|match|stick to|use only)\s+(?:the |our |my |this |that |these |provided |supplied |attached |existing |exact |current |approved )*(?:brand|identity|design|layout|style|mockup|reference|screenshot|template|wireframe|source|asset|visual identity)s?\b/i.test(t) ||
+    /\b(?:design|direction|layout|style|branding)\s+(?:is |already |has been )*(?:fixed|locked|approved|final|decided)\b/i.test(t);
+}
+
+/** Caps ("no need to research", "use only local files", "quick search") win over invitation words. */
 export function isUnlimitedResearchInvitation(task: string): boolean {
   const t = String(task ?? "").replace(/\s+/g, " ").trim();
-  if (!t) return false;
-  if (RESEARCH_CAP_RES.some((re) => re.test(t))) return false;
+  if (!t || hasResearchCap(t)) return false;
   return UNLIMITED_INVITATION_RES.some((re) => re.test(t));
 }
 

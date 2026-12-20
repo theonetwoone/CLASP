@@ -64,7 +64,6 @@ export function looksLikeFrameworkDevServerProject(root: string): boolean {
     return false;
   }
 }
-import { needsFrontendDesignResearch } from "../research/design-research-brain";
 import {
   ACTION_TYPE_LIST,
   parseActionsDetailed,
@@ -364,7 +363,8 @@ export function registerVerifyUiTool(registry: Registry, opts?: { isAvailable?: 
           /* inspection still proceeds if Live cannot open */
         }
       }
-      const observeDesign = needsFrontendDesignResearch(ctx.getTask?.() || "");
+      // Inspect the UI that was actually opened, independent of the language of the ask.
+      const observeDesign = isUrl || isHtmlLivePath(abs) || !!appUrl;
       if (browserCapture) {
         if (!ctx.browsePage) {
           return {
@@ -424,7 +424,10 @@ export function registerVerifyUiTool(registry: Registry, opts?: { isAvailable?: 
               result.designPending || "",
               standalone && result.shots.length ? "For pixel detail, read_file on the current screenshot path returns a typed image ref for evidence_open." : "",
               `RENDER EVIDENCE:\n${result.shots.map((shot) => `- ${shot.viewport}: ${shot.path}` +
-                (shot.fullPage ? (shot.truncated ? " (document height capped)" : " (full document)") : "")).join("\n") || "- no screenshot"}`,
+                (shot.fullPage ? (shot.truncated ? " (document height capped)" : " (full document)") : shot.note ? " — " + shot.note : "")).join("\n") || "- no screenshot"}`,
+              ...(result.experience || "").split(/\r?\n/).filter(line =>
+                /^stage (?:top|middle|bottom): (?:skipped unverified frame \(target \d+px, observed (?:\d+|NaN)px\)|capture failed)$/.test(line),
+              ).slice(0, 3),
               runtimeBlock.trimEnd(),
               !result.shots.length ? "Text only. No rendered pixels were captured." : "",
               interactionSummary(effects),

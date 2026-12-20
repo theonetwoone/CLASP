@@ -186,7 +186,7 @@ export const DESIGN_RESEARCH_EXTRA_HOSTS = [
   "framer.com",
 ];
 
-interface VenueHint { host: string; primary: boolean; kinds: string[]; terms: string[] }
+interface VenueHint { host: string; primary: boolean; kinds: string[] }
 let cachedVenues: VenueHint[] | undefined;
 
 /** Reuse the bundled Design DNA metadata. A match suggests a host, never a
@@ -206,7 +206,7 @@ function venueHints(): VenueHint[] {
       if (!Array.isArray(venues)) continue;
       const hints: VenueHint[] = [];
       for (const item of venues) {
-        if (!Array.isArray(item?.kinds) || !Array.isArray(item?.best_for) || !Array.isArray(item?.listings)) continue;
+        if (!Array.isArray(item?.kinds) || !Array.isArray(item?.listings)) continue;
         const hosts = new Set<string>();
         for (const listing of item.listings) {
           if (typeof listing !== "string" || !/^https:\/\//i.test(listing)) continue;
@@ -214,8 +214,7 @@ function venueHints(): VenueHint[] {
           if (host && /^[a-z0-9.-]+\.[a-z]{2,}$/.test(host)) hosts.add(host);
         }
         const primary = hosts.values().next().value;
-        for (const host of hosts) hints.push({ host, primary: host === primary, kinds: item.kinds,
-          terms: item.best_for.filter((t: unknown) => typeof t === "string") });
+        for (const host of hosts) hints.push({ host, primary: host === primary, kinds: item.kinds });
       }
       if (hints.length) return cachedVenues = hints;
     } catch { /* Older or minimal builds still have the in-code curated catalog. */ }
@@ -229,25 +228,13 @@ const venueKinds: Partial<Record<DesignResearchCategory, string[]>> = {
   "design-systems": ["brand"], accessibility: ["technique"],
 };
 
-function normalizedTerms(value: string): string {
-  return " " + value.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim() + " ";
-}
-
-function domainsFor(category: DesignResearchCategory, brief: string): string[] {
+// An explicit catalog choice can expand to other vetted sources of that
+// type. Never infer that choice, or a particular host, from prose.
+function domainsFor(category: DesignResearchCategory): string[] {
   const defaults = DESIGN_RESEARCH_CATALOG[category]?.domains || [];
-  if (!brief) return defaults;
-  const text = normalizedTerms(brief);
-  const kinds = category === "patterns" && /\b(?:portfolio|landing page|website|homepage)\b/.test(text)
-    ? ["website", "app"] : venueKinds[category] || [];
-  const related = venueHints().flatMap(venue => {
-    if (!venue.kinds.some(kind => kinds.includes(kind))) return [];
-    const matches = venue.terms.filter(term => text.includes(normalizedTerms(term))).length;
-    // A named venue outranks an incidental keyword overlap.
-    const named = text.includes(normalizedTerms(venue.host.split(".")[0]));
-    if (!venue.primary && !named) return [];
-    return matches || named ? [{ host: venue.host, score: matches + (named ? 20 : 0) }] : [];
-  }).sort((a, b) => b.score - a.score);
-  return [...new Set([...related.map(item => item.host), ...defaults])];
+  const kinds = venueKinds[category] || [];
+  const related = venueHints().filter(v => v.primary && v.kinds.some(k => kinds.includes(k)));
+  return [...new Set([...defaults, ...related.map(v => v.host)])];
 }
 
 /** Interleave categories so that a full gallery bucket cannot consume the
@@ -255,9 +242,8 @@ function domainsFor(category: DesignResearchCategory, brief: string): string[] {
 export function getDesignResearchDomains(
   categories: DesignResearchCategory[],
   limit = 8,
-  brief = "",
 ): string[] {
-  const buckets = [...new Set(categories)].map(category => domainsFor(category, brief));
+  const buckets = [...new Set(categories)].map(category => domainsFor(category));
   const selected = new Set<string>();
   while (selected.size < limit) {
     const before = selected.size;
@@ -273,7 +259,6 @@ export function getDesignResearchDomains(
 
 export function getDesignResearchRoutes(
   categories: DesignResearchCategory[],
-  brief = "",
 ): DesignResearchRoute[] {
   return categories
     .map((category) => {
@@ -283,7 +268,7 @@ export function getDesignResearchRoutes(
         category,
         label: bucket.label,
         reason: bucket.reason,
-        domains: [...domainsFor(category, brief)],
+        domains: [...domainsFor(category)],
         whenToUse: [...bucket.whenToUse],
         bestFor: [...bucket.bestFor],
       };

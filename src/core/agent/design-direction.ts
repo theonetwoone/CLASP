@@ -14,10 +14,13 @@ export const DESIGN_DIRECTION_MAX_REFUSALS = 2;
  * DIRECTION record itself is written once and amended only when the direction actually changes. The
  * finish assessment must name the source(s), which is the checkable half of the same requirement.
  */
-export function renderDesignDirectionBlock(): string {
+export function renderDesignDirectionBlock(openBrief = false): string {
   return [
     "## DESIGN DIRECTION",
     "Use run_notes to connect the observations to this brief. Keep it short and revise it when better evidence appears.",
+    ...(openBrief ? [
+      "For choices the user left open, challenge your first idea with a genuinely different premise. If there is no subject, choose something the visitor can actually explore or do. Compare what drives the composition and how the interaction would work in each. Favor the concept that loses the most meaning if its content is swapped out. In your note name the decisive difference and the observation that informed it. Keep this comparison off the page.",
+    ] : []),
     "CONCEPT — What should the audience perceive or accomplish? Let the subject and explicit constraints guide the structure.",
     "TRANSFER — Link an observed relationship to its source domain and explain its effect. Trace the relevant evidence across scale, timing, input and media where available. Distinguish measurements from guesses.",
     "Preserve requested fidelity. For inspiration compare the effect with a subject-led alternative. Reuse only what helps. If combining sources, check for competing focal points, gestures or clocks. Keep the interaction's purpose across devices and the existing stack.",

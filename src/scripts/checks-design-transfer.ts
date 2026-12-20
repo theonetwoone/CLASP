@@ -64,12 +64,12 @@ async function check() {
   }
   for (const task of ["Make a webshop", "Byg en netbutik", "Make a game studio website", "Design a React Native dashboard","Design a checkout UI", "Create a poster"]) {
     const hint = designMethodHints(task,"open");
-    assert.ok(hint.includes("Optional local technique search") && hint.length<=600,task);
+    assert.ok(hint.includes("These techniques are optional") && hint.length<=600,task);
     assert.doesNotMatch(hint,/tool_help|design:ideas|design:index/);
     assert.doesNotMatch(designMethodHints(task,"none"),/tool_help|design:ideas|technique search/);
     assert.doesNotMatch(hint,/hero grid|palette for|neon|cinematic|parallax|awwwards\.com/i);
   }
-  assert.doesNotMatch(designMethodHints("Recreate this exact reference screenshot","open"),/technique search/);
+  assert.doesNotMatch(designMethodHints("Recreate this exact reference screenshot","open"),/technique search|These techniques are optional/);
   assert.match(designMethodHints("Design a playful checkout UI"),/direct action/);
   assert.match(designMethodHints("Design a memorable webshop before purchase"),/price and direct action accessible without playing an effect/);
   assert.match(designMethodHints("Design a daily dashboard"),/repeated actions/);

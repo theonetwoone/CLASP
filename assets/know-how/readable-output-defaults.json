@@ -7,13 +7,13 @@
       "id": "knowhow.output-quality.readable-output-defaults",
       "domain": "output-quality",
       "capsuleHint": "knowhow.output-quality",
-      "title": "Readable output: hierarchy, contrast, motion restraint, real content",
+      "title": "Reading and interacting with the finished work",
       "tier": ["notch", "grasp", "enact"],
       "receivers": [
-        { "band": "B0", "tier": "strong", "note": "the nudge names the three decisions a strong receiver otherwise makes by taste" },
-        { "band": "B1", "tier": "strong", "note": "one-thing-first is the orientation behind every step below" },
-        { "band": "B2", "tier": "weak", "note": "ordered steps with the measurement in each" },
-        { "band": "E", "tier": "weak", "note": "the numeric anchors: 4.5:1, 3:1, 16px, 1.4, 45-75 characters" }
+        { "band": "B0", "tier": "strong", "note": "judge the result under intended viewing conditions" },
+        { "band": "B1", "tier": "strong", "note": "relate emphasis and density to the intended activity" },
+        { "band": "B2", "tier": "weak", "note": "choose checks that expose realistic failures" },
+        { "band": "E", "tier": "weak", "note": "contrast targets and limits of observation" }
       ],
       "cue": {
         "triggers": [
@@ -38,30 +38,24 @@
         ],
         "when": "something a human will read or look at is produced — a page, panel, report, chart or slide. Not when the subject is a design document, a tokens file, or a test of these properties."
       },
-      "grasp": "A reader gets one thing first, and that is a typographic decision before it is a colour decision. Motion is annotation and carries nothing when everything moves; placeholder text fills the space where the real number should be. The notch and most exact lines here are capped at 120 characters, so the anchors below are the numbers that do not fit there.",
+      "grasp": "A reader comparing values needs different relationships from someone following a story or exploring a space. Scale, proximity, pacing, color and density should support the intended activity. Judge them using actual content, viewing distance and input conditions.",
       "enact": [
-        "Name the one thing the reader must see first, then make it the only largest and highest-contrast element.",
-        "Set the type steps: body, one heading step, one caption step. A third heading size is a hierarchy that was never decided.",
-        "Measure contrast against the actual background rather than judging it: body text 4.5:1, large text 3:1, focus indicators 3:1.",
-        "Check the line: body 16px with line-height at least 1.4, and a measure of 45-75 characters per line at desktop width.",
-        "Keep only motion that carries information — state change, reveal, causality — make every animation interruptible, and gate it behind prefers-reduced-motion. A looping decorative animation is the first thing to cut.",
-        "Replace every lorem, placeholder or sample value with the real value or a labelled empty state; a placeholder number in a deliverable is a false claim about the data.",
-        "Look at the result at two named widths (390px and 1440px) before calling it done."
+        "Try the reader's task with representative content. Check whether important relationships stay apparent as content length and density change.",
+        "Check text wrapping, labels and contrast against the backgrounds actually seen, including intermediate states where they matter.",
+        "Judge motion against its purpose in the piece. Test interruption and reduced motion where appropriate, keeping information and controls usable.",
+        "Use real content where available. Distinguish illustrative data from live results and avoid presenting invented values as verified facts.",
+        "Inspect the sizes and states where the composition is most likely to fail. Check the actual transition between layouts when the surface adapts."
       ],
       "exact": [
-        { "kind": "threshold", "value": "WCAG 2.x contrast minimums: 4.5:1 body text, 3:1 large text (>= 24px, or >= 18.66px bold) and UI component boundaries, 3:1 focus indicators." },
-        { "kind": "threshold", "value": "Body text below 16px on the web triggers zoom behaviour on mobile; it is a readability defect, not a style choice." },
-        { "kind": "constant", "value": "Emphasis is countable: 5 bold elements, 2 colours and 3 boxes on one screen (10 decorated elements) is 0 emphasis — keep the smallest set." },
-        { "kind": "constant", "value": "Placeholder content that must never reach a deliverable: lorem ipsum, \"Your text here\", TODO, sample-data values, $0.00, 99.9%, user@example.com, John Doe." },
-        { "kind": "threshold", "value": "Interruptibility is a threshold, not a taste: any motion longer than 300ms must be interruptible and must sit behind prefers-reduced-motion." },
-        { "kind": "calibration", "value": "A layout decision measured at one width is unmeasured: 390px and 1440px are the two widths to name." }
+        { "kind": "threshold", "value": "For applicable WCAG 2.x AA text, check contrast of at least 4.5:1 for normal text and 3:1 for large text against its rendered background." },
+        { "kind": "calibration", "value": "Record the viewport width in CSS px and the zoom level for each capture. Vary relevant content, width, zoom or input and inspect the affected region directly." }
       ],
       "links": [
         { "id": "knowhow.honest-verification.green-test-boundary", "relation": "constrains", "statement": "a passing build says nothing about how the page renders or reads" },
-        { "id": "knowhow.coding-craft.naming-carries-the-contract", "relation": "explains", "statement": "the same one-thing-first rule, for an identifier" },
+        { "id": "knowhow.coding-craft.naming-carries-the-contract", "relation": "explains", "statement": "how clear labels help readers distinguish actions" },
         { "id": "knowhow.research-rigor.primary-source-first", "relation": "grounds", "statement": "a real number in a deliverable has to come from somewhere checkable" }
       ],
-      "notch": "One thing wins the hierarchy; measure 4.5:1 contrast, 16px body; motion only if it means something."
+      "notch": "Test readability, contrast and motion with real content at the intended scale and in the states people use."
     }
   ]
 }

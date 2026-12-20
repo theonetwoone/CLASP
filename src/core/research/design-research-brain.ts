@@ -1,140 +1,25 @@
-/**
- * Design-research brain — ask-anchored routing for frontend/app-design asks.
- * The brief selects relevant curated leads. The model decides what is useful.
- */
-
-import { isOpenUiAsk } from "../agent/delivery-gate";
+/** Select visual evidence from the task contract. Search intent is supplied separately by the tool. */
+import { isAttachmentComposeAsk, isCloneFromReferenceAsk } from "../agent/attachment-compose-intent";
+import { hasLocalSourceLimit, hasResearchCap, type VisualResearchNeed } from "./research-intent";
 import {
-  isAttachmentComposeAsk,
-  isCloneFromReferenceAsk,
-} from "../agent/attachment-compose-intent";
-import {
-  DesignResearchCategory,
-  DesignResearchRoute,
-  allCuratedDesignHosts,
-  getDesignResearchDomains,
-  getDesignResearchRoutes,
-  matchDesignResearchDomain,
-  normalizeResearchHost,
+  type DesignResearchCategory, allCuratedDesignHosts, getDesignResearchDomains,
+  matchDesignResearchDomain, normalizeResearchHost,
 } from "./design-sources";
 
-const STYLE_KEYWORDS = [
-  "brutalism",
-  "brutalist",
-  "minimal",
-  "minimalist",
-  "editorial",
-  "magazine",
-  "glassmorphism",
-  "liquid glass",
-  "neumorphism",
-  "retro",
-  "vintage",
-  "cyberpunk",
-  "futuristic",
-  "swiss",
-  "bauhaus",
-  "playful",
-  "luxury",
-  "premium",
-  "organic",
-  "scandinavian",
-  "dark mode",
-  "high-contrast",
-  "maximalist",
-  "impressive",
-  "stunning",
-  "aesthetic",
-  "aesthetics",
-  "beautiful",
-  "elegant",
-  "cinematic",
-  "polished",
-];
-
-const PATTERN_KEYWORDS = [
-  "hero",
-  "navigation",
-  "navbar",
-  "pricing",
-  "checkout",
-  "onboarding",
-  "dashboard",
-  "analytics",
-  "sidebar",
-  "data table",
-  "forms",
-  "form",
-  "gallery",
-  "portfolio",
-  "cards",
-  "bento",
-  "timeline",
-  "faq",
-  "empty state",
-];
-
-const MOTION_KEYWORDS = [
-  "animation",
-  "animated",
-  "motion",
-  "microinteraction",
-  "micro-interaction",
-  "hover",
-  "parallax",
-  "scroll",
-  "reveal",
-  "stagger",
-];
-
-const ACCESSIBILITY_KEYWORDS = [
-  "accessible",
-  "accessibility",
-  "contrast",
-  "wcag",
-  "keyboard",
-  "screen reader",
-  "reduced motion",
-  "aria",
-];
-
-/** Asks that are clearly NOT design-research — stay in-repo / API docs. */
-const NON_DESIGN_RE =
-  /\b(stack\s*trace|segfault|panic|nullpointer|typescript\s*error|compile\s*error|eslint|pytest|jest\s*fail|sql\s*query|migration|docker\s*compose|kubernetes|ci\/cd|github\s*actions|npm\s*install|package\.json|api\s*endpoint|rest\s*api|graphql|database\s*schema|prisma|redis|kafka|auth\s*token|jwt|oauth\s*bug|cors\s*error|fix\s*(the\s+)?(bug|crash|error|regression))\b/i;
-
-const DESIGN_NEED_RE =
-  /\b(landing\s*page|website|web\s*page|webgl|frontend|ui\s*(design|craft|kit)?|app\s*ui|dashboard|saas\s*(ui|dashboard)?|portfolio|ecommerce|e-commerce|storefront|design\s*system|typography|palette|glassmorphism|brutalist|hero\s*section|microinteraction|awwwards|showcase|impress|impressive|visually|aesthetics?|stunning|beautiful|elegant|polished|look\s*and\s*feel|make\s*it\s*pop|wow\s*factor)\b/i;
-
-/** Look / award / mood-board asks — soft gallery catalog is useful. */
-const GALLERY_LOOK_RE =
-  /\b(awwwards|siteinspire|godly|land-?book|dribbble|behance|award|inspiration|mood\s*board|look\s*and\s*feel|visual\s*reference|gallery\s*tour|impressive|stunning|beautiful|aesthetic|themes?\s+and\s+concepts?|design\s+inspiration|inspo)\b/i;
+export interface DesignResearchOptions {
+  attachmentCount?: number;
+  taskVisualNeed?: VisualResearchNeed;
+  /** A known UI artifact can merit inspection even without a visual judgment. */
+  uiOutcome?: boolean;
+  /** Optional explicit selection from the source catalog. Never inferred from text. */
+  sourceCategories?: readonly DesignResearchCategory[];
+}
 
 export interface DesignResearchPlan {
   active: boolean;
-  intentSummary: string;
-  designType: string;
-  /** Why the deliverable was classified this way (so a wrong steer is visible, not silently obeyed). */
-  designTypeReason?: string;
-  /** Categories the ask explicitly RULES OUT — a requirement, and never a research target. */
-  excludedCategories?: string[];
+  visualNeed: VisualResearchNeed;
   categories: DesignResearchCategory[];
-  routeDetails: DesignResearchRoute[];
   preferredDomains: string[];
-  suggestedQueries: string[];
-  styleKeywords: string[];
-  patternKeywords: string[];
-  motionKeywords: string[];
-  accessibilityKeywords: string[];
-}
-
-function extractMatches(text: string, candidates: string[]): string[] {
-  // Token boundaries keep "performance" from opening forms and "information"
-  // from silently becoming a form-design brief.
-  return candidates.filter(keyword => new RegExp("\\b" + keyword + "\\b", "i").test(text));
-}
-
-function uniqueLimited(values: string[], limit: number): string[] {
-  return [...new Set(values.map((v) => v.trim()).filter(Boolean))].slice(0, limit);
 }
 
 /**
@@ -165,55 +50,19 @@ export function cloneFromProvidedSource(task: string, window = 140): boolean {
   return false;
 }
 
-/**
- * Brain gate: true when frontend/app-design research criteria apply —
- * not for backend bugs, plain Q&A, or attach/clone asks (attachments are GT).
- */
-export function needsFrontendDesignResearch(
-  task: string,
-  opts?: { attachmentCount?: number },
-): boolean {
+/** A negative scope can limit discovery. A descriptive adjective never authorizes it. */
+export function needsFrontendDesignResearch(task: string, opts: DesignResearchOptions = {}): boolean {
   const t = String(task ?? "").trim();
-  if (!t) return false;
-  if (/\b(?:no (?:external |web |online )?research|do not (?:browse|research|search the web)|without (?:web |external |online )?research|offline only)\b/i.test(t)) return false;
-  if (/\b(?:don['’]t (?:browse|research|search)|no (?:web|internet|browsing)|use only (?:local|provided)|uden (?:ekstern |online )?(?:research|netadgang)|ingen (?:ekstern |online )?research|søg ikke|brug kun (?:mine|lokale))\b/i.test(t)) return false;
-  // A mixed build may mention a package, API or database while explicitly asking for visual direction.
-  if (NON_DESIGN_RE.test(t) && !/\b(?:art direction|design inspiration|visual references?|redesign|inspirationskilder)\b/i.test(t)) return false;
-  const n = Math.max(0, opts?.attachmentCount ?? 0);
-  // Attachments / clone-from-shot are the visual source — no gallery mood board.
-  if (n > 0 && (isCloneFromReferenceAsk(t, n) || isAttachmentComposeAsk(t, n))) {
-    return false;
-  }
-  if (cloneFromProvidedSource(t)) {
-    return false;
-  }
-  if (isOpenUiAsk(t)) return true;
-  if (/\b(?:liquid glass|less generic|mindre generisk)\b/i.test(t) && /\b(?:site|page|hjemmeside|design|visual|look|inspiration|redesign|effect)\b/i.test(t)) return true;
-  if (DESIGN_NEED_RE.test(t)) return true;
-  if (/\b(?:design|create|make|build|animate|art direct|render|illustrate|inspiration|lav|skab|tegn|design[e]?)\b/i.test(t)
-      && /\b(?:posters?|artwork|animations?|motion graphics?|illustration\w*|title sequence|cover art|brand identity|art direction|3d (?:scene|render)|infographics?|plakat\w*|hjemmeside\w*|brugerflade\w*|visuel\w*|grafik)\b/i.test(t)) return true;
-  return false;
+  if (!t || opts.taskVisualNeed === "locked" || hasLocalSourceLimit(t) || hasResearchCap(t)) return false;
+  const n = Math.max(0, opts.attachmentCount ?? 0);
+  if (n && (isCloneFromReferenceAsk(t, n) || isAttachmentComposeAsk(t, n))) return false;
+  if (cloneFromProvidedSource(t)) return false;
+  return opts.taskVisualNeed === "explore" || opts.uiOutcome === true || !!opts.sourceCategories?.length;
 }
 
-/**
- * WHAT THE ASK IS *NOT* — and why this exists.
- *
- * MEASURED (`run_example_1c0050`, 2026-09-29): the NORDFIX brief says *"The goal is not to make NordFix
- * look like a traditional IT company, agency, SaaS product or futuristic technology brand."* The design
- * brain read the word "saas" and classified the whole ask as `dashboard`, so the served plan read
- * "Intent: dashboard craft research" and shipped dashboard/design-system categories — for a portfolio and
- * business website. A negation in a brief is a REQUIREMENT; treating a ruled-out category as the target
- * aims the research at the wrong subject before a single source is opened.
- */
+// Exclusions only affect local ranking. Never turn a negative example into
+// a query, an inferred category or a repeated style cue in the prompt.
 const NEGATION_RE = /\b(?:not|no|never|avoid|avoiding|without|isn't|aren't|don't|doesn't|rather than|instead of|unlike|far from|anything but)\b/i;
-/**
- * Only exclusions that name a CATEGORY matter here. A brief is full of ordinary negations ("no
- * unnecessary friction"); what must never become a research target is a ruled-out deliverable shape.
- */
-const CATEGORY_TERM_RE =
-  /\b(?:dashboard|admin|analytics|saas|e-?commerce|shop|store|checkout|cart|form|signup|login|onboarding|app\s*ui|mobile\s*app|landing|marketing|agency|corporate|it\s+company|startup|infographic|mood\s*board)\b/i;
-
-/** The ask with every negated span blanked out, so excluded categories cannot classify it. */
 export function stripNegatedCategories(text: string): { text: string; excluded: string[] } {
   const raw = String(text || "");
   const excluded: string[] = [];
@@ -229,183 +78,18 @@ export function stripNegatedCategories(text: string): { text: string; excluded: 
     const tail = sentence.slice(negation.index);
     const cut = tail.search(/\b(?:but|however|yet|instead)\b/i);
     const excludedSpan = cut > 0 ? tail.slice(0, cut) : tail;
-    if (CATEGORY_TERM_RE.test(excludedSpan)) excluded.push(excludedSpan.replace(/\s+/g, " ").trim());
+    excluded.push(excludedSpan.replace(/\s+/g, " ").trim());
     out += `${sentence.slice(0, negation.index)} ${sentence.slice(negation.index + excludedSpan.length)} `;
   }
   return { text: out.replace(/\s+/g, " "), excluded: excluded.slice(0, 6) };
 }
 
-function inferDesignType(text: string): { designType: string; reason: string; excluded: string[] } {
-  const { text: positive, excluded } = stripNegatedCategories(text);
-  const kind = (designType: string, reason: string) => ({ designType, reason, excluded });
-  // A SITE is a site: portfolio and business pages are multi-page marketing deliverables, and calling
-  // them "dashboard" sends the entire research plan into app-UI categories.
-  if (/\b(portfolio|personal\s+site)\b/.test(positive)) return kind("portfolio", "ask names a portfolio");
-  if (/\b(website|web\s+site|homepage|home\s+page|business\s+site|marketing\s+site)\b/.test(positive)) {
-    return kind("landing-page", "ask names a website/page deliverable");
-  }
-  if (/\b(dashboard|admin|analytics)\b/.test(positive)) return kind("dashboard", "ask names a dashboard/admin surface");
-  if (/\b(e-?commerce|shop|store|checkout|cart)\b/.test(positive)) return kind("e-commerce", "ask names a shop/checkout");
-  if (/\b(form|signup|login|onboarding)\b/.test(positive)) return kind("form", "ask names a form/onboarding flow");
-  if (/\b(app\s*ui|mobile\s*app|product\s+ui)\b/.test(positive)) return kind("app-ui", "ask names an app UI");
-  if (/\bsaas\b/.test(positive)) return kind("app-ui", "ask names a SaaS product surface");
-  if (
-    STYLE_KEYWORDS.some((k) => positive.includes(k)) &&
-    !PATTERN_KEYWORDS.some((k) => positive.includes(k))
-  ) {
-    return kind("style-first", "ask is style-led");
-  }
-  return kind("ui-craft", "no explicit deliverable shape; general craft research");
-}
-
-function wantsGalleryCatalog(text: string, styleKeywords: string[]): boolean {
-  if (GALLERY_LOOK_RE.test(text) || /\b(?:less generic|non.generic|distinctive|unique look|less templated|original visual|mindre generisk|særpræg|visuel inspiration)\b/i.test(text)) return true;
-  if (/\b(impress(?:ive)?|showcase|best\s+(website|landing|ui))\b/i.test(text) && styleKeywords.length > 0) {
-    return true;
-  }
-  return false;
-}
-
-export function buildDesignResearchPlan(
-  task: string,
-  opts?: { attachmentCount?: number },
-): DesignResearchPlan {
+export function buildDesignResearchPlan(task: string, opts: DesignResearchOptions = {}): DesignResearchPlan {
   const active = needsFrontendDesignResearch(task, opts);
-  if (!active) {
-    return {
-      active: false,
-      intentSummary: "not a frontend/app-design research ask",
-      designType: "n/a",
-      categories: [],
-      routeDetails: [],
-      preferredDomains: [],
-      suggestedQueries: [],
-      styleKeywords: [],
-      patternKeywords: [],
-      motionKeywords: [],
-      accessibilityKeywords: [],
-    };
-  }
-
-  const text = task.toLowerCase();
-  const positiveText = stripNegatedCategories(text).text;
-  const styleKeywords = extractMatches(positiveText, STYLE_KEYWORDS);
-  const patternKeywords = extractMatches(positiveText, PATTERN_KEYWORDS);
-  const motionKeywords = extractMatches(positiveText, MOTION_KEYWORDS);
-  const accessibilityKeywords = extractMatches(positiveText, ACCESSIBILITY_KEYWORDS);
-  const inferred = inferDesignType(text);
-  const designType = inferred.designType;
-  const styleOnly = designType === "style-first";
-
-  const categories = new Set<DesignResearchCategory>();
-  // Every CATEGORY trigger reads the NEUTRALISED ask: a word the brief ruled out must not open a
-  // research category (the measured failure was "not a SaaS product" opening dashboards/design-systems).
-  // Gallery catalog only when look/award/inspiration-shaped — not every open UI ask.
-  const artwork = /\b(?:poster|artwork|illustration|cover art|art direction|brand identity|title sequence|plakat|grafik|motion graphics?|3d (?:scene|render))\b/i.exec(positiveText);
-  if (artwork || wantsGalleryCatalog(positiveText, styleKeywords)) {
-    categories.add("gallery");
-  }
-  // Vague requests for a fresher look benefit from editorial references beyond a gallery's page shells.
-  if (categories.has("gallery") && !styleKeywords.length && !patternKeywords.length &&
-      /\b(?:less generic|non.generic|less templated|mindre generisk)\b/i.test(positiveText)) {
-    categories.add("typography");
-  }
-  if (patternKeywords.length > 0) categories.add("patterns");
-  if (
-    styleKeywords.length > 0 ||
-    positiveText.includes("font") ||
-    positiveText.includes("typography")
-  ) {
-    categories.add("typography");
-  }
-  if (
-    positiveText.includes("color") ||
-    positiveText.includes("palette") ||
-    positiveText.includes("gradient") ||
-    /#[0-9a-f]{3,8}\b/.test(positiveText)
-  ) {
-    categories.add("color");
-  }
-  if (motionKeywords.length > 0 || /\b(webgl|three\.?js|shader)\b/.test(positiveText)) {
-    categories.add("motion");
-  }
-  if (accessibilityKeywords.length > 0) categories.add("accessibility");
-
-  if (
-    designType === "dashboard" ||
-    designType === "app-ui" ||
-    /\b(?:admin|dashboard|analytics|saas)\b/.test(positiveText)
-  ) {
-    categories.add("dashboards");
-    categories.add("design-systems");
-  }
-  if (designType === "e-commerce" || /\b(?:e-?commerce|storefront|checkout|cart|shop)\b/.test(positiveText)) {
-    categories.add("ecommerce");
-    if (/\bcheckout\b/.test(positiveText)) categories.add("forms");
-  }
-  if (
-    designType === "form" ||
-    /\b(?:signup|login|onboarding|forms?)\b/.test(positiveText)
-  ) {
-    categories.add("forms");
-    categories.add("accessibility");
-  }
-  if (!styleOnly && patternKeywords.length === 0 && !categories.has("gallery")) {
-    categories.add("patterns");
-  }
-
-  const categoryList = [...categories];
-  const routeDetails = getDesignResearchRoutes(categoryList, positiveText);
-  const preferredDomains = getDesignResearchDomains(categoryList, 8, positiveText);
-
-  // Ask-anchored query suggestions (no site: host ritual unless gallery active).
-  const topicTerms = uniqueLimited(
-    [
-      ...styleKeywords.slice(0, 2),
-      ...patternKeywords.slice(0, 2),
-      ...motionKeywords.slice(0, 2),
-      artwork?.[0] || (designType === "style-first" ? "web design" : designType.replace(/-/g, " ")),
-    ],
-    5,
-  );
-  const suggestedQueries: string[] = [];
-  if (topicTerms.length) {
-    suggestedQueries.push(topicTerms.join(" "));
-  }
-  if (categories.has("typography") && styleKeywords.length) {
-    suggestedQueries.push(
-      uniqueLimited([...styleKeywords.slice(0, 2), "typography", "type system"], 4).join(" "),
-    );
-  }
-  if (categories.has("motion") && motionKeywords.length) {
-    suggestedQueries.push(
-      uniqueLimited([...motionKeywords.slice(0, 2), "css", "interaction"], 4).join(" "),
-    );
-  }
-
-  const intentParts = [
-    `${designType} craft research`,
-    styleKeywords.length ? `style: ${styleKeywords.slice(0, 2).join(", ")}` : "",
-    patternKeywords.length
-      ? `patterns: ${patternKeywords.slice(0, 2).join(", ")}`
-      : "",
-    motionKeywords.length ? `motion: ${motionKeywords.slice(0, 2).join(", ")}` : "",
-  ].filter(Boolean);
-
+  const categories = active ? [...new Set(opts.sourceCategories)] : [];
   return {
-    active: true,
-    intentSummary: intentParts.join(" | "),
-    designType,
-    designTypeReason: inferred.reason,
-    excludedCategories: inferred.excluded,
-    categories: categoryList,
-    routeDetails,
-    preferredDomains,
-    suggestedQueries: uniqueLimited(suggestedQueries, 4),
-    styleKeywords,
-    patternKeywords,
-    motionKeywords,
-    accessibilityKeywords,
+    active, visualNeed: opts.taskVisualNeed ?? "unknown", categories,
+    preferredDomains: getDesignResearchDomains(categories),
   };
 }
 
@@ -413,42 +97,22 @@ export function buildDesignResearchPlan(
 // broader survey.
 export function formatDesignResearchPlanForPrompt(
   plan: DesignResearchPlan,
-  opts?: { breadthAware?: boolean; breadthFloor?: number },
+  opts?: { breadthAware?: boolean; breadthFloor?: number; explore?: boolean },
 ): string {
   if (!plan.active) return "";
   const lines = [
     "",
     "### Frontend / app-design research brain (active for this ask)",
-    `Intent: ${plan.intentSummary}${plan.designTypeReason ? ` — ${plan.designTypeReason}` : ""}`,
-    "Criterion-first: deep-read primary sources that teach the named subject/technique",
-    "(docs, specs, technique writeups, demos). You choose URLs that serve THIS ask.",
-    "Do not replace the ask with a generic gallery mood board or an unrelated look you prefer.",
-    "Extract TECHNIQUES for craft; invent an ORIGINAL subject for open UI",
-    "(do not republish another brand wholesale).",
-    "For visual inspiration, use web_search with visualReferences=true where allowed. Follow the",
-    "vetted leads to their live projects. Check what changes with input, time and screen size.",
-    "Separate observations from implementation hypotheses. Ask what explains the impression,",
-    "how it might work here and what evidence would change that decision. Preserve requested fidelity.",
+    ...((opts?.explore ?? plan.visualNeed === "explore") ? [
+      "Criterion-first. If the brief leaves the direction open and time and permissions allow, gather visual evidence before committing to a subject, structure, assets or effects.",
+      "Use web_search with visualReferences=true and a public query about the experience or technique sought. Follow vetted leads to the actual projects with browse_page mode=both. Compare contrasting approaches when the first one feels interchangeable.",
+      "Trace what creates the impression. Relate prominent forms and empty space to the content and media. For a changing state, observe what triggers it, what moves relative to what, and how it settles. Check relevant rendering details against the page before inferring its implementation.",
+      "Let that evidence change a decision. If the same design would still work with unrelated content swapped in, reconsider what the audience actually does or cares about. Derive structure from that. A requested technique can serve any subject.",
+    ] : [
+      "Criterion-first. Start with the project's own materials and any references the user supplied. Resolve a specific gap with relevant primary sources when permitted.",
+    ]),
+    "Keep the user's subject, identity, source limits and requested fidelity. Separate observed facts from hypotheses. Use the quality bar to judge the result, never to choose its form.",
   ];
-  // The ask's own exclusions are requirements. They are stated so the plan cannot quietly research the
-  // thing the brief ruled out (the measured failure: "not a SaaS product" became "dashboard research").
-  if (plan.excludedCategories?.length) {
-    lines.push(
-      "RULED OUT by the ask (treat as a requirement, not a target): " +
-        plan.excludedCategories.map((span) => `"${span.slice(0, 140)}"`).join("; "),
-    );
-  }
-  if (plan.suggestedQueries.length) {
-    lines.push("Ask-anchored search ideas (edit freely):");
-    for (const q of plan.suggestedQueries) lines.push(`- ${q}`);
-  }
-  if (plan.preferredDomains.length) {
-    const groups = plan.routeDetails.map(route => {
-      const hosts = route.domains.filter(host => plan.preferredDomains.includes(host)).slice(0, 2);
-      return hosts.length ? `${route.category} (${hosts.join(", ")})` : "";
-    }).filter(Boolean);
-    lines.push(`Curated leads for this brief — ${groups.join(" · ")}. Choose by relevance and respect the user's source limits.`);
-  }
   lines.push(
     opts?.breadthAware
       ? "The ask itself invited research, so breadth is part of the ask: one source is a starting " +

@@ -62,14 +62,23 @@ def check_local(path):
         raise ValueError(f"{path.name} is not a regular file.")
 
 
-def verify(path, pin):
+def verify(path, pin, progress=None):
     check_local(path)
     if not path.is_file() or path.stat().st_size != pin["size"]:
         raise ValueError(f"{path.name} is missing or has the wrong size.")
     print("Checking", path.name, flush=True)
     with path.open("rb") as stream:
-        if hashlib.file_digest(stream, "sha256").hexdigest() != pin["sha256"]:
+        sha=hashlib.sha256()
+        last=time.monotonic()
+        if progress:progress("verify",path.name,0,pin["size"])
+        while chunk:=stream.read(4*MIB):
+            sha.update(chunk)
+            if progress and time.monotonic()-last>=0.5:
+                progress("verify",path.name,stream.tell(),pin["size"])
+                last=time.monotonic()
+        if sha.hexdigest() != pin["sha256"]:
             raise ValueError(f"SHA-256 mismatch for {path.name}. Move that file aside before retrying.")
+        if progress:progress("verify",path.name,pin["size"],pin["size"])
 
 
 def partial(path, pin):
@@ -102,10 +111,11 @@ class PublicRedirects(HTTPRedirectHandler):
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
-def transfer(opener, url, part, total):
+def transfer(opener, url, part, total, progress=None):
     start = part.stat().st_size if part.exists() else 0
     if start == total:
         return
+    if progress:progress("download",part.name,start,total)
     headers = {"Accept-Encoding": "identity", "User-Agent": "Clasped-Models/1"}
     if start:
         headers["Range"] = f"bytes={start}-"
@@ -132,16 +142,18 @@ def transfer(opener, url, part, total):
                 if not chunk:
                     raise http.client.IncompleteRead(b"")
                 target.write(chunk)
-                if time.monotonic() - report >= 10:
-                    print(f"  {target.tell()/total:.1%}  {target.tell()/MIB:.0f} MiB", flush=True)
+                if time.monotonic() - report >= (0.5 if progress else 10):
+                    if progress:progress("download",part.name,target.tell(),total)
+                    else:print(f"  {target.tell()/total:.1%}  {target.tell()/MIB:.0f} MiB", flush=True)
                     report = time.monotonic()
             target.flush()
             os.fsync(target.fileno())
+            if progress:progress("download",part.name,total,total)
 
 
-def acquire(opener, path, pin, url):
+def acquire(opener, path, pin, url, progress=None):
     if path.exists():
-        verify(path, pin)
+        verify(path, pin, progress)
         return
     path.parent.mkdir(parents=True, exist_ok=True)
     pending(path, pin)
@@ -149,7 +161,7 @@ def acquire(opener, path, pin, url):
     print("Fetching", path.name, flush=True)
     for attempt in range(4):
         try:
-            transfer(opener, url, part, pin["size"])
+            transfer(opener, url, part, pin["size"], progress)
             break
         except HTTPError as exc:
             exc.close()
@@ -159,7 +171,7 @@ def acquire(opener, path, pin, url):
             if attempt == 3:
                 raise ValueError(f"Network interrupted on {path.name}. Rerun to resume.") from None
         time.sleep(2 ** attempt)
-    verify(part, pin)
+    verify(part, pin, progress)
     # Publish without replacing a pre-existing user file.
     if os.name == "nt":
         part.rename(path)
@@ -261,7 +273,7 @@ def publish(plan):
     print("Registered. Restart Clasped to reload profiles.")
 
 
-def run(args):
+def run(args, prepare_backend=None, progress=None):
     lock = manifest()
     if args.command == "list":
         for key in GROUPS:
@@ -274,7 +286,7 @@ def run(args):
         raise ValueError("A model path leaves the chosen folder or crosses a directory link.")
     if args.command == "verify":
         for path, pin, _ in entries:
-            verify(path, pin)
+            verify(path, pin, progress)
         print(f"Verified {len(entries)} pinned files. No changes.")
         return
     row = profile(lock, key, folder)
@@ -293,12 +305,14 @@ def run(args):
         action += ", updating installer-managed model paths"
     if not args.yes and (not sys.stdin.isatty() or input(action + " under the listed terms? [y/N] ").strip().lower() not in ("y", "yes")):
         raise ValueError("Cancelled. No changes. Use --yes for explicit non-interactive approval.")
+    if prepare_backend and fetch:prepare_backend(key)
     opener = build_opener(ProxyHandler({}), PublicRedirects()) if fetch else None
     for path, pin, url in entries:
         if fetch:
-            acquire(opener, path, pin, url)
+            acquire(opener, path, pin, url, progress)
         else:
-            verify(path, pin)
+            verify(path, pin, progress)
+    if prepare_backend and not fetch:prepare_backend(key)
     publish(plan)
     if not (ROOT / row["library"] / META[key][2]).is_file():
         print("Model verified. Its engine must still be installed under", row["library"])

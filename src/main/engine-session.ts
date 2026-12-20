@@ -53,7 +53,7 @@ import {
   retentionProtect,
 } from "../core/workspace/retention";
 import { runAgent, AgentResult } from "../core/agent/loop";
-import { isExplicitResearchAsk, isScratchUiPath } from "../core/agent/delivery-gate";
+import { isExplicitResearchAsk, isScratchUiPath, isOpenUiAsk } from "../core/agent/delivery-gate";
 import { enhancePrompt } from "../core/agent/prompt-enhance";
 import { compileContext, compileContextRescued } from "../core/context/compiler";
 import {
@@ -324,6 +324,7 @@ import { McpInstallRequestSchema, prepareMcpInstall, installMcpProposal, manageM
 import { stopMcpOperations } from "../core/mcp/install-artifacts";
 import { registerMcpClientTools } from "../core/mcp/register-tools";
 import { selectActiveMcpServers } from "../core/mcp/intent";
+import { pentestRequest } from "../core/mcp/mentions";
 import {
   isInstaticEnabled,
   normalizeInstaticConfig,
@@ -582,6 +583,7 @@ interface ActiveRun {
   controller: AbortController;
   steers: string[];
   forceCompact: boolean;
+  reviewOnly?: boolean;
 }
 
 function newRunId(): string {
@@ -1533,6 +1535,14 @@ export class EngineSession {
     }
     validateAttachments(normalized);
     const baseText = resolveTaskText(String(task ?? ""), normalized.length);
+    // Review is a one-request boundary. Check the current human text before
+    // importing previous steers, selecting MCP servers or enabling automation.
+    const reviewNotes = pentestRequest(previewCapabilityText(baseText));
+    if (reviewNotes !== undefined) {
+      if (opts.mcpWorkspaceOnly || opts.mcpReadOnly || opts.goalMode || opts.evolveMode)
+        throw new Error("Use @pentest in a direct Chat or IDE request with Goal and Evolve switched off.");
+      if (normalized.length) throw new Error("@pentest accepts pasted, redacted reports only. Remove attachments and paste the relevant excerpts.");
+    }
     /**
      * Steers are user-authored corrections, not transcript trivia. A resumed run
      * must receive the exact prior steers before task-contract derivation, so the
@@ -1543,7 +1553,7 @@ export class EngineSession {
       .map((steer) => String(steer || "").trim())
       .filter((steer) => steer && !baseText.includes(steer))
       .slice(-16);
-    const text = carriedSteers.length
+    const text = reviewNotes === undefined && carriedSteers.length
       ? `${baseText}\n\n## CARRIED USER CORRECTIONS (exact, authoritative; they update the original ask)\n${carriedSteers
           .map((steer, index) => `${index + 1}. ${steer}`)
           .join("\n")}`
@@ -1556,7 +1566,7 @@ export class EngineSession {
       // @tags are the explicit grant; a reversing ask additionally grants any installed server whose
       // own tools prove it can reverse, so the capability is native rather than something the user has
       // to know to spell.
-      this.mcpActiveServers = selectActiveMcpServers(capabilityText, this.listMcpMentionServers());
+      this.mcpActiveServers = reviewNotes !== undefined ? [] : selectActiveMcpServers(capabilityText, this.listMcpMentionServers());
     } catch {
       // An unreadable server catalogue cannot establish a grant. Null is reserved
       // for entry points without per-ask routing and would expose every server.
@@ -1642,7 +1652,7 @@ export class EngineSession {
       // duplicate uploads and identity manifests into the user's project root.
     }
     const controller = new AbortController();
-    const active: ActiveRun = { runId, controller, steers: [], forceCompact: false };
+    const active: ActiveRun = { runId, controller, steers: [], forceCompact: false, reviewOnly: reviewNotes !== undefined };
     this.active = active;
     // The prior run is continued from a bounded typed receipt, never by
     // replaying its raw assistant/tool transcript into a fresh task.
@@ -1739,7 +1749,12 @@ export class EngineSession {
     const visualContinuation = !!priorRunContinuity && priorArtifactPaths.some(file =>
       /\.(?:html?|s?css|tsx|jsx|vue|svelte|svg)$/i.test(file));
     const contractDraftWorthModelCall =
-      visualContinuation || text.trim().length > 900 ||
+      text.trim().length > 900 || visualContinuation ||
+      // Decide the scope of short briefs too. High-effort fresh runs get
+      // semantic routing in any language, even without familiar UI nouns.
+      (!priorRunContinuity && ["high", "xhigh"].includes((opts.reasoning ?? config.reasoning)?.level ?? "") &&
+        (opts.intentClarify ?? config.intentClarify) !== "off") ||
+      isOpenUiAsk(text) ||
       normalized.length > 0 ||
       workspaceMentions.length > 0 ||
       researchStance === "deep" ||
@@ -1870,7 +1885,9 @@ export class EngineSession {
       if (this.active === active) this.active = null;
     };
 
-    if ((this.config as ClaspConfig).provider.provider === "ninfer" && !planMode) {
+    if (reviewNotes === "") {
+      // The local inventory view needs no inference worker.
+    } else if ((this.config as ClaspConfig).provider.provider === "ninfer" && !planMode) {
       // Same quick-start contract as llama.cpp: RUN starts the engine and
       // loads the model instead of making the user open SETUP first.
       const activeConfig = this.config as ClaspConfig;
@@ -1938,6 +1955,31 @@ export class EngineSession {
       provider: planMode ? resolvePlanProviderConfig(config) ?? config.provider : config.provider,
       reasoning: opts.reasoning ?? config.reasoning,
     };
+    if (reviewNotes !== undefined) {
+      // An in-process MCP session owns this request. No normal agent registry,
+      // research, task auditor, scout or automatic memory/continuation updates.
+      void (async () => {
+        emitter.emit("run", { runId, task: text, projectRoot: root, provider: runProvider.name,
+          model: runConfig.provider.model, maxIterations: 1 });
+        emitter.emit("status", { message: "@pentest · supplied evidence only · no target access" });
+        try {
+          const { reviewFindings } = await import("../core/mcp/defensive-review");
+          const result = await reviewFindings({ notes: reviewNotes, emitter, provider: runProvider,
+            model: runConfig.provider.model || "", reasoning: runConfig.reasoning, policy: this.getToolPolicy(),
+            signal: controller.signal, servers: this.listMcpMentionServers() });
+          controller.signal.throwIfAborted();
+          emitter.emit("result", { runId, stopReason: result.incomplete ? "incomplete" : "finished",
+            summary: result.summary, iterations: result.iterations, usage: result.usage, workspaceMutated: false });
+        } catch (error) {
+          const cancelled = controller.signal.aborted;
+          emitter.emit("error", { error: cancelled ? "Review cancelled." : error instanceof Error ? error.message : String(error), cancelled });
+        } finally {
+          if (this.active === active) this.active = null;
+          this.releaseRunBrowser(runId);
+        }
+      })();
+      return { runId };
+    }
     let taskAuditProvider: Provider | undefined;
     const taskAuditCfg = resolveTaskAuditProviderConfig(config);
     if (taskAuditCfg) {
@@ -2320,6 +2362,8 @@ export class EngineSession {
                 modelDose: hints?.modelDose,
                 workspaceDelivery: hints?.workspaceDelivery,
                 researchNeed: hints?.researchNeed,
+                taskVisualNeed: hints?.taskVisualNeed, independentCreation: hints?.independentCreation,
+                delegated: true,
                 visibleOutcome: hints?.visibleOutcome,
                 uiOutcome: hints?.uiOutcome,
                 maxRunTokens: hints?.maxRunTokens,
@@ -3365,7 +3409,10 @@ export class EngineSession {
           // Research memory is additive; a migration failure must not block a run.
         }
         let memoryPreferOrder: string[] | undefined;
-        const memoryRetrieval = serveMemory
+        // Avoid spending an embedding + rerank call on material that cannot
+        // enter an independent opening. Explicit pins stay in the compiler.
+        const deferExamples = hints?.independentCreation && !priorRunContinuity && !opts.allowHistoryImport;
+        const memoryRetrieval = serveMemory && !deferExamples
           ? await memoryRetrievalService.retrieve({
               store,
               projectRoot: root,
@@ -3405,6 +3452,8 @@ export class EngineSession {
           modelDose: hints?.modelDose,
           workspaceDelivery: hints?.workspaceDelivery,
           researchNeed: hints?.researchNeed,
+          taskVisualNeed: hints?.taskVisualNeed, independentCreation: hints?.independentCreation,
+          delegated: hints?.delegated,
           visibleOutcome: hints?.visibleOutcome,
           uiOutcome: hints?.uiOutcome,
           maxRunTokens: hints?.maxRunTokens,
@@ -3432,10 +3481,8 @@ export class EngineSession {
           retrievalTask,
           attachmentCount: normalized.length,
           serveMemory,
-          stickyNotes: [loadStickyNotes(root), mainStickyExtra]
-            .map((s) => String(s || "").trim())
-            .filter(Boolean)
-            .join("\n\n"),
+          stickyNotes: loadStickyNotes(root),
+          modelHandoff: mainStickyExtra,
           allowHistoryImport: opts.allowHistoryImport === true,
           // The user's own session action decides this, never the ask's wording: this run is a
           // continuation exactly when it was handed the previous run's receipt. Goal mode drops that
@@ -3554,6 +3601,7 @@ export class EngineSession {
       researchStance,
       adaptiveTaskLoop,
       forceAdaptiveTaskLoop,
+      allowHistoryImport: opts.allowHistoryImport === true,
       goalMode: opts.goalMode === true,
       goalId: opts.goalId,
       evolveMode: opts.evolveMode === true,
@@ -3635,6 +3683,7 @@ export class EngineSession {
   steer(text: string): { ok: boolean; error?: string } {
     const note = String(text ?? "").trim();
     if (!this.active || !note) return { ok: false };
+    if (this.active.reviewOnly) return { ok: false, error: "Send amended notes as a new @pentest review." };
     // Never cut an editor target or its end delimiter in half in applyLiveSteers.
     const queued = [...this.active.steers,note].join("\n\n");
     if (queued.includes(PREVIEW_DATA_OPEN) && queued.length > 8000) {
@@ -6745,6 +6794,7 @@ export class EngineSession {
   ): Promise<{
     ok: boolean;
     skillPath?: string;
+    skillNotice?: string;
     holographyQueued?: boolean;
     error?: string;
     qualityIssues?: string[];
@@ -6776,7 +6826,9 @@ export class EngineSession {
       }
       // The setting controls an extra fresh probe for already validated
       // capsules. It never permits an untested capsule to become active.
-      if (cap.reconstructionReceipt && !(this.config as ClaspConfig).probeOnPromote) {
+      if (cap.reconstructionReceipt && !(this.config as ClaspConfig).probeOnPromote &&
+          receiptSupport(cap.reconstructionReceipt)!=="deficient" &&
+          (!cap.sourceHash||cap.reconstructionReceipt.sourceBasis==="retained-source")) {
         return { ok: true, receipt: cap.reconstructionReceipt };
       }
       const retained = cap.sourceHash ? resolveRunSourceHandle(this.root, "promotion", cap.sourceHash) : undefined;
@@ -6816,7 +6868,13 @@ export class EngineSession {
        * A failed probe must leave the known-good version untouched, so the refusal below is
        * unchanged and still happens before any store write.
        */
+      const before=improvementHash(cap);
+      const rootAtReview=this.root;
       const probe = await probeBeforeApprove(cap);
+      const current=this.store===store && this.root===rootAtReview ? scopedGet(cap.id) : undefined;
+      if(!current||improvementHash(current)!==before){
+        return {ok:false,error:"The workspace or capsule changed during review. Reload Memory and review the current revision."};
+      }
       if (!probe.ok) {
         return {
           ok: false,
@@ -6831,6 +6889,14 @@ export class EngineSession {
           probeDetail: probe.detail,
         };
       }
+      if(receiptSupport(probe.receipt)==="deficient")return {
+        ok:false,error:"The model could not reconstruct this capsule reliably. Review the demonstration before retrying.",
+        probeDetail:probe.receipt.detail
+      };
+      if(cap.sourceHash && probe.receipt.sourceBasis==="capsule-consistency-only")return {
+        ok:false,error:"The original source is unavailable for this revision. Restore its source evidence or review a fresh import.",
+        probeDetail:probe.receipt.detail
+      };
       const q = assessCapsuleQuality(cap, {
         allowScar: !!String(cap.experience || "").trim(),
         // Host validation rejects structural corruption; semantic sufficiency is established by
@@ -6866,7 +6932,7 @@ export class EngineSession {
       status === "approved" ? approvedReceipt : undefined,
       requestedScope,
     );
-    if (!ok) return { ok: false };
+    if (!ok) return { ok:false,error:"The status was not saved. Refresh the workspace and check the capsule evidence and revision." };
     if (status === "approved" && approvedReceipt?.assessmentVersion === 2) {
       // Endpoint hashes must be stamped on the STORED capsule, not on the projected
       // copy above, or every band edge would read as freshness-unverified.
@@ -6891,6 +6957,8 @@ export class EngineSession {
       }
       if (cap && String(cap.kind) === "skill") {
         const res = materializeCapsuleAsSkill(this.root, cap);
+        if(res.skipped==="exists")return {ok:true,skillNotice:"An existing skill with this name was kept unchanged.",holographyQueued};
+        if(!res.ok)return {ok:true,skillNotice:"Capsule approved. Skill file was not created. "+(res.error||res.skipped||"Check write permissions."),holographyQueued};
         if (res.ok && res.path) return { ok: true, skillPath: res.path, holographyQueued };
       }
     }
@@ -8342,16 +8410,23 @@ export class EngineSession {
       }
     }
     const plan = planPortableModelImport(parsed.profile, { modelsDir: targetModelsDir });
+    const selected = new Set(parsed.profile.models.filter(m=>opts.downloadAll||m.selected===true).map(m=>m.id));
+    if(!selected.size&&!opts.installRuntime&&!opts.installEmbedding)return {ok:false,message:"Select at least one model or component.",downloaded:[],skipped:[],quickRuns:0};
     const downloaded: string[] = [];
     const skipped: string[] = [];
     const failed: Array<{ id: string; error: string }> = [];
+    for (const model of plan.localOnlyUnavailable) {
+      if(selected.has(model.id))failed.push({id:model.id,error:"Local file missing. Choose its existing library or add the file first."});
+    }
     for (const entry of plan.entries) {
+      if(!selected.has(entry.model.id))continue;
       if (!entry.needsDownload) {
         skipped.push(entry.model.id);
-        continue;
-      }
-      if (!opts.downloadAll && entry.model.selected !== true) {
-        skipped.push(entry.model.id);
+        const {hfRepo,mmprojFilename,localOnly}=entry.model;
+        if(mmprojFilename&&hfRepo&&!localOnly&&entry.existingPath&&!fs.existsSync(path.join(path.dirname(entry.existingPath),path.basename(mmprojFilename)))){
+          const projector=await downloadGguf({repo:hfRepo,filename:mmprojFilename,token,modelsDir:path.dirname(entry.existingPath)});
+          if(!projector.ok)failed.push({id:entry.model.id,error:"Vision projector: "+redactHfSecrets(projector.message)});
+        }
         continue;
       }
       const model = entry.model;
@@ -8378,18 +8453,19 @@ export class EngineSession {
         },
       });
       if (!res.ok) {
-        failed.push({ id: model.id, error: res.message });
+        failed.push({ id: model.id, error: redactHfSecrets(res.message) });
         continue;
       }
       downloaded.push(model.id);
       if (model.mmprojFilename) {
-        await downloadGguf({
+        const projector=await downloadGguf({
           repo: model.hfRepo,
           filename: model.mmprojFilename,
           token,
           modelsDir: targetModelsDir,
           subdir,
         });
+        if(!projector.ok)failed.push({id:model.id,error:"Vision projector: "+redactHfSecrets(projector.message)});
       }
     }
 
@@ -8397,8 +8473,8 @@ export class EngineSession {
     const byFilename = new Map(after.map((model) => [model.filename.toLowerCase(), model]));
     const modelPaths = new Map<string, { modelPath: string; mmprojPath?: string }>();
     for (const model of parsed.profile.models) {
-      if (!model.filename) continue;
-      const hit = byFilename.get(model.filename.toLowerCase());
+      if (!model.filename||!selected.has(model.id)) continue;
+      const hit = byFilename.get(path.basename(model.filename).toLowerCase());
       if (hit) modelPaths.set(model.id, { modelPath: hit.path, ...(hit.mmprojPath ? { mmprojPath: hit.mmprojPath } : {}) });
     }
 
@@ -8409,6 +8485,9 @@ export class EngineSession {
         if (!model || !found) return null;
         const portable: PortableQuickRun = {
           ...run,
+          extraArgs: undefined,
+          sourceCli: undefined,
+          skipAutoServerArgs: undefined,
           // Hardware tuning is intentionally not portable; re-evaluate on this machine.
           contextSize: undefined,
           gpuLayers: undefined,
@@ -8421,17 +8500,20 @@ export class EngineSession {
       .slice(0, 24);
 
     const currentModel = parsed.profile.currentModelId ? modelPaths.get(parsed.profile.currentModelId) : undefined;
+    const existing = llama.quickRuns || [];
+    const added = importedQuickRuns.filter(run=>!existing.some(old=>old.id===run.id)).slice(0,Math.max(0,24-existing.length));
+    const overflow=importedQuickRuns.filter(run=>!existing.some(old=>old.id===run.id)).length-added.length;
     const patch: Partial<LlamaCppConfig> = {
       modelsDir: targetModelsDir,
-      quickRuns: importedQuickRuns,
-      autoTune: true,
+      quickRuns: [...existing,...added],
       ...(currentModel ? {
+        autoTune: true,
         modelPath: currentModel.modelPath,
-        ...(currentModel.mmprojPath ? { mmprojPath: currentModel.mmprojPath } : {}),
+        mmprojPath: currentModel.mmprojPath || "",
         ...(parsed.profile.currentSettings.thinking !== undefined ? { thinking: parsed.profile.currentSettings.thinking } : {}),
       } : {}),
     };
-    this.saveLlamaConfig(patch, { bypassPin: true });
+    if(modelPaths.size)this.saveLlamaConfig(patch, { bypassPin: true });
 
     let runtimeInstalled = false;
     if (opts.installRuntime) {
@@ -8452,21 +8534,23 @@ export class EngineSession {
       }
     }
 
+    if(opts.installRuntime&&!runtimeInstalled)failed.push({id:"llama.cpp",error:"Runtime setup failed. Retry in Models."});
+    if(opts.installEmbedding&&!embeddingInstalled)failed.push({id:"embedding",error:"Embedding setup failed. Retry in Models."});
     return {
       ok: failed.length === 0,
       message: [
-        `imported ${parsed.profile.models.length} model entr${parsed.profile.models.length === 1 ? "y" : "ies"}`,
+        `available ${modelPaths.size} of ${selected.size} selected`,
         `downloaded ${downloaded.length}`,
         `already present ${skipped.length}`,
-        `quick picks ${importedQuickRuns.length}`,
+        `added ${added.length} quick picks`,
+        ...(overflow?[`kept existing quick picks, no room for ${overflow} more`]:[]),
         ...(failed.length ? [`failed ${failed.length}: ${failed.map((item) => `${item.id} (${item.error})`).join("; ")}`] : []),
-        ...(plan.localOnlyUnavailable.length ? [`local-only models cannot be fetched: ${plan.localOnlyUnavailable.map((model) => model.label).join(", ")}`] : []),
       ].join(" · ") + hfTokenNotice,
       modelsDir: targetModelsDir,
       downloaded,
       skipped,
       failed,
-      quickRuns: importedQuickRuns.length,
+      quickRuns: added.length,
       runtimeInstalled,
       embeddingInstalled,
     };
@@ -8836,9 +8920,7 @@ export class EngineSession {
   }> {
     this.ensureInit();
     const plan = await this.guidedDownloadPlan({ validateToken: selection?.validateToken });
-    const ids = Array.isArray(selection?.ids) && selection?.ids.length
-      ? selection.ids
-      : plan.recommendedOrder;
+    const ids = Array.isArray(selection?.ids) ? [...new Set(selection.ids)] : [];
     const downloaded: GuidedDownloadItem["id"][] = [];
     const skipped: GuidedDownloadItem["id"][] = [];
     const failed: Array<{ id: GuidedDownloadItem["id"]; message: string }> = [];
@@ -8848,7 +8930,7 @@ export class EngineSession {
         downloaded,
         skipped: plan.items.filter((item) => item.installed).map((item) => item.id),
         failed,
-        message: "Nothing to download — every guided component is installed or currently blocked (see the plan for token/disk guidance).",
+        message: "No components selected. Nothing was downloaded.",
       };
     }
     for (const id of ids) {

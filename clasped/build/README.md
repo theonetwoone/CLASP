@@ -65,3 +65,26 @@ python -B -X utf8 .\build\prepare.py check --source .\qw-source
 - If the build runs out of memory, retry with `-Jobs 2`. If files are locked, close workers using that checkout. After moving a compiled checkout, rebuild from a fresh source directory because CMake and Python virtual environments record absolute paths.
 
 Read [third-party notices](THIRD_PARTY_NOTICES.md) alongside the [retained licenses](licenses/qwengine).
+
+## Windows desktop payload
+
+From the CLASP repository root on Windows, use Python 3.12 x64 and a clean native worker build. The output path must be new.
+
+```powershell
+py -3.12 clasped/package_runtime.py C:\Build\Clasped C:\Build\clasped-runtime.zip --desktop
+```
+
+The build obtains the [CPython 3.12.10 NuGet package](https://www.nuget.org/packages/python/3.12.10) and the [pinned controller wheels](wheels.lock.txt). For a cached build pass `--python-package C:\Cache\python.3.12.10.nupkg --wheels C:\Cache\wheels`. The Windows desktop builder accepts the same paths through CLASPED_PYTHON_PACKAGE and CLASPED_WHEELS. Set CLASPED_WORKER_ROOT to the native build root containing CLASP-Runtime and Clasped-Vision. Both build paths verify SHA-256 digests and exclude weights, registered profiles and private virtual environments.
+
+With the desktop archive extracted to an isolated directory, run the following there to check the private interpreter and controller with no global Python, network access, model or GPU required.
+
+```powershell
+.\python\python.exe -I -u -B setup_runtime.py bootstrap
+Push-Location CLASP-Runtime
+'not-installed' | .\.venv\Scripts\python.exe -I -u desktop_bridge.py
+Pop-Location
+```
+
+The controller should request an installed profile and exit on EOF. This test needs loopback port 18084 free. The bootstrap creates no profile. The GUI runs `setup_runtime.py register` or `setup_runtime.py install` with exactly one model key, an absolute `--directory` and explicit `--yes` after review. Progress lines beginning with `CLASP_PROGRESS ` contain a JSON phase, file and optional byte counts. Only a successful process exit confirms completion. Never move an extracted virtual environment between machines or installation paths.
+
+Omit `--desktop` for the standalone ZIP with Tk launchers. That separate build expects a system installation of Python 3.12 with Tk.

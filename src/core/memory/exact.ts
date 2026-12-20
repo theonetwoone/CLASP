@@ -147,8 +147,14 @@ export function isLocalFileLocator(evidence: string): boolean {
   if (/^file:/i.test(e)) return true;
   if (/^[A-Za-z]:[\\/]/.test(e)) return true;
   if (/^\/(?!\/)/.test(e) && /\.\w{1,8}\b/.test(e)) return true;
-  // Relative / nested path with separators
-  if (/[\\/]/.test(e) && /\.\w{1,8}\b/.test(e)) return true;
+  // Division and a decimal literal can coexist in an exact formula. Ignore
+  // decimal points as file suffixes there, retaining other extensions and
+  // explicit relative/Windows paths. Never edit the stored evidence itself.
+  if (/[\\/]/.test(e) && /\.\w{1,8}\b/.test(e)) {
+    if (/\\|^\.\.?\//.test(e)) return true;
+    const arithmetic = /[=()+*]|(?:^|[\s,])\d+\.\d+\s*\/|\/\s*\d+\.\d+(?:$|[\s,])/.test(e);
+    if (!arithmetic || /\.\w{1,8}\b/.test(e.replace(/(\d)\.(?=\d)/g, "$1"))) return true;
+  }
   if (isBareFilename(e)) return true;
   return false;
 }

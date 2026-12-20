@@ -221,6 +221,10 @@ export async function downloadGguf(opts: {
       ? opts.modelsDir
       : llamaModelsDir();
   const destDir = opts.subdir ? path.join(modelsDir, opts.subdir) : modelsDir;
+    const relative=path.relative(modelsDir,destDir);
+    if(path.isAbsolute(relative)||relative===".."||relative.startsWith(".."+path.sep)){
+      return {ok:false,path:"",message:"Model destination must be inside the selected library."};
+    }
   fs.mkdirSync(destDir, { recursive: true });
   const dest = path.join(destDir, path.basename(file));
   if (fs.existsSync(dest) && fs.statSync(dest).size > 1000) {

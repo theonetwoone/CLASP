@@ -50,7 +50,8 @@ import {
 } from "../core/integrations/llamacpp";
 import { classifyEvidenceSource } from "../core/research/satisfaction";
 import { classifyResearchSource, discoverySurfaceNotice } from "../core/research/discovery";
-import { isNoEffectShellCommand } from "../core/agent/delivery-gate";
+import { assessAskDeltaGate, isNoEffectShellCommand, type DeliveryEvidence } from "../core/agent/delivery-gate";
+import { ReviewTrail } from "../core/agent/review-evidence";
 import { normalizeCapsule, type Capsule } from "../core/memory/capsule";
 import { normalizeExactAtoms } from "../core/memory/exact";
 import { flattenB3, normalizeB3 } from "../core/memory/schemas";
@@ -61,6 +62,9 @@ import {
   fallbackTaskRunContract,
   normalizeTaskRunContractForIngest,
   createTaskRunContract,
+  toCanonicalTaskContract,
+  fromCanonicalTaskContract,
+  renderTaskRunContract,
   planTaskRecovery,
   type TaskCompletionVerdict,
 } from "../core/agent/task-controller";
@@ -286,12 +290,17 @@ export async function runContractChecks(): Promise<void> {
   assert.doesNotMatch(genericResearch, /catalog|awwwards|optional look-inspiration hosts|≥\s*2/i);
   assert.match(genericResearch, /active criterion/i);
   assert.doesNotMatch(genericResearch, /capability_open/);
-  // …and a look-shaped ask DOES get the depth bar, so the wiring cannot silently regress again.
-  const lookResearch = renderResearchBlock("eager", {
+  // The actual intent decision, not a style word, opens visual discovery.
+  assert.doesNotMatch(renderResearchBlock("eager", {
     task: "redesign this portfolio site with awwwards-level interaction and a strong guided flow",
+    taskVisualNeed: "locked",
+  }), /Follow vetted leads to the actual projects/i);
+  const lookResearch = renderResearchBlock("eager", {
+    task: "Build a new original website",
+    taskVisualNeed: "explore",
   });
   assert.match(lookResearch, /open the strongest relevant examples with browse_page/i);
-  assert.match(lookResearch, /curated leads for this brief/i);
+  assert.match(lookResearch, /Follow vetted leads to the actual projects/i);
   assert.doesNotMatch(lookResearch, /open (?:the best )?\d[–-]\d|verbatim quote/i);
   assert.match(lookResearch, /DISCOVERY SURFACE/);
   assert.match(lookResearch, /not evidence about any of them/i);
@@ -322,6 +331,8 @@ export async function runContractChecks(): Promise<void> {
         criteria: [{
           kind: "deliverable",
           statement: "The coordinated reader/writer behavior exists while user data remains unchanged",
+          origin: "user",
+          sourceQuote: "Add the reader and writer but do not alter user data",
           required: true,
           acceptableEvidence: ["code"],
         }],
@@ -339,7 +350,68 @@ export async function runContractChecks(): Promise<void> {
     effort: "standard",
   });
   assert.equal(consolidatedContract?.criteria.length, 1);
-  assert.match(consolidatedContract?.criteria[0]?.statement || "", /coordinated reader\/writer/i);
+  assert.equal(consolidatedContract?.criteria[0]?.statement, consolidatedContract?.originalTask);
+
+  const designAsk = "Build a website. Keep the existing footer.";
+  const draft = async (criteria: unknown[]) => createTaskRunContract({
+    provider: {
+      ...consolidatedContractProvider,
+      chat: async () => ({ text: JSON.stringify({
+        objective: "Create a promotional experience", visualIntent: "open", visualNeed: "explore",
+        workspaceDelivery: "required", researchNeed: "optional", deliverables: ["A glass layout"],
+        criteria,
+      }), toolCalls: [], usage: { prompt: 0, completion: 0 } }),
+    } as unknown as Provider,
+    task: designAsk, effort: "standard",
+  });
+  for (const suggestions of [[], [
+    { statement: "A glass layout", origin: "user", sourceQuote: "Use glass", required: true },
+    { statement: "A fixed palette", origin: "user", required: true },
+    { statement: "A click", origin: "inferred", required: true, acceptableEvidence: ["browser-action"] },
+  ]]) {
+    const result = await draft(suggestions);
+    assert.ok(result);
+    assert.deepEqual(result.criteria.filter(c => c.required).map(c => c.statement), [designAsk]);
+    assert.ok(result.criteria.slice(1).every(c => c.origin === "inferred" && !c.required));
+    assert.doesNotMatch(renderTaskRunContract(result, "standard"), /glass|fixed palette|promotional/i);
+  }
+  const grounded = await draft([
+    { statement: "Use glass", sourceQuote: "Build a website", origin: "user", required: true },
+    { statement: "Keep the existing footer", kind: "preserve", required: true },
+  ]);
+  assert.ok(grounded);
+  const restored = fromCanonicalTaskContract(TaskContractSchema.parse(toCanonicalTaskContract(grounded)));
+  assert.equal(restored.originalTask, designAsk);
+  assert.equal(restored.visualIntent, "open");
+  assert.equal(restored.visualNeed, "explore");
+  assert.equal(restored.workspaceDelivery, "required");
+  assert.equal(restored.researchNeed, "optional");
+  assert.ok(restored.usedModel);
+  assert.equal(restored.criteria[0].statement, "Build a website");
+  assert.equal(restored.criteria[1].sourceQuote, "Keep the existing footer");
+  assert.equal(restored.criteria[1].kind, "preserve");
+  const legacy = fromCanonicalTaskContract(TaskContractSchema.parse({ version: 1, objective: "Old goal", criteria: [] }));
+  assert.equal(legacy.originalTask, "Old goal");
+  assert.equal(legacy.visualNeed, "unknown");
+
+  const trail = new ReviewTrail();
+  const criterion = { ...restored.criteria[0], acceptableEvidence: ["browser-action" as const] };
+  const actionGate = () => assessAskDeltaGate({
+    reviewContext: trail.snapshot([criterion], "", "", ""),
+  } as DeliveryEvidence);
+  assert.ok(!trail.snapshot([{ ...criterion, origin: "inferred" }], "", "", "").actionRequired);
+  assert.ok(!actionGate().ok);
+  trail.observe({ interactionEvidence: { requested: 1, submitted: 1, observedChanges: 1 } }, "first", []);
+  assert.ok(actionGate().ok);
+  trail.observe({ interactionEvidence: { requested: 1, submitted: 0, failed: 1 } }, "failed", []);
+  assert.ok(!actionGate().ok, "a prior success cannot cover the latest failed action");
+  trail.observe({ interactionEvidence: { requested: 2, submitted: 1, observedChanges: 1 } }, "partial", []);
+  for (let n = 0; n < 6; n++) trail.observe({}, "still" + n, ["still.png"]);
+  assert.ok(!actionGate().ok, "a partial submission stays unresolved after static renders");
+  trail.observe({ interactionEvidence: { requested: 1, submitted: 1, observedChanges: 1 } }, "retry", []);
+  assert.ok(actionGate().ok);
+  trail.reset();
+  assert.ok(!actionGate().ok);
 
   const boundedDiff = boundedUnifiedDiff("", Array.from({ length: 2_000 }, (_, i) => `line ${i}`).join("\n"), "large.txt", 4_000);
   assert.equal(boundedDiff.truncated, true);
@@ -2291,7 +2363,7 @@ export async function runContractChecks(): Promise<void> {
   );
   assert.match(
     loopSrc,
-    /isOpenUiAsk\(workingTask\)/,
+    /researchToolsNeeded\s*=\s*!wideToolLease && \(isExplicitResearchAsk\(workingTask\) \|\| visualOutcome \|\| designResearchLook\)/,
     "a design/open-UI ask needs research even when it never says the word",
   );
   assert.match(

@@ -8,7 +8,6 @@ import { runDeepResearch } from "../research/deep-research";
 import { runRenderedResearchWalk } from "../research/rendered-walk";
 import type { Provider } from "../providers/types";
 import { webSearch } from "../research/web-search";
-import { buildDesignResearchPlan } from "../research/design-research-brain";
 import { normalizeResearchGate, ResearchGate } from "../research/hologram";
 import { resolveFetchAllowlist } from "./fetch";
 import { Registry, ToolContext, ToolResult } from "./registry";
@@ -304,6 +303,7 @@ export function registerResearchTools(
             query,
             provider: res.provider,
             seedUrls: res.seedUrls || [],
+            galleryIssues: res.galleryIssues,
           },
         };
       }
@@ -345,6 +345,7 @@ export function registerResearchTools(
         output: [
           `# WEB SEARCH: ${query}`,
           `Hits: ${hits.length}`,
+          ...(res.galleryIssues?.length ? ["Unavailable listings — " + res.galleryIssues.join(", ")] : []),
           "",
           ...lines,
           gatedHint,
@@ -355,6 +356,7 @@ export function registerResearchTools(
           hits,
           gate,
           provider: res.provider,
+          galleryIssues: res.galleryIssues,
         },
       };
     },
@@ -458,7 +460,7 @@ export function registerResearchTools(
         };
       }
       const footer = researchBriefCapsuleFooter(brief.brief, {
-        visualAsk: buildDesignResearchPlan(question).active,
+        visualAsk: brief.hits.some(hit => !!hit.galleryHost || hit.sourceKind === "reference"),
         fetchedUrls: brief.fetchedUrls,
         gaps: brief.gaps,
       });

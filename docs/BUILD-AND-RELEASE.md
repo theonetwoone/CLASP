@@ -1,4 +1,4 @@
-# Building and releasing CLASP 0.4.0
+# Building and releasing CLASP 0.4.5
 
 This guide covers the Windows x64 desktop installer and the optional Clasped ZIP. See [installation and upgrade notes](../RELEASE.md) for the user workflow. Publication instructions are for authorized release maintainers under the [project license](../LICENSE).
 
@@ -6,7 +6,9 @@ This guide covers the Windows x64 desktop installer and the optional Clasped ZIP
 
 - Windows 10 or 11 x64, Windows PowerShell, Git, npm and Node.js 22.3 or later. Use a supported Node release that satisfies the lockfile. The offline blind review script uses the built-in CRC32 implementation.
 - The x64 .NET Framework C# compiler, WPF and UI Automation assemblies. The helper build looks for `%WINDIR%\Microsoft.NET\Framework64\v4.0.30319\csc.exe`. It reports missing prerequisites without installing them.
-- A clean, writable checkout. Keep release work separate from the installed application and personal workspaces. Dependency and first-time packaging downloads require network access unless the build cache has been prepared.
+- A clean, writable Git checkout with its `.git` metadata. The Clasped packer collects tracked source paths with `git ls-files`. Use a short path outside the installation and personal workspaces. GitHub’s generated source archives omit the metadata.
+- For packaging, Python 3.12 x64 with the Windows launcher (`py.exe -3.12`), pip and venv. The packaged desktop app supplies Python to end users.
+- For the native workers, Visual Studio 2022 Build Tools with Desktop development with C++, MSVC v143 x64, a Windows SDK and several GB of temporary space. See the [native build guide](../clasped/build/README.md) for pinned QWEngine sources, CUDA wheels, build flags and offline inputs. Inference on the reference configuration uses one RTX 4090. You can package the app without starting a GPU worker or downloading a model.
 
 ## Compile and package
 
@@ -17,7 +19,18 @@ npm ci
 npm run build
 ```
 
-The build compiles TypeScript, builds the Windows desktop and MCP process helpers, and writes `dist/build-provenance.json`. Check the package version, source hashes and provider hashes. A checkout with Git metadata also records the current commit. A generated source archive may report an unavailable revision.
+The build compiles TypeScript, builds the Windows desktop, updater and MCP process helpers, and writes `dist/build-provenance.json`. Check the package version, Git revision, source hashes and provider hashes.
+
+Both Windows packaging commands require the Clasped workers. Run this once for the current release commit, in a new 64-bit PowerShell process.
+
+```powershell
+$python = py.exe -3.12 -c "import sys; print(sys.executable)"
+if ($LASTEXITCODE -ne 0) { throw 'Python 3.12 is required' }
+powershell.exe -NoProfile -File .\clasped\build\build.ps1 -Python $python -Jobs 4
+if ($LASTEXITCODE -ne 0) { throw 'Clasped worker build failed' }
+```
+
+If you already have a verified worker build from the same commit, set `$env:CLASPED_WORKER_ROOT` to the absolute directory containing its sibling `CLASP-Runtime` and `Clasped-Vision` directories instead. The default is the checkout’s `clasped` directory. The packaging hook reads the encoder and worker hashes, fetches the pinned CPython 3.12.10 NuGet package and controller wheels, then writes `build/desktop/clasped-runtime.zip` and its catalog and digest in `dist/core/integrations/clasped-bundle.json`. For cached controller inputs, set `CLASPED_PYTHON_PACKAGE` to the verified NuGet file and `CLASPED_WHEELS` to the wheel directory. These inputs are independent of the native compiler toolchain.
 
 | Command | Result |
 | --- | --- |
@@ -33,7 +46,7 @@ npm run dist
 Get-ChildItem -LiteralPath .\release
 ```
 
-Expect `release\CLASP Setup 0.4.0.exe`, an accompanying blockmap where generated and `release\win-unpacked\CLASP.exe`. Use the dotted asset name below for the GitHub installer. Preserve the generated executable bytes. Only the installer and the optional runtime ZIP are needed for the user workflows documented here.
+Expect `release\CLASP Setup 0.4.5.exe`, an accompanying blockmap where generated and `release\win-unpacked\CLASP.exe`. Verify that `release\win-unpacked\resources\clasped-runtime.zip` matches the desktop bundle digest. The installer includes this kit. The standalone ZIP below has a different layout and its own launcher.
 
 ## Test the tagged inputs
 
@@ -43,7 +56,7 @@ After compiling, run focused regression checks from the repository root. The fol
 $checks = @(
   'check-local-stream-recovery', 'checks-native-prefix', 'checks-mcp-routing',
   'check-active-recall', 'check-receiver-fingerprint', 'checks-git-baseline',
-  'checks-design-transfer', 'check-blind-review'
+  'checks-design-transfer', 'check-blind-review', 'checks-defensive-review'
 )
 foreach ($check in $checks) {
   node ".\dist\scripts\$check.js"
@@ -51,6 +64,17 @@ foreach ($check in $checks) {
 }
 & .\node_modules\electron\dist\electron.exe .\scripts\check-settings.cjs
 if ($LASTEXITCODE -ne 0) { throw 'Settings checks failed' }
+```
+
+After packaging, check the desktop setup paths using the actual resources directory. The setup test uses a disposable home. Its missing-model test should report the missing file before the final pass.
+
+```powershell
+foreach ($check in 'check-updater','check-updater-ui','check-model-manager','check-model-selection','check-clasped-progress','check-clasped-turns','check-evolve-review') {
+  node ".\scripts\$check.cjs"
+  if ($LASTEXITCODE -ne 0) { throw "Failed $check" }
+}
+node .\scripts\check-clasped-setup.cjs .\release\win-unpacked\resources
+if ($LASTEXITCODE -ne 0) { throw 'Bundled setup failed' }
 ```
 
 The settings check drives the renderer using simulated RPC responses and writes a disposable profile and report under `tmp`. The Git baseline check needs Git for local fixtures. Use `npm run check:contracts` and `npm run check:ingest` for broader coverage. Record failures and prerequisites separately from live model tests. A protocol fixture cannot establish provider availability or model quality.
@@ -74,40 +98,41 @@ Leave `--trusted` off when testing approvals. The sidecar is independent of the 
 ## Check the installer in an isolated Windows account
 
 1. Record the current user PATH, existing CLASP registration and shortcut targets. Build the installer and confirm that packaging did not change them.
-2. Exercise a fresh install and an in-place update from 0.3.0. Check a path containing spaces, an unrelated file in the install directory and a customized design-source JSON. Open Chat, IDE, Image Studio and Preview. Check `clasp --help` in a new terminal.
+2. Exercise a fresh install and an in-place update from 0.3.0 and 0.4.0. Check a path containing spaces, an unrelated file in the install directory and a customized design-source JSON. Open Chat, IDE, Image Studio and Preview. Check `clasp --help` in a new terminal. Verify that opening Models starts no downloads. Test **Use files** and **Download** independently and check cancellation.
 3. Inspect `.clasp-installed.json` and the timestamped recovery directory under `.clasp-upgrades`. Verify that a custom design-source file remains active and that the incoming default is available for comparison. Check interrupted installation and locked-file behavior before publishing.
 4. Uninstall the test installation and verify that unrelated files, changed user files, projects and user configuration remain. Confirm removal of the installer-owned CLI entry and shell registration. Preserve recovery copies until the update has been checked.
 
 ## Build the optional Clasped ZIP
 
-The desktop package does not compile or install the Qwen4 native workers. Start from the same commit, in a clean source tree. Use Windows x64, Python 3.12 x64, Visual Studio 2022 C++ Build Tools, a Windows SDK and Git. Follow the [native build guide](../clasped/build/README.md) for pinned QWEngine sources, wheel hashes and the optional offline inputs.
+Reuse the same native workers as the desktop installer. From the repository root, create a fresh archive with the standalone launchers. The packer refuses to overwrite an existing destination. Standalone users supply Python 3.12 x64 with Tk and the Windows launcher.
 
 ```powershell
-Set-Location .\clasped
-.\build\build.ps1 -Jobs 4
-python -I -B .\CLASP-Runtime\get_models.py list
-python -I -B .\package_runtime.py . ..\Clasped-0.4.0-windows-x64.zip
+$worker = if ($env:CLASPED_WORKER_ROOT) { $env:CLASPED_WORKER_ROOT } else { (Resolve-Path .\clasped).Path }
+py.exe -3.12 -I -B .\clasped\package_runtime.py $worker .\release\Clasped-0.4.5-windows-x64.zip
+if ($LASTEXITCODE -ne 0) { throw 'Standalone archive failed' }
 ```
 
 The native build targets Ada SM89. The reference launcher requires an RTX 4090 for inference. Rebuilding the workers does not download the models. For numerical image tests, use the [encoder test](../clasped/Clasped-Vision/encoder/test_encode.py) with the matching checkpoint and local Python dependencies. Set `CLASP_TEST_QWEN4` to the checkpoint directory.
 
 Stage a clean distribution with the launcher scripts, model installer and lock, native hosts and workers, matching worker integrity record, encoder and required notices. Preserve the sibling layout of `CLASP-Runtime` and `Clasped-Vision`. The archive must extract with `Setup.cmd` and `Clasped.cmd` together at the runtime root. Check the [third-party notices](../clasped/build/THIRD_PARTY_NOTICES.md) and [model guide](../clasped/CLASP-Runtime/MODELS.md).
 
-Start with an empty `profiles.json` object. Exclude live profiles, the `.configured` marker, virtual environments, compiler tools, local CUDA DLLs, model files, working trees, logs and benchmark prompts. Setup obtains the selected dependencies separately. Verify a fresh extraction with a normal user account and test the desktop picker after registration. Test the short-to-long transition, image input after a long turn, a tool call and release back to the saved provider. Capture the prompt length and cold or warm state with any speed result.
+Exclude `profiles.json`, the `.configured` marker, virtual environments, compiler tools, local CUDA DLLs, model files, working trees, logs and benchmark prompts. Setup obtains the selected dependencies separately. Verify a fresh extraction with a normal user account and test the desktop picker after registration. Test the short-to-long transition, image input after a long turn, a tool call and release back to the saved provider. Capture the prompt length and cold or warm state with any speed result.
 
 ## Publish the GitHub release
 
-Use the repository’s reviewed release commit and the tag **`v0.4.0`**. Confirm that `package.json`, the lockfile, the changelog heading, the installer metadata and the runtime setup agree. Exclude local paths, private prompts, credentials, workspaces, compiled outputs, models and installer binaries from the source commit.
+Use the repository’s reviewed release commit and the tag **`v0.4.5`**. Confirm that `package.json`, the lockfile, the changelog heading, the installer metadata and the runtime setup agree. Exclude local paths, private prompts, credentials, workspaces, compiled outputs, models and installer binaries from the source commit.
 
 Prepare a draft release in [the CLASP repository](https://github.com/theonetwoone/CLASP/releases). Copy the installer under its exact public name and inspect the checksums in a clean release staging directory. In this example the runtime ZIP is already staged under `release` and PowerShell is back at the repository root.
 
 ```powershell
-Copy-Item -LiteralPath '.\release\CLASP Setup 0.4.0.exe' -Destination '.\release\CLASP.Setup.0.4.0.exe'
-$assets = @('.\release\CLASP.Setup.0.4.0.exe', '.\release\Clasped-0.4.0-windows-x64.zip')
-Get-FileHash -LiteralPath $assets -Algorithm SHA256
+Copy-Item -LiteralPath '.\release\CLASP Setup 0.4.5.exe' -Destination '.\release\CLASP.Setup.0.4.5.exe'
+$assets = @('.\release\CLASP.Setup.0.4.5.exe', '.\release\Clasped-0.4.5-windows-x64.zip')
+Get-FileHash -LiteralPath $assets -Algorithm SHA256 |
+  ForEach-Object { $_.Hash.ToLowerInvariant() + '  ' + [IO.Path]::GetFileName($_.Path) } |
+  Set-Content -LiteralPath .\release\SHA256SUMS.txt -Encoding ASCII
 ```
 
-Attach both files to the release. Use the 0.4.0 section of [CHANGELOG.md](../CHANGELOG.md) as release notes. The updater expects the exact name `CLASP.Setup.0.4.0.exe`, the matching tag in its GitHub download URL, a positive size up to 1 GiB and GitHub’s SHA-256 asset digest. A separate checksum file alone cannot satisfy that check.
+Attach both packages and `SHA256SUMS.txt` to the release. Summarize the changes since the prior public tag using [RELEASE.md](../RELEASE.md) and [CHANGELOG.md](../CHANGELOG.md). The updater expects the exact name `CLASP.Setup.0.4.5.exe`, the matching tag in its GitHub download URL, a positive size up to 1 GiB and GitHub’s SHA-256 asset digest. A separate checksum file alone cannot satisfy that check.
 
 Compare uploaded sizes and digests against the local artifacts. Publish the release as a stable release after the checks pass. Confirm that GitHub exposes it through the latest-release endpoint and test update discovery from an older installed build. Keep the release assets separate from GitHub’s generated source archives.
 

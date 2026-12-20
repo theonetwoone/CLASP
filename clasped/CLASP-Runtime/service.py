@@ -5,7 +5,7 @@ import aiohttp, psutil, win32api, win32job
 from aiohttp import web
 from catalog import ROOT, catalog, inspect_model, require
 from routing import launch,normalize,headroom
-from performance import execution_plan,Meter
+from performance import execution_plan,Meter,Progress,log_identity
 HOST='127.0.0.1'
 PORT=18084
 SHARED_CONTEXT=98_304
@@ -38,6 +38,7 @@ class Runtime:
         self.catalog=profiles or catalog()
         self.token=token or secrets.token_hex(24)
         self.lock=asyncio.Lock()
+        self.desktop_pending=0
         self.worker=self.current=self.metadata=self.job=self.runner=None
         self.last=time.monotonic()
         self.phase='Idle'
@@ -48,6 +49,9 @@ class Runtime:
         self.selection=None
         self.proc=None
         self.images=None
+        self.progress=self.log_identity=self.logfile=None
+        self.link=None
+        self.link_instance=None
     async def open(self,port=PORT):
         app=web.Application(client_max_size=40<<20)
         app.router.add_route('*','/{tail:.*}',self.handle)
@@ -60,6 +64,11 @@ class Runtime:
         self.client=aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=None,sock_connect=5,sock_read=900),trust_env=False)
         self.port=port
         self.reaper=asyncio.create_task(self.reap())
+        # Isolated benchmark instances never participate in CLASP Link.
+        if port==PORT:
+            from mobile_link import MobileLink
+            self.link=MobileLink(self)
+            self.link.start()
     async def reap(self):
         while True:
             await asyncio.sleep(10)
@@ -78,9 +87,13 @@ class Runtime:
             self.images.close()
             self.images=None
         self.worker=self.current=self.metadata=self.job=None
+        self.log_identity=None
         self.plan=self.metrics=None
         self.phase='Idle'
     async def close(self):
+        if self.link:
+            await self.link.close()
+            self.link=None
         if self.runner:await self.runner.cleanup()
         if hasattr(self,'reaper'):
             self.reaper.cancel()
@@ -118,6 +131,7 @@ class Runtime:
                 self.images=clasp_vision.Images()
                 env.update(self.images.env())
             with self.logfile.open('wb') as out:
+                self.log_identity=log_identity(out) if prepared['backend'] in ('ninfer','qwengine') else None
                 self.worker=subprocess.Popen(cmd,stdout=out,stderr=subprocess.STDOUT,stdin=subprocess.DEVNULL,
                   env=env,cwd=ROOT,creationflags=subprocess.CREATE_NO_WINDOW)
                 with contextlib.closing(win32api.OpenProcess(0x101 | 0x4,False,self.worker.pid)) as handle:
@@ -130,6 +144,7 @@ class Runtime:
                             models=(await res.json(content_type=None)).get('data',[])
                             if any(m.get('id')==name for m in models):
                                 self.current,self.metadata=name,meta
+                                self.link_instance=secrets.token_hex(16)
                                 self.plan={**prepared,'startup_s':round(time.monotonic()-start,2)}
                                 self.metrics=None
                                 self.phase='Ready'
@@ -143,13 +158,31 @@ class Runtime:
         except BaseException:
             self.unload()
             raise
+    @contextlib.asynccontextmanager
+    async def desktop_request(self):
+        # A queued desktop operation gets the next turn. Let an in-flight
+        # phone request finish, but never start another one ahead of it.
+        self.desktop_pending+=1
+        try:
+            async with self.lock:
+                yield
+        finally:
+            self.desktop_pending-=1
     async def select(self,name):
-        async with self.lock:await self.ensure(name)
+        async with self.desktop_request():await self.ensure(name)
     async def handle(self,r):
         if (r.host!=f'{HOST}:{self.port}' or r.headers.get('Origin') or
             not hmac.compare_digest(r.headers.get('Authorization','').encode(),('Bearer '+self.token).encode())):
             return api_error(401,'Local runtime session required')
         route=r.path
+        if route=='/progress' and r.method=='GET':
+            active=self.progress
+            headers={'Cache-Control':'no-store'}
+            if active and active.id==Progress.key(r.headers):
+                snapshot=await active.snapshot()
+                # The POST may have completed or been cancelled while reading.
+                if self.progress is active:return web.json_response(snapshot,headers=headers)
+            return web.Response(status=204,headers=headers)
         if route=='/health' and r.method=='GET':
             return web.json_response({'phase':self.phase,'active':self.current if self.alive else None,'metadata':self.metadata,'session':self.shared,
                 'execution':self.plan if self.alive else None,'last_response':self.metrics if self.alive else None})
@@ -160,7 +193,7 @@ class Runtime:
         try:
             b=await r.json()
             require(isinstance(b,dict),'Expected a JSON object')
-            async with self.lock:
+            async with self.desktop_request():
                 if route=='/unload':
                     self.unload()
                     return web.json_response({'unloaded':True})
@@ -178,16 +211,28 @@ class Runtime:
                 if self.shared:profile={**profile,'context':self.shared['context'],'vision':self.shared['vision']}
                 # Validate unsupported media and output requests before a cold switch.
                 from registry import supported
-                body=normalize(b,profile,supported(profile))
-                await self.ensure(n)
-                self.phase='Generating'
-                meter=Meter()
-                self.metrics=None
+                kind=supported(profile)
+                body=normalize(b,profile,kind)
+                key=Progress.key(r.headers)
+                active=self.progress=Progress(key,profile,kind) if key else None
                 try:
+                    await self.ensure(n)
+                except BaseException:
+                    self.progress=None
+                    raise
+                try:
+                    self.phase='Generating'
+                    meter=Meter(active)
+                    self.metrics=None
+                    if active:active.loaded(self.plan)
                     if self.images:
                         self.phase='Encoding images'
+                        if active and any(part.get('type')=='image_url' for msg in body['messages']
+                                          if isinstance(msg.get('content'),list) for part in msg['content']):
+                            active.phase='encoding'
                         await self.images.prepare(profile,body)
                         self.phase='Generating'
+                    if active:await active.dispatch(body,self.logfile,self.log_identity)
                     async with self.client.post(self.base+route,json=body,headers=self.headers,allow_redirects=False) as res:
                         if res.status!=200:
                             msg=(await res.content.read(2048)).decode(errors='replace').replace(self.private,'[private]')
@@ -213,13 +258,14 @@ class Runtime:
                     if self.images:self.unload()
                     raise
                 finally:
+                    self.progress=None
                     if self.images:self.images.clear()
                     self.phase='Ready' if self.alive else 'Stopped'
                     self.last=time.monotonic()
         except (ValueError,TypeError,KeyError,FileNotFoundError) as e:return api_error(400,e)
         except (RuntimeError,OSError,aiohttp.ClientError,asyncio.TimeoutError) as e:return api_error(503,e)
     async def configure(self,p):
-        async with self.lock:
+        async with self.desktop_request():
             name=p['id']
             # Reject an incompatible choice before replacing an active profile.
             check_session(p,self.shared)

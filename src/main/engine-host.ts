@@ -4,6 +4,7 @@
 // map keyed by the loop's permission-event id), and the clasp:rpc dispatcher.
 
 import { app, dialog, ipcMain, BrowserWindow, shell, screen } from "electron";
+import { cancelSetup, desktopKit, setupBusy, startSetup } from "../core/integrations/clasped-setup";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
@@ -20,7 +21,7 @@ import { captureHtmlShots } from "./capture-html";
 import { renderNativeReport } from "./render-report";
 import { browsePageElectron, destroyBrowserSession } from "./browse-page";
 import { EngineSession, PREVIEW_DATA_OPEN, PREVIEW_DATA_CLOSE } from "./engine-session";
-import { checkForUpdates, downloadAndInstallUpdate, getUpdateSettings, saveUpdateSettings } from "./update-service";
+import { checkForUpdates, downloadUpdate, updateProgress, cancelUpdate, installUpdate, getUpdateSettings, saveUpdateSettings } from "./update-service";
 import { createDevSelfTestHandler } from "./dev-selftest";
 import { IdeHost } from "./ide-host";
 import { openInAppPreview } from "./preview-window";
@@ -29,7 +30,7 @@ import { closeImageStudio, openImageStudio as openImageStudioWindow } from "./im
 import { ensureProjectGitRepo } from "../core/tools/git";
 import { clearEnvironmentProbeCache } from "../core/context/environment";
 import { listWorkspaceMentions } from "../core/workspace/mentions";
-import { mcpMentionItems } from "../core/mcp/mentions";
+import { mcpMentionItems, pentestMentionItems } from "../core/mcp/mentions";
 import {
   closeViewerWindow,
   isPreviewEditor,
@@ -1415,6 +1416,9 @@ export class EngineHost {
         if (method.startsWith("clasped") && !isAppFrame(this.win, event)) {
           throw new Error("Clasped controls require the main desktop window.");
         }
+        if ((method.startsWith("update") || method === "saveUpdateSettings") && !isAppFrame(this.win, event)) {
+          throw new Error("Updates require the main CLASP window.");
+        }
         if (params.previewEditId !== undefined) {
           const edit = pending;
           if (!edit || edit.id !== params.previewEditId || edit.consumed || !isAppFrame(this.win, event) ||
@@ -1737,8 +1741,14 @@ export class EngineHost {
         return saveUpdateSettings(params);
       case "updateCheck":
         return await checkForUpdates(params.force === true);
-      case "updateDownloadAndInstall":
-        return await downloadAndInstallUpdate();
+      case "updateDownload":
+        return await downloadUpdate(params.version, params.sha256);
+      case "updateProgress":
+        return updateProgress();
+      case "updateCancel":
+        return cancelUpdate(params.version);
+      case "updateInstall":
+        return await installUpdate(params.version, params.sha256, () => s.getState().running);
       case "getMemoryRepairStatus":
         return s.getMemoryRepairStatus();
       case "saveConfig":
@@ -2098,6 +2108,41 @@ export class EngineHost {
         return s.llamaStop();
       case "claspedStatus":
         return s.claspedStatus();
+      case "claspedSetupCancel":
+        cancelSetup();
+        return s.claspedStatus();
+      case "claspedSetup": {
+        const model=desktopKit?.catalog.find(m=>m.key===params.key);
+        const mode=params.mode;
+        if(!model || (mode!=="download" && mode!=="import"))throw Error("Choose one model from the bundled Clasped catalog.");
+        const guard=()=>{
+          const current=s.claspedStatus();
+          if(current.running||current.busy||current.selected||current.external||setupBusy())
+            throw Error("Finish the current task and release the Clasped model before setup.");
+          if(!this.win||this.win.isDestroyed())throw Error("Reopen Models and try again.");
+          return this.win;
+        };
+        const download=mode==="download";
+        const picked=await dialog.showOpenDialog(guard(),{
+          title:download?"Choose a dedicated folder for "+model.label:"Select the folder containing "+model.label,
+          buttonLabel:download?"Use this folder":"Check these files",
+          properties:download?["openDirectory","createDirectory"]:["openDirectory"]
+        });
+        if(picked.canceled||!picked.filePaths[0])return {...s.claspedStatus(),cancelled:true};
+        const folder=picked.filePaths[0];
+        const size=(model.bytes/2**30).toFixed(2)+" GiB";
+        const consent=await dialog.showMessageBox(guard(),{
+          type:"question",title:"Clasped setup",message:(download?"Download ":"Use existing files for ")+model.label+"?",
+          detail:[download?"Download up to "+size+" of model files. Matching files are checked and reused.":"Check the existing "+size+" of model files. Missing weights will not be downloaded.",
+            folder,"Only this model and its required components will be set up. Engine libraries may require additional downloads on the Windows drive. Your existing models and provider settings are kept.",
+            "Review the model terms before continuing.",...model.sources.map(src=>src.repo+" · "+src.license+"\n"+src.url)].join("\n\n"),
+          buttons:["Cancel",download?"Accept and download":"Accept and verify"],defaultId:0,cancelId:0,noLink:true
+        });
+        if(consent.response!==1)return {...s.claspedStatus(),cancelled:true};
+        guard();
+        startSetup(model.key,mode,folder);
+        return s.claspedStatus();
+      }
       case "claspedSelect":
         if (typeof params.id !== "string" || !params.id) throw new Error("Select a Clasped model.");
         return await s.selectClasped(params.id);
@@ -2463,7 +2508,8 @@ export class EngineHost {
             return [];
           }
         })();
-        return { ...mentions, items: [...mcpItems, ...mentions.items] };
+        // The built-in review owns this tag. A remote server cannot shadow it.
+        return { ...mentions, items: [...pentestMentionItems(query), ...mcpItems.filter(row => row.name !== "pentest"), ...mentions.items] };
       }
       case "getMcpStatus":
         return this.getMcpStatus();

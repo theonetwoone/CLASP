@@ -2,6 +2,7 @@
 // Token discipline (agent-browser-inspired): text/outline first; shots only when asked.
 
 import { BrowserWindow } from "electron";
+import { researchWindow } from "./research-window";
 import * as crypto from "crypto";
 import * as fs from "fs";
 import * as path from "path";
@@ -195,7 +196,7 @@ export function acquireBrowserSessionWindow(
   const reusable = prior?.win && !prior.win.isDestroyed() ? prior.win : undefined;
   const win =
     reusable ??
-    new BrowserWindow({
+    researchWindow("browse", {
       width: size.width,
       height: size.height,
       useContentSize: true,
@@ -1394,7 +1395,7 @@ async function browsePageElectronInner(
       await new Promise((r) => setTimeout(r, 250));
       if (fullPage) {
         try {
-          await win.webContents.executeJavaScript("window.scrollTo(0, 0); true", true);
+          await win.webContents.executeJavaScript('window.scrollTo({ top: 0, left: 0, behavior: "instant" }); true', true);
           await new Promise((r) => setTimeout(r, 120));
         } catch {
           /* best-effort */
@@ -1495,6 +1496,9 @@ async function browsePageElectronInner(
     }
     if (captureShots) {
       try {
+        // Let the final viewport return to its natural height before measuring
+        // scroll extent. A full-document capture just expanded it to the page.
+        if (opts.fullPage !== false) await new Promise(resolve => setTimeout(resolve, 45));
         const probed = await probeExperience(win, opts.outDir);
         if (probed.text) experience = probed.text;
         if (probed.shots.length) shots.push(...probed.shots);

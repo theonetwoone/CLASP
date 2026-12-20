@@ -10,9 +10,18 @@
 !macro ClaspRunHelper ACTION
   InitPluginsDir
   File /oname=$PLUGINSDIR\clasp-upgrade.ps1 "${PROJECT_DIR}\installer\upgrade.ps1"
-  nsExec::ExecToLog '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoLogo -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File "$PLUGINSDIR\clasp-upgrade.ps1" -Action ${ACTION} -Target "$INSTDIR" -Stage "$PLUGINSDIR\clasp-stage"'
+  nsExec::ExecToLog '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoLogo -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File "$PLUGINSDIR\clasp-upgrade.ps1" -Action ${ACTION} -Target "$INSTDIR" -Stage "$PLUGINSDIR\clasp-stage" -ReportPathChange'
   Pop $R8
-  ${If} $R8 == 32
+  ${If} $R8 == 10
+    !if "${ACTION}" == "Register"
+      !insertmacro ClaspBroadcastEnvironment
+    !else if "${ACTION}" == "Unregister"
+      !insertmacro ClaspBroadcastEnvironment
+    !else
+      SetErrorLevel 2
+      Quit
+    !endif
+  ${ElseIf} $R8 == 32
     SetErrorLevel 32
     MessageBox MB_OK|MB_ICONEXCLAMATION "CLASP or one of its files is in use. Save your work, close CLASP and its local tools, then run setup again. No process has been stopped." /SD IDOK
     Quit
@@ -158,47 +167,38 @@ Function ClaspOptionalComponentsCreate
   ${If} $ClaspOptionalDialog == error
     Abort
   ${EndIf}
-  ${NSD_CreateLabel} 0 0 100% 24u "Optional CLASP-managed components (installed later under CLASP_HOME\integrations with pinned checksums)"
+  ${NSD_CreateLabel} 0 0 100% 34u "Clasped is included. Choose individual Qwen4 models or use your own files in Models after setup. No model is downloaded by default."
   Pop $0
-  ${NSD_CreateCheckbox} 0 30u 100% 12u "Qwen3 Embedding 0.6B Q8 (~639 MB, recommended)"
+  ${NSD_CreateLabel} 0 40u 100% 18u "Optional downloads on first launch"
+  Pop $0
+  ${NSD_CreateCheckbox} 0 60u 100% 14u "Qwen3 Embedding 0.6B Q8 for local search (about 639 MB)"
   Pop $ClaspQwen
-  ${NSD_Check} $ClaspQwen
-  ${NSD_CreateCheckbox} 0 48u 100% 12u "Tesseract OCR + English/OSD fast data (recommended)"
+  ${NSD_CreateCheckbox} 0 80u 100% 14u "Tesseract for reading text in images (English)"
   Pop $ClaspTesseract
-  ${NSD_Check} $ClaspTesseract
-  ${NSD_CreateCheckbox} 0 66u 100% 12u "LibreTranslate (AGPL-3.0; unavailable until a fully pinned Python bundle is published)"
-  Pop $ClaspLibre
-  EnableWindow $ClaspLibre 0
-  ${NSD_CreateCheckbox} 0 84u 100% 12u "Media helpers (unavailable until checksummed platform bundles are published)"
-  Pop $ClaspMedia
-  EnableWindow $ClaspMedia 0
-  ${NSD_CreateCheckbox} 0 102u 100% 12u "llama.cpp local model runtime"
+  ${NSD_CreateCheckbox} 0 100u 100% 14u "llama.cpp for other local GGUF models"
   Pop $ClaspLlama
-  ${NSD_CreateCheckbox} 0 120u 100% 12u "Instatic (unavailable until a checksummed platform bundle is published)"
-  Pop $ClaspInstatic
-  EnableWindow $ClaspInstatic 0
   nsDialogs::Show
 FunctionEnd
 
 Function ClaspOptionalComponentsLeave
   ${NSD_GetState} $ClaspQwen $0
   ${NSD_GetState} $ClaspTesseract $1
-  ${NSD_GetState} $ClaspLibre $2
-  ${NSD_GetState} $ClaspMedia $3
   ${NSD_GetState} $ClaspLlama $4
-  ${NSD_GetState} $ClaspInstatic $5
   ; Save the selections only after the actual installation succeeds.
   StrCpy $ClaspQwen "$0"
   StrCpy $ClaspTesseract "$1"
-  StrCpy $ClaspLibre "$2"
-  StrCpy $ClaspMedia "$3"
+  StrCpy $ClaspLibre "0"
+  StrCpy $ClaspMedia "0"
   StrCpy $ClaspLlama "$4"
-  StrCpy $ClaspInstatic "$5"
+  StrCpy $ClaspInstatic "0"
 FunctionEnd
 !endif
 
 !macro ClaspBroadcastEnvironment
-  SendMessage ${HWND_BROADCAST} ${WM_SETTINGCHANGE} 0 "STR:Environment" /TIMEOUT=5000
+  ; The timeout applies to every window, including hidden emulator surfaces.
+  ; Broadcast only for a real PATH change and move on from unresponsive windows.
+  SendMessage ${HWND_BROADCAST} ${WM_SETTINGCHANGE} 0 "STR:Environment" /TIMEOUT=50
+  ClearErrors
 !macroend
 
 !macro ClaspWriteContextMenus
@@ -236,7 +236,6 @@ FunctionEnd
   ${EndIf}
   !insertmacro ClaspWriteContextMenus
   !insertmacro ClaspRunHelper Register
-  !insertmacro ClaspBroadcastEnvironment
 !macroend
 
 ; Optional post-install action: the finish-page "Run CLASP" checkbox starts the
@@ -250,7 +249,8 @@ FunctionEnd
     ${else}
       StrCpy $1 "--setup=downloads"
     ${endif}
-    ${StdUtils.ExecShellAsUser} $0 "$launchLink" "open" "$1"
+    ; A retained Start Menu shortcut can point at an earlier installation.
+    ${StdUtils.ExecShellAsUser} $0 "$INSTDIR\${APP_EXECUTABLE_FILENAME}" "open" "$1"
   FunctionEnd
 
   !define MUI_FINISHPAGE_RUN
@@ -275,7 +275,6 @@ FunctionEnd
   ${IfNot} ${isUpdated}
   ${AndIf} $R2 == "$INSTDIR"
     !insertmacro ClaspRunHelper Unregister
-    !insertmacro ClaspBroadcastEnvironment
     DeleteRegKey HKCU "Software\Classes\Directory\shell\CLASP"
     DeleteRegKey HKCU "Software\Classes\Directory\Background\shell\CLASP"
     DeleteRegValue HKCU "Software\CLASP" "InstallLocation"

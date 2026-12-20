@@ -6,6 +6,7 @@
 import * as crypto from "crypto";
 import * as fs from "fs";
 import * as path from "path";
+import { missingActionProof } from "./review-evidence";
 import {
   taskExplicitlyRequestsReadOnlyAnalysis,
   taskReportsOutcomeMismatch,
@@ -1616,7 +1617,7 @@ export function isRevisionAsk(task: string): boolean {
     /\b(improve|overhaul|redesign|rework|redo|fix|polish|refine)\b[\s\S]{0,80}\b(design|ui|look|page|html|website|this|it|shot|screenshot|attach)\b/.test(
       t,
     ) ||
-    /\b(make\s+it\s+(better|impressive|less\s+generic|different|closer|more\s+like)|10x|do\s+better|try\s+again)\b/.test(
+    /\b(make\s+it\s+(better|less\s+generic|different|closer|more\s+like)|10x|do\s+better|try\s+again)\b/.test(
       t,
     ) ||
     /\b(more\s+like\s+(the\s+)?(shot|screenshot|attach|reference|original)|closer\s+to\s+(the\s+)?(shot|screenshot|reference))\b/.test(
@@ -1631,8 +1632,7 @@ export function isRevisionAsk(task: string): boolean {
     /\b(fix|add|improve)\b[\s\S]{0,40}\b(scroll|parallax|animation|motion|fold)\b/.test(t) ||
     /\b(why\s+(is|does)\s+(this|it)\s+(so\s+)?generic)\b/.test(t) ||
     isPolishRevisionAsk(t) ||
-    isExistingSiteTransformAsk(t) ||
-    isDeltaRevisionAsk(t)
+    isExistingSiteTransformAsk(t)
   );
 }
 
@@ -1986,53 +1986,12 @@ export function askAlreadyOnDiskConstraint(task: string, paths: string[]): strin
   ].join("\n");
 }
 
-/**
- * Ask is a surgical delta on an existing page (add fold/scroll/motion) —
- * not a greenfield redesign. Prefer research → idea → edit_file.
- */
-export function isDeltaRevisionAsk(task: string): boolean {
-  const t = String(task ?? "").toLowerCase().trim();
-  if (!t) return false;
-  if (/\b(from\s+scratch|start\s+over|new\s+(page|site|file)|rebuild\s+everything)\b/.test(t)) {
-    return false;
-  }
-  const wantsMotion =
-    /\b(fold|unfold|scroll|parallax|pin|sticky|reveal|stagger|morph|transition)\b/.test(
-      t,
-    ) || /\b(as\s+we\s+scroll|on\s+scroll|while\s+scroll|scroll\s+to\s+next)\b/.test(t);
-  const improve =
-    /\b(improve|impress|impressive|add|fix|polish|refine|enhance|make\s+it)\b/.test(t);
-  return wantsMotion && improve;
-}
-
-/** HTML shows the asked interaction (fold / scroll-linked section change). */
-export function htmlAddressesAskDelta(html: string, task: string): boolean {
-  const h = String(html || "");
-  const t = String(task || "").toLowerCase();
-  if (!h.trim()) return false;
-  const scrollLinked =
-    /\b(scroll|IntersectionObserver|scrollY|pageYOffset|scroll-timeline|ScrollTrigger|onscroll|addEventListener\s*\(\s*['\"]scroll)\b/i.test(
-      h,
-    );
-  const foldish =
-    /\b(fold|unfold|origami|clip-path|rotateX|rotateY|perspective|matrix3d|section.+transform|transformOrigin)\b/i.test(
-      h,
-    );
-  if (/\bfold\b/.test(t)) return scrollLinked && foldish;
-  if (/\b(scroll|parallax|spline)\b/.test(t)) {
-    return (
-      scrollLinked &&
-      /\b(transform|parallax|pin|sticky|timeline|gsap|anime|requestAnimationFrame)\b/i.test(h)
-    );
-  }
-  return scrollLinked || foldish;
-}
-
+/** Capability hint for older clients without a semantic task contract. */
 export function isOpenUiAsk(task: string): boolean {
   const t = String(task ?? "").toLowerCase();
   if (!t.trim()) return false;
   return (
-    /\b(impress|showcase|landing\s*page|frontend\s*(dev|skill|craft)|data-dense|instrument\s*ui)\b/.test(
+    /\b(landing\s*page|frontend\s*(dev|skill|craft)|instrument\s*ui)\b/.test(
       t,
     ) ||
     /\b(make|build|design|create)\b[\s\S]{0,80}\b(html|ui|page|interface|dashboard|website|site|webgl)\b/.test(
@@ -2041,7 +2000,6 @@ export function isOpenUiAsk(task: string): boolean {
     /\b(website|web\s*page|webgl)\b[\s\S]{0,60}\b(showcase|interactive|full\s*of)\b/.test(t) ||
     /\b(showcase|interactive)\b[\s\S]{0,60}\b(website|webgl|web\s*page)\b/.test(t) ||
     /\b(improve|overhaul|redesign)\b[\s\S]{0,60}\b(design|ui|look|generic|html|page)\b/.test(t) ||
-    /\b10x\b/.test(t) ||
     isNamedHtmlDeliveryAsk(task)
   );
 }
@@ -2181,22 +2139,6 @@ export function revisionAskConstraint(): string {
     "Honor the USER ask: delta asks → fix that interaction; broader asks → change what actually fails.",
     "Implement each new step → verify_ui → [x] that step.",
     "After the steps: overall polish edit if needed, then finish with an honest assessment.",
-  ].join("\n");
-}
-
-/**
- * copy-variated-style research → idea → surgical refine for motion/fold deltas.
- */
-export function correctiveDeltaConstraint(): string {
-  return [
-    "## CORRECTIVE DELTA — RESEARCH → IDEA → SURGICAL EDIT (NOT 14 REDESIGNS)",
-    "Keep the existing page composition. The ask is an interaction/motion delta.",
-    "1) RESEARCH the technique (research_brief / web_search / browse a reference) — motion keywords,",
-    "   scroll-linked fold/section transitions, implementation notes. Do this BEFORE rewriting.",
-    "2) IDEA: name the approach in one short todo step (e.g. 'scroll-driven fold between hero→next').",
-    "3) edit_file (preferred) the current index.html to add THAT behavior — keep brand, layout, sculpture.",
-    "4) verify_ui the fold/scroll, then finish.",
-    "FORBIDDEN: repeated full write_file redesigns of the whole page. That thrash is rejected.",
   ].join("\n");
 }
 
@@ -2913,27 +2855,13 @@ export function assessPostDenyProgressGate(
   if (askEvidenceOnDisk(ev.taskText || "", htmlContents, ev.uiWrites || [])) {
     return { ok: true };
   }
-  const task = ev.taskText || "";
-  const delta = isDeltaRevisionAsk(task);
   const lazy: string[] = [];
   for (const [p, before] of ev.uiAtLastFinishDeny) {
     const after = htmlContents.get(p);
     if (after == null) continue;
-    if (delta && htmlAddressesAskDelta(after, task)) continue;
     if (isLazyPostDenyRewrite(before, after)) lazy.push(p);
   }
   if (!lazy.length) return { ok: true };
-  if (delta) {
-    return {
-      ok: false,
-      message:
-        `finish not accepted yet: after ${ev.finishDenyCount} denial(s), ` +
-        `${lazy.join(", ")} still lacks the ASKED delta (fold/scroll interaction). ` +
-        "Stop full-page redesigns. research_brief the technique, then edit_file the current page " +
-        "to add scroll-linked fold/section open — keep the existing composition.\n" +
-        `Last denial: ${ev.lastFinishDenyReason || "(see prior finish output)"}`,
-    };
-  }
   // Procedural denials (assessment / baseline / coverage process): do NOT demand a
   // page rewrite — that creates endless edit→verify→finish token burn.
   if (ev.lastFinishDenyProcedural || isProceduralFinishDeny(ev.lastFinishDenyReason || "")) {
@@ -3072,59 +3000,24 @@ export function finishDeniedProgressNudge(reason: string, denyCount: number, tas
 }
 
 /**
- * Delta asks must ship the asked interaction — not another skin.
+ * The last attempted action must have an observed outcome. A later static
+ * capture neither erases a failure nor invalidates an earlier observation.
+ * Relevance to the task is still a semantic judgment.
  */
 export function assessAskDeltaGate(
   ev: DeliveryEvidence,
-  htmlContents: Map<string, string> = new Map(),
+  _htmlContents?: Map<string,string>,
 ): DeliveryGateResult {
-  const task = ev.taskText || "";
-  if (!isDeltaRevisionAsk(task)) return { ok: true };
-  if (!htmlContents.size) return { ok: true };
-  for (const [p, html] of htmlContents) {
-    if (htmlAddressesAskDelta(html, task)) return { ok: true };
-    return {
-      ok: false,
-      message:
-        `finish not accepted yet: ${p} does not implement the asked delta ` +
-        `(fold/scroll-linked section open from the user ask). ` +
-        "Research the technique, edit_file the current page to add scroll-driven fold/transition, " +
-        "verify_ui, then finish — do not replace the whole site with another skin.",
-    };
-  }
-  return { ok: true };
+  const review = ev.reviewContext;
+  if (!review?.actionRequired) return { ok: true };
+  const frames = review.currentFrames ?? [];
+  const missing = missingActionProof(review, frames.length > 0, frames);
+  return missing ? { ok: false, message: missing } : { ok: true };
 }
 
-/**
- * Motion/delta revisions need a real research/idea step (copy-variated style).
- */
 export function assessRevisionResearchGate(ev: DeliveryEvidence): DeliveryGateResult {
-  const task = ev.taskText || "";
-  // An explicit user research prohibition outranks this optional craft heuristic.
-  // In particular, never make a local CSS revision impossible to finish merely
-  // because the task contains a motion-adjacent noun or mentions scrolling as
-  // a responsive overflow behavior.
-  if (
-    /\b(?:do\s+not|don't|without|no)\s+(?:use\s+)?(?:external\s+)?research\b/i.test(
-      task,
-    )
-  ) {
-    return { ok: true };
-  }
-  if (
-    !isDeltaRevisionAsk(task) &&
-    !(ev.revisionAsk && /\b(scroll|fold|motion|parallax)\b/i.test(task))
-  ) {
-    return { ok: true };
-  }
-  if (ev.externalResearchDone) return { ok: true };
-  return {
-    ok: false,
-    message:
-      "finish not accepted yet: this improve/fold/scroll ask requires a RESEARCH/IDEA step first " +
-      "(research_brief or web_search on the scroll-fold / section-transition technique). " +
-      "Then surgically edit the existing page — baseline peeks do not count as research.",
-  };
+  if (!ev.revisionAsk || ev.researchStance === "off" || ev.taskResearchNeed !== "required" || ev.externalResearchDone) return { ok: true };
+  return { ok:false, message:"The task requires research. Check the authorized sources or report the access limitation." };
 }
 
 /**
@@ -3133,7 +3026,7 @@ export function assessRevisionResearchGate(ev: DeliveryEvidence): DeliveryGateRe
  */
 export function assessRedesignThrashGate(ev: DeliveryEvidence): DeliveryGateResult {
   const open = !!(ev.openUiAsk || ev.freshBuildAsk);
-  const revision = isDeltaRevisionAsk(ev.taskText || "") || !!ev.revisionAsk;
+  const revision = !!ev.revisionAsk;
   if (!open && !revision) return { ok: true };
   const rewrites = ev.postDenyFullRewrites || 0;
   const denies = ev.finishDenyCount || 0;
@@ -3235,7 +3128,7 @@ export function revisionFullScrapBlocked(
  */
 export function openUiFullRewriteBlocked(ev: DeliveryEvidence): string | null {
   const open = !!(ev.openUiAsk || ev.freshBuildAsk);
-  const revision = !!ev.revisionAsk || isDeltaRevisionAsk(ev.taskText || "");
+  const revision = !!ev.revisionAsk;
   if (!open && !revision) return null;
   if ((ev.finishDenyCount || 0) < 1) return null;
   const craftDeny = isCraftTasteDenyReason(ev.lastFinishDenyReason || "");
@@ -3594,7 +3487,7 @@ export function assessHardCraftRejects(
   if (worstGeneric && worstGeneric.score >= 5) {
     // Delta revise (add fold/scroll): don't force another full redesign for CDN tells —
     // ask-delta + thrash gates handle the real failure mode.
-    if (!isDeltaRevisionAsk(ev?.taskText || "")) {
+    if (!ev?.revisionAsk) {
       return {
         ok: false,
         message:
@@ -3994,12 +3887,12 @@ export function collectSemanticDeliverySensors(
     });
   }
   const askDelta = assessAskDeltaGate(ev, htmlContents);
-  sensors.push({
+  if (ev.reviewContext?.actionRequired) sensors.push({
     sensor: "ask_delta",
     ok: askDelta.ok,
     detail: askDelta.ok
-      ? "asked interaction is present in captured source"
-      : (askDelta.message || "asked interaction is absent from captured source"),
+      ? "Host recorded an action and observation. Check their relevance and outcome against the request."
+      : (askDelta.message || "Interaction evidence is missing"),
   });
   return sensors;
 }
@@ -4038,7 +3931,7 @@ export function assessDeliveryStructural(
 
   // Critique / improve asks: prior RESULT theater must not pass as a real change.
   // Fresh-build asks: overwriting with near-identical existing content also fails.
-  // Delta fold/scroll asks: surgical edit may stay similar IF the asked interaction landed.
+  // An interaction on one target cannot establish a change to another file.
   // Multi-path: if ANY write carries the ask (e.g. rabbits.html), secondary nav-only
   // index.html near-identical must not block finish.
   if (!opts?.deferSemanticsToTaskAuditor && (ev.revisionAsk || ev.freshBuildAsk) && ev.uiBefore?.size) {
@@ -4046,27 +3939,16 @@ export function assessDeliveryStructural(
     if (askEvidenceOnDisk(task, htmlContents, ev.uiWrites || [])) {
       // ask delivered — skip lazy near-identical on secondary paths
     } else {
-    const delta = isDeltaRevisionAsk(task);
     const lazy: string[] = [];
     for (const p of ev.uiWrites) {
       const before = ev.uiBefore.get(p);
       const after = htmlContents.get(p);
       if (before == null || after == null) continue;
-      if (delta && htmlAddressesAskDelta(after, task)) continue;
       if (htmlGainedAskContent(before, after, task)) continue;
       if (isNearIdenticalUi(before, after)) lazy.push(p);
     }
     if (lazy.length) {
       const paths = lazy.join(", ");
-      if (delta) {
-        return {
-          ok: false,
-          message:
-            `finish not accepted yet: revision delta ask — ${paths} still missing ` +
-            "the fold/scroll interaction. Prefer edit_file on the current page after research_brief; " +
-            "do not claim done without the asked motion.",
-        };
-      }
       if (ev.freshBuildAsk) {
         return {
           ok: false,
@@ -4080,9 +3962,7 @@ export function assessDeliveryStructural(
         ok: false,
         message:
           `finish not accepted yet: revision ask — ${paths} is still near-identical ` +
-          "to the pre-run file. Keep the EXISTING design system (palette, type, composition, brand). " +
-          "Make a visible delta for THIS ask with edit_file (polish / motion / WebGL layer). " +
-          "Do not scrap the page into a new stock theme or invent a new product name.",
+          "to the pre-run file. Verify the requested change on the current artifact and address any missing behavior.",
       };
     }
     }

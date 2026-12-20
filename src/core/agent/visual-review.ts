@@ -105,10 +105,10 @@ export function priorVisualBrief(receipt: string | undefined, paths: string[] = 
 
 /** A way to investigate a design. The content, interaction and composition belong to the brief. */
 export function translationGuide(hasReferences: boolean, reviewing: boolean): string {
-  if (reviewing) return "Test the strongest visual claim where a shortcut would look different. Compare the same state and size before judging. Can the user see the intended hierarchy, operate the defining control and still read it when the content reflows? Verify the effect on its subject, including what changes underneath or around it. A still cannot demonstrate motion. Fix the most consequential mismatch, then check it again.";
+  if (reviewing) return "Test the strongest visual claim where a shortcut would look different. Compare the same state and size before judging. Can the user see the intended hierarchy, operate the defining control and still read it when the content reflows? Verify the effect on its subject, including what changes underneath or around it. Follow the action to its destination. Check whether the content there delivers what the label promised. A still cannot demonstrate motion. Fix the most consequential mismatch, then check it again.";
   return (hasReferences
     ? "Give each reference a role from the request. Attribute observations by image or source. Preserve requested relationships. Borrow a part, combine complementary functions or depart where free to do so. "
-    : "Start from a real moment for this audience. What would be lost if the subject were swapped? Let the answer shape an independent direction before taking inspiration. ") +
+    : "Keep the direction open while gathering evidence within the brief's limits. What should the audience notice, feel or accomplish? Let observations challenge the first idea. Treat machine settings and prior examples as context, never facts about the subject. ") +
     "Spend attention where it improves understanding, feeling or control. Weigh delay, repetition, error cost and device limits. Read mass, contrast and space at a distance, then inspect a decisive edge for crop, texture, light or type. " +
     "For behavior trace input, intermediate state and outcome. Separate observed changes from guessed causes. Translate intent across touch, keys, pointer and reduced motion where relevant. Keep editable content and real media. Carry forward only choices that affect the result. Stop exploring when more evidence would not change the decision. Keep this reasoning out of page copy.";
 }
@@ -117,11 +117,14 @@ export function translationGuide(hasReferences: boolean, reviewing: boolean): st
  * permitted on this turn. No automated navigation, fixed site, or required count. */
 export function offerReferenceStudy(state: VisualReviewState, input: {
   tools: string[]; activeDelivery: boolean; hasResearch: boolean; remaining: number;
-  attempts: number; discoveryChanged: boolean;
+  attempts: number; discoveryChanged: boolean; followChosenLeads?: boolean;
 }): string[] {
-  if (!state.researchRequired || !canSuggestDiscovery(state) || state.revision || state.evidence.uiWrites?.length ||
+  // A model-selected visual search with actual candidates gets one follow-up.
+  // Optional discovery never becomes a requirement for finishing.
+  if (!state.researchRequired && !(input.followChosenLeads && state.pendingLeads && !input.attempts)) return [];
+  if (!canSuggestDiscovery(state) || state.revision || state.evidence.uiWrites?.length ||
       !input.activeDelivery || input.remaining < 5 || !input.hasResearch ||
       input.attempts >= 3 || (input.attempts && !input.discoveryChanged)) return [];
   if (!input.tools.includes("browse_page") || !input.tools.includes("run_notes")) return [];
-  return input.tools.filter(t => ["browse_page","research_page","web_search","research_source_list","evidence_open","run_notes"].includes(t));
+  return input.tools.filter(t => ["browse_page","research_page","web_search","research_source_list","research_source_propose","evidence_open","run_notes"].includes(t));
 }

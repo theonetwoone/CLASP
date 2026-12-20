@@ -281,10 +281,10 @@ export async function runLocalProviderFlowCheck(check: CheckFn): Promise<void> {
     check("productive local reads avoid repeated metronome reviews", !shouldReviewObservations({ local: true, observations: 3, mutations: false }) && shouldReviewObservations({ local: true, observations: 6, mutations: false }) && !shouldReviewObservations({ local: true, observations: 20, mutations: true }) && !shouldReviewObservations({ local: true, observations: 20, mutations: false, priorDecision: "edit" }));
         const localRuntimeProfile = runtimeProfileFor("llamacpp");
     const hostedRuntimeProfile = runtimeProfileFor("deepseek");
-        const designLookPlan = buildDesignResearchPlan("can you make it more visually impressive, you can do some research. make sure to run the server instead of just looking in the index. npm run dev", {});
-    check("style-only visual asks activate the vetted design-research brain and add the local inspiration pass",
-      designLookPlan.active && designLookPlan.categories.includes("gallery") &&
-        designLookPlan.preferredDomains.includes("awwwards.com") &&
+        const designLookPlan = buildDesignResearchPlan("can you make it more visually impressive, you can do some research. make sure to run the server instead of just looking in the index. npm run dev", {taskVisualNeed:"explore"});
+    check("judged exploration activates research without fixing the source or style",
+      designLookPlan.active && designLookPlan.categories.length === 0 &&
+        designLookPlan.preferredDomains.length === 0 &&
         renderLocalModelGuidance({ nativeTools: true, designResearch: true }).includes("DESIGN INSPIRATION PASS") &&
         !renderLocalModelGuidance({ nativeTools: true, designResearch: false }).includes("DESIGN INSPIRATION PASS"),
       JSON.stringify({ active: designLookPlan.active, categories: designLookPlan.categories, domains: designLookPlan.preferredDomains.slice(0, 5) }),

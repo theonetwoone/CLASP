@@ -14,6 +14,8 @@
   <link rel="stylesheet" href="ide/agent.css" />
   <link rel="stylesheet" href="preview-follow.css" />
   <link rel="stylesheet" href="settings.css" />
+  <link rel="stylesheet" href="updates.css" />
+  <link rel="stylesheet" href="model-manager.css" />
 </head>
 <body>
   <a class="skip-link" href="#screen">Skip to workspace</a>
@@ -96,8 +98,9 @@
     <footer id="footer" role="contentinfo" aria-label="Session telemetry">
       <span title="Provider/model tokens for the active run; local context-pack size is excluded"><i>01</i> RUN TOK <b id="frun">0</b></span>
       <span title="Provider/model tokens recorded in this desktop session"><i>02</i> SESSION TOK <b id="ftokens">0</b></span>
-      <span><i>03</i> COST <b id="fcost">—</b></span>
-      <span><i>04</i> CONTEXT <b id="fctx">0%</b></span>
+      <span id="fspeed" title="Output tokens per second after the first token"><i>03</i> <b id="ftps">—</b> tok/s</span>
+      <span><i>04</i> COST <b id="fcost">—</b></span>
+      <span><i>05</i> CONTEXT <b id="fctx">0%</b></span>
       <span class="spacer"></span>
       <span class="ascii-ticker" aria-hidden="true">[[ CONTEXT &gt; PLAN &gt; BUILD &gt; PROVE ]]</span>
       <span id="enginePulse">ENGINE // ●</span>
@@ -271,6 +274,7 @@
   <script src="live-tag.js"></script>
   <script src="session-scope.js"></script>
   <script src="widgets.js"></script>
+  <script src="updates.js"></script>
   <script src="attachments.js"></script>
   <script src="model-manager.js"></script>
   <script src="screens.js"></script>

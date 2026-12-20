@@ -7794,6 +7794,10 @@ async function runAdaptiveTaskAndDeepResearchCheck(): Promise<void> {
         text: JSON.stringify({
           objective: "Repair the task loop without regressing existing behavior",
           deliverables: ["adaptive contract", "completion proof"],
+          criteria: [
+            { kind: "deliverable", statement: "Repair the task loop", origin: "user", required: true },
+            { kind: "preserve", statement: "Preserve existing behavior", sourceQuote: "without regressions", origin: "user", required: true },
+          ],
           preserve: ["established finish gates"],
           unknowns: ["actual tool evidence"],
           verification: ["build succeeds"],
@@ -7868,6 +7872,9 @@ async function runAdaptiveTaskAndDeepResearchCheck(): Promise<void> {
                   unsupportedClaims: [],
                   nextAction: "",
                   rationale: "build evidence supports the requested outcome",
+                  criteria: contract.criteria.map(c => ({
+                    id: c.id, status: "met", evidenceIds: ["E1"], rationale: "build passed",
+                  })),
                 }),
               };
         },
@@ -7886,6 +7893,32 @@ async function runAdaptiveTaskAndDeepResearchCheck(): Promise<void> {
       repaired.usedModel && repaired.pass && repaired.repairUsed === true && repairCalls === 2,
       JSON.stringify({ repaired, repairCalls }),
     );
+    for (const [label, rows] of Object.entries({
+      omitted: undefined,
+      invented: [{id:"other",status:"met",evidenceIds:["E1"]}],
+      failed: contract.criteria.map(c => ({id:c.id,status:"met",evidenceIds:["E2","unknown"]})),
+      duplicate: [...contract.criteria, contract.criteria[0]].map(c => ({id:c.id,status:"met",evidenceIds:["E1"]})),
+    })) {
+      const malformed = new MockProvider([{ match: () => true,
+        reply: { text: JSON.stringify({ pass: true, criteria: rows }) } }]);
+      const unsupported = await judgeTaskCompletion({
+        provider: malformed, task: contract.originalTask, contract, summary: "Done.", effort: "standard",
+        evidence: [
+          { id: "E1", tool: "read_file", ok: true, detail: "loop.ts inspected" },
+          { id: "E2", tool: "run_command", ok: false, detail: "build failed" },
+        ],
+      });
+      check("a blanket pass cannot substitute for " + label + " criterion receipts",
+        !unsupported.pass && unsupported.criteria.some(c => c.status === "unverified") &&
+        malformed.calls.length === 2 && unsupported.repairUsed === true, JSON.stringify(unsupported));
+    }
+    const answerContract = fallbackTaskRunContract("Explain what a loop is.");
+    const legacy = await judgeTaskCompletion({
+      provider: new MockProvider([{ match: () => true, reply: {text:'{"pass":true}'}}]),
+      task: answerContract.originalTask, contract: answerContract, evidence: [],
+      summary: "A loop repeats a block of instructions.", effort: "standard",
+    });
+    check("legacy answer-only verdicts need no invented tool receipts", legacy.pass);
 
     const incompleteCriteriaProvider = new MockProvider([
       {
@@ -7911,7 +7944,7 @@ async function runAdaptiveTaskAndDeepResearchCheck(): Promise<void> {
       effort: "standard",
     });
     check(
-      "task auditor cannot pass while omitting a contract criterion",
+      "task auditor cannot pass while omitting a required user criterion",
       !incompleteCriteria.pass && incompleteCriteria.criteria.some((item) => item.status === "unverified"),
       JSON.stringify(incompleteCriteria),
     );
@@ -8098,8 +8131,8 @@ async function runAdaptiveTaskAndDeepResearchCheck(): Promise<void> {
           workspaceDelivery: "not_needed",
           workspaceDeliveryRationale: "The user requested analysis only and explicitly prohibited modifying files.",
           criteria: [
-            { kind: "deliverable", statement: "The result is one self-contained HTML file", evidenceRequired: ["artifact inspection"] },
-            { kind: "preserve", statement: "Existing behavior and visible content are preserved", evidenceRequired: ["before/after and interaction evidence"] },
+            { kind: "deliverable", statement: "The result is one self-contained HTML file", sourceQuote: conversionTask, origin: "user", evidenceRequired: ["artifact inspection"] },
+            { kind: "preserve", statement: "Existing behavior and visible content are preserved", origin: "inferred", evidenceRequired: ["before/after and interaction evidence"] },
           ],
           finishConditions: ["both conversion and parity criteria are evidenced"],
           blockedConditions: ["a required binary resource cannot legally or technically be embedded"],
@@ -9258,6 +9291,8 @@ async function runAdaptiveTaskAndDeepResearchCheck(): Promise<void> {
     revisionAsk: true,
     researchStance: "auto" as const,
     taskText: "Improve the fold and scroll-linked section opening",
+    reviewContext: { actionRequired:true, visualRequired:true, observations:[], criteria:[], actionPairs:[],
+      currentFrames:[], previousFinding:"", comparison:"", reportedVerification:"" },
   };
   const semanticHtml = new Map([["index.html", "<html><body><main>unchanged</main></body></html>"]]);
   const hardSemantic = assessCriterionStructural(semanticEv, semanticHtml, { deferTasteToBrain: true });
@@ -15645,6 +15680,7 @@ export async function runBaselineVerifyCheck(checkFn?: CheckFn): Promise<void> {
     );
   }
   const eagerCompiled = compileContext({
+    taskVisualNeed: "explore",
     root,
     task: "impress me",
     store,
@@ -16871,7 +16907,7 @@ export async function runBaselineVerifyCheck(checkFn?: CheckFn): Promise<void> {
   );
   const { isOpenUiAsk, isFreshBuildAsk, isNamedHtmlDeliveryAsk, requiresWorkspaceDelivery } =
     await import("../core/agent/delivery-gate");
-  check("isOpenUiAsk flags impress/showcase", isOpenUiAsk("impress me with a showcase"));
+  check("isOpenUiAsk does not choose a medium from quality language", !isOpenUiAsk("impress me with a showcase"));
   check("isOpenUiAsk ignores plain Q", !isOpenUiAsk("what is in package.json?"));
   check(
     "isOpenUiAsk flags website showcasing webgl",
@@ -18081,34 +18117,12 @@ export async function runBaselineVerifyCheck(checkFn?: CheckFn): Promise<void> {
       /STEP-SCOPED|ENFORCED|verify_ui/i.test(stepScopedBuildConstraint()),
     );
     const {
-      isDeltaRevisionAsk,
-      htmlAddressesAskDelta,
       assessAskDeltaGate,
       assessRevisionResearchGate,
       assessRedesignThrashGate,
-      correctiveDeltaConstraint,
     } = await import("../core/agent/delivery-gate");
     const foldAsk =
       "Improve the existing page so that the panel can fold open as we scroll to the next section";
-    check("isDeltaRevisionAsk detects fold-on-scroll improve", isDeltaRevisionAsk(foldAsk));
-    check(
-      "isDeltaRevisionAsk does not mistake a WebGL spline product noun for scroll motion",
-      !isDeltaRevisionAsk(
-        "Improve the existing WebGL spline interface with better typography and mobile spacing",
-      ),
-    );
-    check(
-      "htmlAddressesAskDelta requires scroll+fold signals",
-      !htmlAddressesAskDelta("<html><body>hello</body></html>", foldAsk) &&
-        htmlAddressesAskDelta(
-          "<script>addEventListener('scroll',()=>{el.style.transform='rotateX('+scrollY+'deg)'})</script>",
-          foldAsk,
-        ),
-    );
-    check(
-      "correctiveDeltaConstraint bans redesign thrash",
-      /RESEARCH|SURGICAL|FORBIDDEN|redesign/i.test(correctiveDeltaConstraint()),
-    );
     const deltaEv = {
       baselineReads: [],
       uiWrites: ["index.html"],
@@ -18122,8 +18136,9 @@ export async function runBaselineVerifyCheck(checkFn?: CheckFn): Promise<void> {
       postDenyFullRewrites: 4,
     };
     check(
-      "assessRevisionResearchGate blocks without research",
-      !assessRevisionResearchGate(deltaEv).ok,
+      "research scope is explicit, never inferred from an interaction",
+      assessRevisionResearchGate(deltaEv).ok &&
+        !assessRevisionResearchGate({...deltaEv, taskResearchNeed:"required"}).ok,
     );
     check(
       "assessRevisionResearchGate honors an explicit no-research constraint",
@@ -18134,22 +18149,13 @@ export async function runBaselineVerifyCheck(checkFn?: CheckFn): Promise<void> {
       }).ok,
     );
     deltaEv.externalResearchDone = true;
-    check(
-      "assessAskDeltaGate blocks without fold/scroll",
-      !assessAskDeltaGate(deltaEv, new Map([["index.html", "<html></html>"]])).ok,
-    );
-    check(
-      "assessAskDeltaGate accepts scroll fold",
-      assessAskDeltaGate(
-        deltaEv,
-        new Map([
-          [
-            "index.html",
-            "<script>onscroll=()=>{box.style.transform='rotateX(12deg) perspective(800px)'}</script>",
-          ],
-        ]),
-      ).ok,
-    );
+    check("source words never satisfy an explicit interaction criterion",
+      !assessAskDeltaGate({...deltaEv, reviewContext:{
+        actionRequired:true, visualRequired:true, observations:[], criteria:[], actionPairs:[],
+        currentFrames:[], previousFinding:"", comparison:"", reportedVerification:"" }
+      }, new Map([["index.html", "<script>/* scroll rotateX transform */</script>"]])).ok);
+    check("a motion word alone does not invent an interaction criterion",
+      assessAskDeltaGate(deltaEv).ok);
     check(
       "assessRedesignThrashGate blocks 14-redesign loops",
       !assessRedesignThrashGate(deltaEv).ok &&
@@ -18429,6 +18435,8 @@ export async function runBaselineVerifyCheck(checkFn?: CheckFn): Promise<void> {
       verifyUiAfterLastWrite: false,
     };
     noteVerifyUi(verifyEv);
+    check("verification without a captured frame is not render evidence", !verifyEv.verifyUiAfterLastWrite);
+    noteVerifyUi(verifyEv, { shotPaths: ["desktop.png"] });
     check("the post-write render proof is recorded by noteVerifyUi", verifyEv.verifyUiAfterLastWrite === true);
     noteUiWrite(verifyEv, "index.html");
     check(
@@ -19281,8 +19289,8 @@ h1 { font-family: 'Orbitron', sans-serif; color:#39ff14; }
       htmlContents: new Map([["index.html", quietHtml]]),
     });
     check(
-      "verified substantive assessment may recover a harsh assessment-only verdict",
-      verifiedAssessment.assessmentOk === true,
+      "a verify_ui flag alone cannot reverse an unsupported assessment",
+      verifiedAssessment.assessmentOk === false,
     );
 
     const parityMock = new MockProvider([
@@ -20149,7 +20157,7 @@ h1 { font-family: 'Orbitron', sans-serif; color:#39ff14; }
     } = await import("../core/research/design-research-brain");
     check(
       "needsFrontendDesignResearch for landing page",
-      needsFrontendDesignResearch("build a brutalist landing page with bold type"),
+      needsFrontendDesignResearch("build a brutalist landing page with bold type", { taskVisualNeed: "explore" }),
     );
     check(
       "needsFrontendDesignResearch false for SQL bug",
@@ -20163,10 +20171,10 @@ h1 { font-family: 'Orbitron', sans-serif; color:#39ff14; }
       ),
     );
     const designPlan = buildDesignResearchPlan(
-      "design a SaaS analytics dashboard with dark mode and charts",
+      "design a SaaS analytics dashboard with dark mode and charts", {sourceCategories:["dashboards","design-systems"]},
     );
     check(
-      "design plan routes dashboards + systems without forced gallery",
+      "explicit sources select dashboards + systems without forced gallery",
       designPlan.active &&
         designPlan.categories.includes("dashboards") &&
         designPlan.categories.includes("design-systems") &&
@@ -20174,10 +20182,10 @@ h1 { font-family: 'Orbitron', sans-serif; color:#39ff14; }
       designPlan.categories.join(","),
     );
     const galleryPlan = buildDesignResearchPlan(
-      "impress me with an awwwards-style showcase landing page",
+      "impress me with an awwwards-style showcase landing page", {sourceCategories:["gallery"]},
     );
     check(
-      "gallery category only for look/award-shaped asks",
+      "gallery category available through explicit source selection",
       galleryPlan.active && galleryPlan.categories.includes("gallery"),
       galleryPlan.categories.join(","),
     );
@@ -20247,10 +20255,10 @@ h1 { font-family: 'Orbitron', sans-serif; color:#39ff14; }
       rankPrimarySearchHits,
     } = await import("../core/research/primary-research-brain");
     const tidePlan = buildPrimaryResearchPlan(
-      "Single file tisat.html: one tide chart strip, live data, no dashboard chrome",
+      "Single file tisat.html: one tide chart strip, live data, no dashboard chrome", ["geo-marine-weather","charts-data-viz"],
     );
     check(
-      "tide ask routes geo + charts lanes not award galleries",
+      "explicit source selection returns geo + charts lanes",
       tidePlan.active &&
         tidePlan.lanes.includes("geo-marine-weather") &&
         tidePlan.lanes.includes("charts-data-viz") &&
@@ -20263,10 +20271,10 @@ h1 { font-family: 'Orbitron', sans-serif; color:#39ff14; }
       tidePlan.preferredDomains.join(","),
     );
     const lookPlan = buildPrimaryResearchPlan(
-      "impress me with award-winning landing page inspiration",
+      "impress me with award-winning landing page inspiration", ["design-look"],
     );
     check(
-      "look ask allows design-look lane",
+      "explicit visual source selection permits the design-look lane",
       lookPlan.active && lookPlan.lookCatalogOk && lookPlan.lanes.includes("design-look"),
     );
     const primaryPrompt = formatPrimaryResearchPlanForPrompt(tidePlan);

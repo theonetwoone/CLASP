@@ -118,12 +118,12 @@ function chooseAsset(assets: unknown, version: string): UpdateAsset | null {
   };
 }
 
-export function getUpdateSettings(): { autoCheck: boolean } {
+export function getUpdateSettings(): { autoCheck: boolean; currentVersion: string } {
   const cfg = loadConfig() as { autoUpdateCheck?: boolean };
-  return { autoCheck: cfg.autoUpdateCheck !== false };
+  return { autoCheck: cfg.autoUpdateCheck !== false, currentVersion: app.getVersion() };
 }
 
-export function saveUpdateSettings(input: unknown): { autoCheck: boolean } {
+export function saveUpdateSettings(input: unknown): ReturnType<typeof getUpdateSettings> {
   const raw = (input || {}) as { autoCheck?: unknown };
   saveGlobalConfig({ autoUpdateCheck: raw.autoCheck !== false });
   return getUpdateSettings();
@@ -155,13 +155,14 @@ export async function checkForUpdates(force = false): Promise<UpdateInfo> {
     }
     const release = JSON.parse(response.body) as {
       tag_name?: string;
-      html_url?: string;
+      draft?: boolean;
+      prerelease?: boolean;
       body?: string;
       published_at?: string;
       assets?: unknown;
     };
-    const latestVersion = String(release.tag_name || "").replace(/^v/i, "").trim() || currentVersion;
-    if (!/^\d+\.\d+\.\d+$/.test(latestVersion)) throw Error("Expected a stable CLASP release");
+    const latestVersion = String(release.tag_name || "").replace(/^v/i, "").trim();
+    if (release.draft || release.prerelease || !/^\d+\.\d+\.\d+$/.test(latestVersion)) throw Error("Expected a stable CLASP release");
     const asset = chooseAsset(release.assets,latestVersion);
     if (!asset && compareVersions(latestVersion,currentVersion)>0) throw Error("Release installer or SHA-256 is missing. Check again later.");
     const result: UpdateInfo = {
@@ -169,7 +170,7 @@ export async function checkForUpdates(force = false): Promise<UpdateInfo> {
       ok: true,
       latestVersion,
       available: compareVersions(latestVersion, currentVersion) > 0,
-      releaseUrl: String(release.html_url || base.releaseUrl),
+      releaseUrl: `https://github.com/${REPO}/releases/tag/v${latestVersion}`,
       notes: String(release.body || "").slice(0, 12_000),
       publishedAt: String(release.published_at || ""),
       assetName: asset?.name || "",
@@ -187,9 +188,11 @@ export async function checkForUpdates(force = false): Promise<UpdateInfo> {
   }
 }
 
-async function downloadFile(url:string, destination:string, info:UpdateInfo, redirects=0):Promise<void> {
+async function downloadFile(url:string, destination:string, info:UpdateInfo, task:Download, redirects=0):Promise<void> {
+  const signal = task.controller.signal;
+  signal.throwIfAborted();
   const response=await new Promise<import("node:http").IncomingMessage>((resolve,reject)=>{
-    const req=https.get(trusted(url),{headers:{"User-Agent":"CLASP-updater"},timeout:60000},resolve);
+    const req=https.get(trusted(url),{headers:{"User-Agent":"CLASP-updater"},timeout:60000,signal},resolve);
     req.on("timeout",()=>req.destroy(new Error("installer download timed out")));
     req.on("error",reject);
   });
@@ -197,7 +200,7 @@ async function downloadFile(url:string, destination:string, info:UpdateInfo, red
   if (status>=300 && status<400 && response.headers.location) {
     response.resume();
     if (redirects>=5) throw Error("Too many installer redirects");
-    return downloadFile(new URL(response.headers.location,url).href,destination,info,redirects+1);
+    return downloadFile(new URL(response.headers.location,url).href,destination,info,task,redirects+1);
   }
   if (status!==200) { response.resume(); throw Error("Installer download failed (HTTP "+status+")"); }
   let bytes=0;
@@ -205,49 +208,136 @@ async function downloadFile(url:string, destination:string, info:UpdateInfo, red
   await pipeline(response,new Transform({transform(chunk:Buffer,_,next){
     bytes+=chunk.length;
     if (bytes>info.assetSize) return next(Error("Installer exceeds published size"));
+    task.bytes = bytes;
     hash.update(chunk);
     next(null,chunk);
-  }}),fs.createWriteStream(destination,{flags:"wx"}));
+  }}),fs.createWriteStream(destination,{flags:"wx"}),{signal});
   if (bytes!==info.assetSize || hash.digest("hex")!==info.sha256)
     throw Error("Installer does not match the published size and SHA-256");
 }
 
-let installing=false;
-export async function downloadAndInstallUpdate():Promise<{ok:boolean;message:string}> {
-  if (installing) return {ok:false,message:"An update is already in progress"};
-  installing=true;
-  let dir="";
-  let launched=false;
+interface Download {
+  version: string;
+  bytes: number;
+  controller: AbortController;
+}
+interface Prepared {
+  info: UpdateInfo;
+  dir: string;
+}
+
+let downloading: Download | null = null;
+let prepared: Prepared | null = null;
+let installing = false;
+
+export function updateProgress() {
+  return {
+    version: downloading?.version || prepared?.info.latestVersion || "",
+    sha256: prepared?.info.sha256,
+    location: path.dirname(process.execPath),
+    bytes: downloading?.bytes ?? prepared?.info.assetSize ?? 0,
+    ready: !!prepared, downloading: !!downloading, installing,
+  };
+}
+
+function discard(dir: string) {
+  // Only directories returned by mkdtemp in this process can reach this path.
+  try { fs.rmSync(dir, { recursive: true, force: true, maxRetries: 2 }); }
+  catch { /* A scanner can temporarily lock a downloaded file. */ }
+}
+
+function discardPrepared() {
+  if (prepared) discard(prepared.dir);
+  prepared = null;
+}
+
+app.on("will-quit", () => {
+  downloading?.controller.abort();
+  if (!installing) discardPrepared();
+});
+
+export function cancelUpdate(version: unknown) {
+  if (installing) return false;
+  if (downloading && downloading.version === version) downloading.controller.abort();
+  if (prepared?.info.latestVersion === version) discardPrepared();
+  return true;
+}
+
+export async function downloadUpdate(version: unknown, digest: unknown) {
+  if (installing || downloading) throw Error("Another update is in progress.");
+  if (typeof version !== "string" || typeof digest !== "string") throw Error("Select an available update first.");
+  const task = { version, bytes: 0, controller: new AbortController() };
+  downloading = task;
+  let dir = "";
   try {
-    const info=await checkForUpdates(true);
-    if (!info.ok) throw Error(info.error||"Update check failed");
-    if (!info.available) return {ok:false,message:"Already up to date"};
-    if (!info.assetUrl||!info.sha256) throw Error("No verified installer available");
-    dir=fs.mkdtempSync(path.join(os.tmpdir(),"CLASP-update-"));
-    const installer=path.join(dir,info.assetName);
-    await downloadFile(info.assetUrl,installer,info);
-    // Keep paths out of command syntax and recheck after all app shutdown hooks finish.
-    const ps=path.join(process.env.SystemRoot||"C:\\Windows","System32","WindowsPowerShell","v1.0","powershell.exe");
-    const code=[
-      "$ErrorActionPreference='Stop'",
-      "$owner=Get-Process -Id ([int]$env:CLASP_PID) -ErrorAction SilentlyContinue",
-      "if($owner -and !$owner.WaitForExit(120000)){exit 2}",
-      "if((Get-FileHash -LiteralPath $env:CLASP_SETUP -Algorithm SHA256).Hash -ne $env:CLASP_SHA){exit 3}",
-      "Start-Process -FilePath $env:CLASP_SETUP -ArgumentList '--updated'"
-    ].join("\n");
-    const child=spawn(ps,["-NoProfile","-NonInteractive","-Command",code],{detached:true,stdio:"ignore",windowsHide:true,
-      env:{...process.env,CLASP_PID:String(process.pid),CLASP_SETUP:installer,CLASP_SHA:info.sha256}});
-    await new Promise<void>((resolve,reject)=>{child.once("spawn",resolve);child.once("error",reject);});
+    const info = await checkForUpdates(true);
+    task.controller.signal.throwIfAborted();
+    if (!info.ok) throw Error(info.error || "Update check failed.");
+    if (!info.available || !info.assetUrl || !info.sha256 ||
+        info.latestVersion !== version || info.sha256 !== digest)
+      throw Error("The release changed. Check for updates again.");
+    discardPrepared();
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), "CLASP-update-"));
+    await downloadFile(info.assetUrl, path.join(dir, info.assetName), info, task);
+    task.controller.signal.throwIfAborted();
+    prepared = { info, dir };
+    return { ready: true };
+  } catch (error) {
+    if (dir) discard(dir);
+    if (task.controller.signal.aborted) return { ready: false };
+    throw error;
+  } finally { downloading = null; }
+}
+
+function copyHelper(dir: string) {
+  const bundle = path.join(app.getAppPath(), "dist", "native", "windows-update");
+  const file = "clasp-update.exe";
+  const manifest = JSON.parse(fs.readFileSync(path.join(bundle, "manifest.json"), "utf8"));
+  const bytes = fs.readFileSync(path.join(bundle, file));
+  if (manifest.executable !== file || manifest.sha256 !== createHash("sha256").update(bytes).digest("hex"))
+    throw Error("The installed update helper failed verification. Download Setup from the release page.");
+  const helper = path.join(dir, file);
+  fs.writeFileSync(helper, bytes, { flag: "wx" });
+  return helper;
+}
+
+export async function installUpdate(version: unknown, digest: unknown, busy: () => boolean) {
+  if (installing || downloading) throw Error("Another update is in progress.");
+  if (!prepared || prepared.info.latestVersion !== version || !prepared.info.sha256 || prepared.info.sha256 !== digest)
+    throw Error("Download the selected update first.");
+  if (process.platform !== "win32" || !app.isPackaged || path.basename(process.execPath).toLowerCase() !== "clasp.exe")
+    throw Error("Use the release page to install CLASP for Windows.");
+  if (busy()) throw Error("Wait for the current run to finish, then try again.");
+  installing = true;
+  const { dir, info } = prepared;
+  try {
+    const sha = createHash("sha256");
+    for await (const chunk of fs.createReadStream(path.join(dir, info.assetName))) sha.update(chunk);
+    if (sha.digest("hex") !== info.sha256) throw Error("The installer changed. Download it again.");
+    const helper = copyHelper(dir);
+    // The GUI handoff waits for this process and checks the installer again
+    // under a read lock. Never quit on a spawn event alone.
+    const child = spawn(helper, [String(process.pid), info.latestVersion, String(info.sha256), process.execPath], {
+      detached: true, stdio: "ignore", cwd: dir, windowsHide: false,
+    });
+    await new Promise<void>((resolve, reject) => {
+      const stop = () => { clearInterval(poll); clearTimeout(timeout); };
+      const failed = () => { stop(); reject(Error("The Windows update window could not open. Try again or use the release page.")); };
+      const timeout = setTimeout(failed, 15_000);
+      const poll = setInterval(() => {
+        if (fs.existsSync(path.join(dir, "ready"))) { stop(); resolve(); }
+      }, 100);
+      child.once("error", failed);
+      child.once("exit", failed);
+    });
     child.unref();
-    launched=true;
-    setTimeout(()=>app.quit(),1200);
-    return {ok:true,message:"Verified CLASP "+info.latestVersion+". Setup will open when CLASP closes."};
-  } catch(e) {
-    return {ok:false,message:e instanceof Error?e.message:String(e)};
-  } finally {
-    if (!launched) {
-      installing=false;
-      if (dir) fs.rmSync(dir,{recursive:true,force:true,maxRetries:2});
-    }
+    if (busy()) throw Error("Another run started. Wait for it to finish before installing.");
+    fs.writeFileSync(path.join(dir, "confirmed"), info.latestVersion, { flag: "wx" });
+    setTimeout(() => app.quit(), 350);
+    return { ok: true };
+  } catch (error) {
+    installing = false;
+    discardPrepared();
+    throw error;
   }
 }

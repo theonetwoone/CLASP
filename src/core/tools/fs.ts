@@ -219,6 +219,34 @@ export function resolveArtifactPath(ctx: import("./registry").ToolContext, value
   return abs;
 }
 
+/** A completed mkdir can be followed by a fresh sibling at the workspace
+ * root. Keep this narrower than a path mutation key: no edits, aliases,
+ * nested paths, existing entries (including dangling links), or stale guards.
+ * The caller must pin omitted write modes to create before dispatch. */
+export function freshSiblingAfterMkdir(
+  ctx: import("./registry").ToolContext,
+  made: unknown,
+  pending: { name: string; arguments?: Record<string, unknown> },
+): boolean {
+  const args = pending.arguments;
+  if (!args || (pending.name !== "create_dir" && pending.name !== "write_file")) return false;
+  if (pending.name === "write_file" && ((args.mode !== undefined && args.mode !== "create") ||
+      args.expectedSha256 !== undefined || args.expectedBytes !== undefined || args.allowShrink === true)) return false;
+  const plain = (value: unknown): value is string =>
+    typeof value === "string" && /^[\p{L}\p{N}][\p{L}\p{N}._ -]{0,239}$/u.test(value) &&
+    !/[. ]$/.test(value) && !/^(?:con|prn|aux|nul|com[0-9¹²³]|lpt[0-9¹²³]) *(?:\.|$)/i.test(value);
+  if (!plain(made) || !plain(args.path) || made.toLowerCase() === args.path.toLowerCase()) return false;
+  try {
+    const dir = resolveArtifactPath(ctx, made, true);
+    const target = resolveArtifactPath(ctx, args.path, true);
+    return fs.lstatSync(ctx.root).isDirectory() && fs.lstatSync(dir).isDirectory() &&
+      fs.lstatSync(target, { throwIfNoEntry: false }) === undefined;
+  } catch {
+    // Unknown scope, visibility or file status requires a fresh turn.
+    return false;
+  }
+}
+
 async function sha256File(abs: string): Promise<string> {
   return await new Promise<string>((resolve, reject) => {
     const hash = crypto.createHash("sha256");
@@ -651,6 +679,10 @@ async function* walk(dir: string, root: string): AsyncGenerator<string> {
     return projectPathPriority(left) - projectPathPriority(right) || a.name.localeCompare(b.name);
   });
   for (const e of entries) {
+    // The path policy classifies .git as a cache, and discovery deliberately
+    // includes some caches. Keep both Git directories and worktree pointer
+    // files out of broad listings. Explicit paths and .github remain available.
+    if (e.name.toLowerCase() === ".git") continue;
     const abs = path.join(dir, e.name);
     if (e.isDirectory()) {
       if (listableWorkspacePath(root, abs)) yield* walk(abs, root);
@@ -1417,7 +1449,15 @@ async function writeFile(
   }
   const mode: "replace" | "create" | "append" =
     modeRaw === "create" || modeRaw === "append" ? modeRaw : "replace";
-  const existed = fs.existsSync(abs);
+  // Refuse existing names before reading any contents, including links.
+  const existed = mode === "create" ? !!fs.lstatSync(abs, { throwIfNoEntry: false }) : fs.existsSync(abs);
+  if (mode === "create" && existed) {
+    return {
+      ok: false,
+      output: "",
+      error: `file already exists: ${args.path}; use edit_file for a focused correction or write_file mode=replace with expectedSha256`,
+    };
+  }
   const oldText = existed ? fs.readFileSync(abs, "utf8") : "";
   const oldHash = crypto.createHash("sha256").update(oldText, "utf8").digest("hex");
   const expected = String(args.expectedSha256 ?? "").trim().toLowerCase();
@@ -1467,13 +1507,6 @@ async function writeFile(
         data: { changed: false, refused: true, diff: "", checkpoint: null, mode, bytes: oldBytes, sha256: oldHash },
       };
     }
-  }
-  if (mode === "create" && existed) {
-    return {
-      ok: false,
-      output: "",
-      error: `file already exists: ${args.path}; use edit_file for a focused correction or write_file mode=replace with expectedSha256`,
-    };
   }
   if (mode === "append" && !existed) {
     return {
@@ -1527,9 +1560,17 @@ async function writeFile(
     ok: true, output: `unchanged ${relPosix(ctx.root, abs)}; no bytes written sha256 ${oldHash}`,
     data: { changed: false, diff: "", checkpoint: null, mode, bytes: Buffer.byteLength(oldText, "utf8"), appendedBytes: 0, sha256: oldHash },
   };
-  const checkpoint = snapshot(ctx, abs);
-  fs.mkdirSync(path.dirname(abs), { recursive: true });
-  fs.writeFileSync(abs, updated);
+  let checkpoint: string | null = null;
+  let checkpointSeq: number;
+  if (mode === "create") {
+    checkpointSeq = ctx.checkpoints.createExclusive(ctx.runId, abs, updated).seq;
+  } else {
+    const entry = ctx.checkpoints.snapshot(ctx.runId, abs);
+    checkpoint = entry.checkpoint;
+    checkpointSeq = entry.seq;
+    fs.mkdirSync(path.dirname(abs), { recursive: true });
+    fs.writeFileSync(abs, updated);
+  }
   const rel = relPosix(ctx.root, abs);
   const diffReceipt = existed
     ? boundedUnifiedDiff(oldText, updated, rel)
@@ -1547,10 +1588,7 @@ async function writeFile(
     : `[diff omitted: ${diffReceipt.diff.length.toLocaleString()} chars across ${diffReceipt.addedLines} added / ${diffReceipt.deletedLines} deleted line(s). The file is on disk at ${rel}; read only the changed region if you need the exact text again.]`;
   const updatedHash = crypto.createHash("sha256").update(updated, "utf8").digest("hex");
   const updatedBytes = Buffer.byteLength(updated, "utf8");
-  const next =
-    mode === "append"
-      ? `NEXT: if this artifact is intentionally incomplete, continue with expectedSha256=${updatedHash} expectedBytes=${updatedBytes}; otherwise verify the affected behavior.`
-      : `NEXT: use sha256 ${updatedHash} for any dependent range edit, then inspect only the changed/affected region.`;
+  const next = `For a continuation use mode=append, expectedSha256=${updatedHash}, expectedBytes=${updatedBytes} and only the new content. The same hash guards a range edit.`;
   // MEASURED (`run_example_02260c`): rewriting HeroSection.tsx dropped `siteCopy`/`Locale` (the
   // DA/EN i18n the site depends on) and `HeroCanvas` (its background effect), and nothing said so —
   // the diff was there, but a 132-line replace is not something a reader scans for absences.
@@ -1587,6 +1625,7 @@ async function writeFile(
       addedLines: diffReceipt.addedLines,
       deletedLines: diffReceipt.deletedLines,
       checkpoint,
+      checkpointSeq,
       mode,
       bytes: updatedBytes,
       appendedBytes: mode === "append" ? Buffer.byteLength(content, "utf8") : 0,
@@ -2180,7 +2219,7 @@ async function editFile(
     ok: true, output: `unchanged ${relPosix(ctx.root, abs)}; no bytes written sha256 ${await sha256File(abs)}`,
     data: { changed: false, diff: "", checkpoint: null, bytes: finalBytes.length, sha256: await sha256File(abs) },
   };
-  const checkpoint = snapshot(ctx, abs);
+  const { checkpoint, seq: checkpointSeq } = ctx.checkpoints.snapshot(ctx.runId, abs);
   fs.writeFileSync(abs, finalBytes);
   const rel = relPosix(ctx.root, abs);
   const diffReceipt = boundedUnifiedDiff(content, updated, rel);
@@ -2215,6 +2254,7 @@ async function editFile(
       addedLines: diffReceipt.addedLines,
       deletedLines: diffReceipt.deletedLines,
       checkpoint,
+      checkpointSeq,
       bytes,
       sha256: updatedHash,
       ...(fuzzyReceipt ? { fuzzyMatch: fuzzyReceipt } : {}),
@@ -2307,7 +2347,7 @@ export function registerFsTools(registry: Registry): void {
     description:
       "Read one project file. GLB, PSD/PSB, WAV and BLEND return static metadata without launching apps. Raster images return native image content and a byte-identity receipt (not binary text); payload omissions are explicit. The complete text file is returned when it fits the active model request; larger files return complete " +
       "line sections, the full sha256, byte size, line count, and an exact continuation. Optional line or byte ranges select a known section. " +
-      "Read the range you will change before edit_file or append so oldText and expectedSha256 match disk. " +
+      "Read the affected range if its current contents are unknown. A recent write receipt already supplies the guards for an append. " +
       "That receipt is the file identity proof — do not re-hash or line-count the same path with run_command.",
     parameters: {
       type: "object",
@@ -2412,10 +2452,8 @@ export function registerFsTools(registry: Registry): void {
   registry.register({
     name: "write_file",
     description:
-      "Create or replace one complete file. Requires path plus content (or contentRef). The tool JSON must close — unterminated content writes nothing. " +
-      "One call is one file that fits this turn's output allowance (reasoning shares that allowance). If the artifact will not fit, write a complete linked file now " +
-      "(html/css/js as separate paths), then more write_file calls, mode=append with expectedSha256 from the last write/read, or edit_file unique patches. " +
-      "Prefer edit_file for a change to a file already on disk. Returns a diff and new hash.",
+      "Write one path with content or contentRef. Large complete writes are supported. To build a file in sections, create the first section, " +
+      "then append only new content using expectedSha256 and expectedBytes from the latest receipt. Use edit_file for focused changes. Returns a diff and new hash.",
     parameters: {
       type: "object",
       properties: {

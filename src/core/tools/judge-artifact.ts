@@ -199,7 +199,7 @@ export function uncheckableCriteria(
   const current = evidence.current.length;
   const before = evidence.before.length;
   for (const criterion of criteria.map((entry) => String(entry || "").trim()).filter(Boolean)) {
-    const visual = /\b(visual|pixel|render|layout|design|look|looks|colour|color|typograph|spacing|readab|responsive|viewport|screenshot|impressive|beautiful|polish|contrast|hierarch)/i.test(criterion);
+    const visual = /\b(visual|pixel|render|layout|colour|color|typograph|spacing|readab|responsive|viewport|screenshot|contrast|hierarch)/i.test(criterion);
     const interactive = /\b(interaction|interactive|click|hover|scroll|navigat|transition|animat|motion|state|behaviour|behavior|responsive|keyboard|drag|menu)/i.test(criterion);
     if (visual && current === 0) {
       out.push({

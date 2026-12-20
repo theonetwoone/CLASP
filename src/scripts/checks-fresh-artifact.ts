@@ -345,19 +345,16 @@ export async function runFreshArtifactCheck(checkFn: CheckFn): Promise<void> {
     fingerprint: prior,
   });
   check(
-    "(c1) the prior-delivery block names the path and the prior page's title",
+    "(c1) the prior-delivery block names only the path and withholds previous design cues",
     block.startsWith("## PRIOR DELIVERY — NOT A TEMPLATE") &&
       block.includes("index.html") &&
-      block.includes("Vitrea"),
+      !block.includes("Vitrea"),
     block.split("\n").slice(0, 3).join(" | "),
   );
   check(
-    "(c2) the prior-delivery block carries explicit do-not constraints and demands a different architecture",
-    /do not edit/i.test(block) &&
-      /do not reuse/i.test(block) &&
-      /shown only so you do NOT repeat it/i.test(block) &&
-      /different page architecture/i.test(block) &&
-      /not a template/i.test(block),
+    "(c2) no structural recipe or prior content leaks into a fresh build",
+    /Preserve the previous file/.test(block) &&
+      prior.landmarks.every(landmark => !block.includes(landmark)),
     "",
   );
   check(

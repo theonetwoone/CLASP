@@ -1,156 +1,73 @@
-# Model Manager and Portable Profiles
+# Choosing a model in CLASP
 
-The model manager is the shared local-model surface for classic SETUP and IDE
-mode. It is implemented in:
+Open **Models** in the top bar or the IDE status bar. The header shows the current provider. Opening the window and refreshing the list never start a download.
 
-- `src/renderer/model-manager.js` — shared modal UI + quick stop control
-- `src/main/engine-session.ts` — `llamaModelOverview`, export/import
-- `src/core/integrations/llamacpp/portable-profile.ts` — profile schema/planning
-- `src/core/integrations/llamacpp/hf.ts` — HF download, LM Studio layout
-- `src/core/integrations/llamacpp/catalog.ts` — pinned recommended models
+| Goal | Where to go |
+| --- | --- |
+| Run a supported Qwen4 checkpoint through the included Windows runtime | **Clasped** |
+| Use your own GGUF folder or browse other local models | **GGUF library** |
+| Manage a separate NInfer server | **NInfer** |
+| Choose a semantic search backend | **Embeddings** |
+| Move GGUF settings and quick picks to another PC | **Profiles** |
+| Add a read token for a gated GGUF repository | **Hugging Face** |
+| Configure a cloud provider or advanced local settings | **Provider setup** opens the Setup screen outside IDE mode |
 
-## Opening it
+## Clasped on Windows
 
-- Classic chat: **SETUP → LOCAL MODELS → OPEN MODEL MANAGER**
-- IDE mode: **MODELS** in the status bar
+The desktop installer carries the runtime kit. Weights are optional and can live on another local drive. The initial release targets an RTX 4090. Allow space on the Windows drive for the extracted kit and engine libraries. The selected engine may need additional downloads, even when reusing local weights.
 
-## Overview
+1. Choose one package. Expand **Files and licenses** to review its sources.
+2. Select **Download** and choose a dedicated local model folder. To register a complete copy you already have, select **Use files** and choose the folder containing those files. In this mode missing weights are reported without fetching them.
+3. Review the folder, size and model terms in the Windows confirmation. Accept to start. Keep CLASP open. You can close the Models window and reopen it to check progress or cancel setup.
+4. Select an installed profile and press **Load & use**. The choice applies to Chat and IDE for the current session. **Restore saved provider** releases the model and returns to the saved provider. Do that before setting up another package.
 
-The modal reports the current model, configured models folder, installed GGUFs,
-quick picks, recommended catalog entries and runtime status.
+| Package | Model files and adapters | Profiles |
+| --- | ---: | --- |
+| Abliterated v3 + DFlash2 | 46.9 GB / 43.67 GiB | Text + images at 204,800 tokens and text only at 65,536 tokens share the same files |
+| Heretic V2 + Engram and loop adapter | 33.5 GB / 31.23 GiB | Text + images at 204,800 tokens |
+| AtomicChat Q4_K_M + projector | 39.5 GB / 36.76 GiB | Text + images at 98,304 tokens |
 
-The recommended catalog is sorted by featured priority and top-pick status. Its
-current head is:
+The exact files and revisions are in [models.lock.json](../clasped/CLASP-Runtime/models.lock.json). Older standalone installations can also supply profiles, including additional conversions.
 
-```text
-Qwen4 35B-A3B Uncensored AD Q4_K_M
-AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF
-Qwen4-35B-A3B-Uncensored-AD-Q4_K_M.gguf
-mmproj-Qwen4-35B-A3B-F16.gguf
-```
+### Reading the comparison
 
-The model manager does not silently switch the active model. Selecting a model is
-an explicit action; downloading is separate from selecting.
+Choose **Text + images** for screenshot review. Text-only profiles can still read source and use tools. The context estimate shows how much room the latest prompt would leave in each profile. New instructions, images, tool calls and answers need additional space.
 
-## Detection, not guessing
+The speed labels are reference measurements from an RTX 4090. **Warm JS** uses the same short JavaScript prompt after warm-up with reasoning disabled. **Mixed** includes different prompts and load conditions. Compare the same type of measurement across profiles. Expand **Speed and setup details** for tested context lengths, cache settings where available and time to first text. Long sessions, image processing and other GPU workloads affect actual performance.
 
-Installed things are detected from the host, not inferred from a label:
+## GGUF library
 
-- configured llama-server binary and managed llama.cpp runtime version/health;
-- local embedding integration status and health;
-- the configured current GGUF even when it lives outside the models folder;
-- quick-pick GGUFs on disk, including external paths;
-- catalog entries already installed, matched by real filename;
-- HF token presence, without revealing the token.
-
-When something is already installed, its install button becomes a disabled
-`… DETECTED` state and the corresponding import option is checked/disabled. The
-model manager does not offer to "install" a dependency it can already see.
-
-## Download layout
-
-Downloads use:
+Use **Change folder** to point CLASP at your GGUF library. **Refresh** reads installed files, including configured external models and quick picks. A flat folder or a nested LM Studio library works. Catalog downloads use the following layout.
 
 ```text
 <modelsDir>/<publisher>/<model-repo>/<weights>.gguf
-<modelsDir>/<publisher>/<model-repo>/mmproj-<...>.gguf
+<modelsDir>/<publisher>/<model-repo>/<projector>.gguf
 ```
 
-If a flat file with the same basename already exists, CLASP reuses it instead of
-downloading a duplicate.
+Install the **llama.cpp engine** if needed. Search for a file and choose **Select** to tune it for this machine and save llama.cpp as your provider. Confirming a **Download** in this library also selects the model as your saved provider. Vision entries may include a matching projector. Check the confirmation for the total or any additional file.
 
-The default suggestion is `~/.lmstudio/models`, but any absolute models folder is
-allowed. The scanner reads LM Studio-style nested trees and legacy flat trees.
+For gated GGUF repositories, grant the account access on Hugging Face and save a read token under **Hugging Face**. The token stays on this PC. Enter it separately on another computer. Public downloads normally need no token.
 
-## HF token
+When llama.cpp is serving the active model, the **■ LLAMA** control asks before stopping the server. Stopping interrupts in-flight requests and leaves the files on disk.
 
-The token field is local UI input. It is used for the current download/import and
-may be saved in the local llama config. It is **not** exported in a portable
-profile and must be re-entered on another machine.
+## Portable GGUF profiles
 
-Gated repositories still require the account to have accepted the repository
-terms on Hugging Face.
+**Export profile** saves a JSON description of the GGUF library, current model, quick picks and known download sources. Model weights and provider credentials stay on the original machine. Review exported paths and launch settings before sharing the file.
 
-## Portable profile
-
-### What it contains
-
-- model identity and optional catalog id;
-- HF repo and filename where known;
-- mmproj filename;
-- relative library path when the source machine had it;
-- current model id and current model settings;
-- quick-pick snapshots;
-- `selected` markers for current/quick-pick entries;
-- runtime intent flags.
-
-### What it does not contain
-
-- HF token;
-- provider API keys;
-- absolute source-machine paths as the only identity;
-- model weights;
-- machine-specific GPU/context/thread tuning.
-
-### Export
-
-The host asks for a destination `.json`, then writes the exact non-secret profile.
-The default filename is `clasp-model-profile.json`.
-
-### Import
-
-The host asks for a source `.json`, then:
-
-1. validates `kind = "clasp-model-profile"` and schema version;
-2. resolves destination models directory;
-3. plans downloads for selected/current/quick-pick entries;
-4. downloads missing weights and mmproj into publisher/model folders;
-5. rescans the folder;
-6. rebuilds quick picks with destination paths;
-7. sets the current model if it is present;
-8. saves llama config with auto-tune enabled;
-9. optionally installs managed llama.cpp and the embedding model.
-
-By default only **selected** models (current + quick picks) are downloaded. The
-checkbox **download every library model** opts into the full installed library.
-
-Local-only entries with no identifiable HF repo are reported as unavailable; they
-are not guessed.
-
-### Hardware tuning
-
-Imported quick runs deliberately drop `-ngl`, `-c`, CPU-MoE and thread values.
-Auto-tune chooses them for the destination machine. This prevents a profile from
-copying a 24 GB GPU setting onto a different machine.
-
-## Quick stop
-
-A compact **■ LLAMA** control appears in the application chrome only when the
-active provider is llamacpp and a llama-server is running:
-
-- classic chat: in the topbar stop cell, beside the normal STOP/RUN controls;
-- IDE mode: in the statusbar, beside MODELS and the other workbench indicators.
-
-It asks for explicit confirmation, states that the model must reload and
-in-flight local generations fail, and calls the same `llamaStop` RPC as SETUP.
-It is not a floating button over the composer.
-
-Nothing is deleted. Model files remain on disk.
-
-## Other controls
-
-- **CHANGE MODELS FOLDER** opens the folder picker and saves the path.
-- **INSTALL LLAMA.CPP** installs the managed runtime.
-- **INSTALL EMBEDDING** installs the managed Qwen3 embedding model.
-- **REFRESH** reloads the host overview.
+1. Set the destination folder under **GGUF library**. Add a read token if required.
+2. Open **Profiles → Choose profile** and select a trusted CLASP profile JSON.
+3. Check only the entries you want. Every box starts unchecked, even for the source profile’s active model and quick picks. Missing local-only files require a manual copy. The optional engine and embedding downloads have separate checkboxes.
+4. Review the selected count, download estimate and any unknown sizes. Choose **Import selected**. The host checks the files again, fetches missing selected weights and projectors where available and rebuilds eligible quick picks with local paths. Existing quick picks have priority within the 24-entry limit.
+5. Check the GGUF library. Importing the selected source profile’s current model can change the configured GGUF file. Hardware tuning is evaluated on the destination PC.
 
 ## Troubleshooting
 
-| Symptom | Cause / next step |
-|---|---|
-| Top pick not installed | download it; the catalog card shows the source and size |
-| Model exists but not listed | ensure it is under the configured models folder; use CHANGE MODELS FOLDER |
-| Vision unavailable | matching mmproj missing or not beside the weights |
-| Import downloads nothing | profile has no selected models, or they are library-only with no HF source |
-| Import failed for one model | network/HF token/gated access; the result names the entry |
-| Cargo builds use old Rust | CLASP retries newest installed toolchain once; pin the project with `rust-toolchain.toml` for a permanent choice |
+| Symptom | Next step |
+| --- | --- |
+| A Clasped setup button is unavailable | Finish the current task, restore the saved provider and wait for any active setup to finish. |
+| A local Clasped folder fails verification | Check the selected package, directory layout and pinned revisions. A different quantization or a renamed file may need the GGUF library instead. |
+| A GGUF file is missing from the list | Confirm the models folder, clear the search field and use **Refresh**. |
+| Screenshot review is unavailable | Check that the selected profile supports images. For GGUF models verify the matching projector beside the weights. |
+| A portable import fails | Review the named entry, file permissions, free space and repository access. Check which files already completed before retrying. |
+
+For a renderer-only regression test, run `node scripts/check-model-manager.cjs` from the repository after installing the desktop development dependencies. The test uses an isolated Electron window and simulated host responses.

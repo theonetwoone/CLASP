@@ -38,6 +38,8 @@ export interface TaskCriterion {
   id: string;
   kind: TaskCriterionKind;
   statement: string;
+  /** Verbatim supporting span, accepted only when present in the original message. */
+  sourceQuote?: string;
   evidenceRequired: string[];
   status: TaskCriterionStatus;
   evidenceIds: string[];
@@ -138,6 +140,10 @@ export interface TaskRunContract {
   researchQuestions: string[];
   /** Model judgment about whether external sources are semantically required. */
   researchNeed: TaskResearchNeed;
+  /** Separate from factual research. Pre-existing task records omit this judgment. */
+  visualNeed?: "explore" | "locked" | "unknown";
+  /** Scope of the actual delivery, independent of permission to visit external sites. */
+  visualIntent?: "open" | "reference" | "revision" | "constrained" | "nonvisual" | "unknown";
   researchNeedRationale: string;
   workspaceDelivery: TaskWorkspaceDelivery;
   workspaceDeliveryRationale: string;
@@ -536,10 +542,12 @@ const CONTRACT_SYSTEM = [
   "verification: string[]",
   "researchQuestions: string[]",
   "researchNeed: required|optional|not_needed",
+  "visualNeed: explore|locked|unknown",
+  "visualIntent: open|reference|revision|constrained|nonvisual|unknown",
   "researchNeedRationale: string",
   "workspaceDelivery: required|not_needed",
   "workspaceDeliveryRationale: string",
-  "criteria: [{kind: deliverable|preserve|constraint|verification, statement: string, origin: user|inferred|benchmark, required: bool, evidenceRequired: string[], acceptableEvidence: string[]}]",
+  "criteria: [{kind: deliverable|preserve|constraint|verification, statement: string, sourceQuote: string, origin: user|inferred|benchmark, required: bool, evidenceRequired: string[], acceptableEvidence: string[]}]",
   `Use only these exact acceptableEvidence values: ${EvidenceKindSchema.options.join(", ")}. Separate source research (source, browser-state) from implementation (code) and visual validation (render).`,
   "finishConditions: string[]",
   "blockedConditions: string[]",
@@ -550,13 +558,17 @@ const CONTRACT_SYSTEM = [
   "Deliverables are observable outcomes, not tool rituals.",
   "Preserve names existing behavior/data/identity that must not be lost; empty for greenfield work.",
   "Constraints preserve explicit prohibitions and authority boundaries (do not/never/without). Never omit them.",
-  "Unknowns are decision-relevant facts that should be inspected or researched.",
+  "Unknowns are missing facts that could prevent delivery. Omit creative choices left to the author and never supply sample answers.",
+  "Judge visualIntent from the meaning of the whole user request, independently of research permission. Use open for original visual work with creative freedom, reference for fidelity to supplied material, revision for changes to an existing visual artifact, constrained for a prescribed new design, nonvisual for tasks without a visual deliverable, unknown if uncertain. General requests for quality say nothing about medium, style, domain or structure. An offline design can be open.",
   "Verification names evidence that would prove the outcome.",
   "Research questions are only gaps that external sources could answer; do not force web research for local facts.",
   "researchNeed means external web/source research, not local file inspection. A packaging/conversion/refactor task is not research-required merely because its output is HTML or visual.",
+  "Independently judge visualNeed. Choose explore when a new visual experience leaves creative decisions open and studying real examples could improve execution. A detailed feature list or familiar code can still leave composition, expression or behavior open. Use locked when the look is supplied, changes must follow an existing design, or the user limits outside inspiration. Use unknown for nonvisual work or uncertainty. This grants no permission and adds no source requirement.",
   "workspaceDelivery says whether the USER asks this run to change/create project files. Analysis, review, explanation, and scoping with an explicit no-modification boundary are not_needed even when they discuss HTML. An actual build/conversion/fix is required.",
   "A capsule ingest/digest ask delivers reconstruction-tested memory, not a project implementation. Set workspaceDelivery=not_needed unless the USER separately and explicitly asks to apply/build after ingest. Never translate 'ingest this effect/skill/source' into 'implement it in the workspace'.",
+  "For a user criterion, copy the shortest supporting phrase verbatim into sourceQuote. Leave it empty for inferred or benchmark items. A proposed technique or personal preference cannot be a user requirement.",
   "Criteria must be derived from the USER ask. Each criterion is an observable semantic outcome or explicit boundary, never a favorite tool sequence or generic design ritual.",
+  "You are extracting the brief before the design is chosen. Every field, including research rationale and firstMove, is shown to the designer. For open visual work, keep the user's level of specificity throughout. Use their exact phrases for the requested qualities and leave unspecified choices open. Omit your own examples, treatments, preferred stack, section lists, and implementation ideas from ALL fields. Keep alternatives the user actually supplied.",
   "User criteria outrank inferred and benchmark criteria. Benchmarks may raise quality but cannot replace or silently expand the user's request.",
   "A required criterion remains open until matching evidence supports it; unknown is never success.",
   "Prefer few orthogonal criteria (typically within the effort item cap). Merge near-duplicates; do not emit 8–10 overlapping checks.",
@@ -591,6 +603,8 @@ export const CONTRACT_JSON_SCHEMA: Record<string, unknown> = {
     verification: { type: "array", items: { type: "string" } },
     researchQuestions: { type: "array", items: { type: "string" } },
     researchNeed: { type: "string", enum: ["required", "optional", "not_needed"] },
+    visualNeed: { type: "string", enum: ["explore", "locked", "unknown"] },
+    visualIntent: { type: "string", enum: ["open", "reference", "revision", "constrained", "nonvisual", "unknown"] },
     researchNeedRationale: { type: "string" },
     workspaceDelivery: { type: "string", enum: ["required", "not_needed"] },
     workspaceDeliveryRationale: { type: "string" },
@@ -602,12 +616,13 @@ export const CONTRACT_JSON_SCHEMA: Record<string, unknown> = {
         properties: {
           kind: { type: "string", enum: ["deliverable", "preserve", "constraint", "verification"] },
           statement: { type: "string" },
+          sourceQuote: { type: "string" },
           origin: { type: "string", enum: ["user", "inferred", "benchmark"] },
           required: { type: "boolean" },
           evidenceRequired: { type: "array", items: { type: "string" } },
           acceptableEvidence: { type: "array", items: { type: "string", enum: EvidenceKindSchema.options } },
         },
-        required: ["kind", "statement", "origin", "required", "evidenceRequired", "acceptableEvidence"],
+        required: ["kind", "statement", "sourceQuote", "origin", "required", "evidenceRequired", "acceptableEvidence"],
       },
     },
     finishConditions: { type: "array", items: { type: "string" } },
@@ -628,6 +643,8 @@ export const CONTRACT_JSON_SCHEMA: Record<string, unknown> = {
     "researchQuestions",
     "researchNeed",
     "researchNeedRationale",
+    "visualNeed",
+    "visualIntent",
     "workspaceDelivery",
     "workspaceDeliveryRationale",
     "criteria",
@@ -843,33 +860,44 @@ function parseWorkspaceDelivery(value: unknown): TaskWorkspaceDelivery {
   return raw === "required" || raw === "not_needed" ? raw : "unknown";
 }
 
-function parseModelCriteria(value: unknown, max: number): TaskCriterion[] {
+function parseModelCriteria(value: unknown, max: number, original: string): TaskCriterion[] {
   if (!Array.isArray(value)) return [];
   const out: TaskCriterion[] = [];
   for (const raw of value.slice(0, max)) {
     if (!raw || typeof raw !== "object" || Array.isArray(raw)) continue;
     const item = raw as Record<string, unknown>;
-    const statement = String(item.statement || "").replace(/\s+/g, " ").trim().slice(0, 500);
-    if (!statement) continue;
+    const proposed = typeof item.statement === "string" ? item.statement.trim() : "";
+    if (!proposed) continue;
     const kindRaw = String(item.kind || "deliverable").toLowerCase();
     const kind: TaskCriterionKind =
       kindRaw === "preserve" || kindRaw === "constraint" || kindRaw === "verification"
         ? kindRaw
         : "deliverable";
     const originRaw = String(item.origin || "user").toLowerCase();
+    // A planner can cite a real phrase next to a made-up requirement. Only
+    // the actual user span has authority. Legacy providers sometimes omit
+    // sourceQuote even when the statement itself is verbatim.
+    const quote = typeof item.sourceQuote === "string" ? item.sourceQuote.trim() : "";
+    const sourceQuote = originRaw === "user"
+      ? [proposed, quote].sort((a,b) => b.length - a.length)
+          .find(span => span.length > 0 && span.length <= 500 && original.includes(span))
+      : undefined;
     const origin: "user" | "inferred" | "benchmark" =
-      originRaw === "inferred" || originRaw === "benchmark" ? originRaw : "user";
+      sourceQuote ? "user" : originRaw === "benchmark" ? "benchmark" : "inferred";
+    const statement = sourceQuote || proposed.replace(/\s+/g, " ").slice(0, 500);
     const acceptable = stringList(item.acceptableEvidence, 10)
       .map(value => value.toLowerCase().replace(/_/g, "-"))
       .filter((value): value is EvidenceKind => EvidenceKindSchema.safeParse(value).success);
-    const normalizedStatement = statement.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+    const normalize = (s:string) => s.normalize("NFC").toLowerCase().replace(/\s+/gu, " ").trim();
+    const normalizedStatement = normalize(statement);
     const duplicate = out.some((existing) =>
-      existing.kind === kind &&
-      existing.statement.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim() === normalizedStatement,
+      existing.kind === kind && existing.origin === origin &&
+      normalize(existing.statement) === normalizedStatement,
     );
     if (duplicate) continue;
     out.push({
       id: criterionId(out.length),
+      ...(sourceQuote ? {sourceQuote} : {}),
       kind,
       statement,
       evidenceRequired: stringList(item.evidenceRequired, 6),
@@ -877,7 +905,7 @@ function parseModelCriteria(value: unknown, max: number): TaskCriterion[] {
       evidenceIds: [],
       rationale: "not yet audited",
       origin,
-      required: item.required !== false,
+      required: origin === "user" && item.required !== false,
       acceptableEvidence: acceptable.length ? acceptable : evidenceKindsForCriterion(kind, statement),
     });
   }
@@ -931,6 +959,7 @@ export async function createTaskRunContract(opts: {
             ]
           : []),
         "Keep every explicit user deliverable, prohibition, source reference, and acceptance condition. Consolidate only true duplicates.",
+        "For an open creative brief, check every field against the ask. Remove invented examples and design decisions even from firstMove. Judge the intended experience by observable outcomes. A choice left to the creator is not a missing fact.",
       ].join("\n\n"),
     },
   ];
@@ -994,13 +1023,13 @@ export async function createTaskRunContract(opts: {
     const preserve = stringList(parsed.preserve, caps.items);
     const verification = stringList(parsed.verification, caps.items);
     const uniqueConstraints = dedupeStatements(constraints, caps.items);
-    const modelCriteria = parseModelCriteria(parsed.criteria, caps.items);
+    const modelCriteria = parseModelCriteria(parsed.criteria, caps.items, opts.task);
     // The contract receiver owns semantic consolidation. Counts cannot tell
     // whether one criterion faithfully covers several related deliverables;
     // only fall back to field-derived criteria when the model supplied none.
-    const criteria = modelCriteria.length
+    const grounded = modelCriteria.length
       ? modelCriteria
-      : criteriaFromContractFields(
+      : parseModelCriteria(criteriaFromContractFields(
           {
             deliverables,
             preserve,
@@ -1008,7 +1037,13 @@ export async function createTaskRunContract(opts: {
             verification,
           },
           caps.items,
-        );
+        ), caps.items, opts.task);
+    // Never let an all-advisory or constraint-only draft pass vacuously.
+    // Keep an auditable whole-ask row even for legacy receiver responses.
+    const criteria = grounded.some(c => c.kind === "deliverable" && c.required && c.origin === "user")
+      ? grounded
+      : [fallbackTaskRunContract(opts.task, opts.effort).criteria[0], ...grounded]
+          .slice(0, caps.items).map((c, i) => ({ ...c, id: criterionId(i) }));
     return {
       version: 2,
       originalTask: String(opts.task || ""),
@@ -1025,6 +1060,10 @@ export async function createTaskRunContract(opts: {
       verification,
       researchQuestions: stringList(parsed.researchQuestions, caps.items),
       researchNeed: parseResearchNeed(parsed.researchNeed),
+      visualNeed: parsed.visualNeed === "explore" || parsed.visualNeed === "locked" ? parsed.visualNeed : "unknown",
+      visualIntent: parsed.visualIntent === "open" || parsed.visualIntent === "reference" ||
+        parsed.visualIntent === "revision" || parsed.visualIntent === "constrained" ||
+        parsed.visualIntent === "nonvisual" ? parsed.visualIntent : "unknown",
       researchNeedRationale: String(parsed.researchNeedRationale || "")
         .replace(/\s+/g, " ")
         .trim()
@@ -1131,6 +1170,35 @@ export function taskRecoveryClaimBlock(contract: TaskRunContract, max = 8): stri
 
 export function renderTaskRunContract(contract: TaskRunContract, effort: ModelDose): string {
   const recoveryClaimBlock = taskRecoveryClaimBlock(contract);
+  // The actual user message is always supplied separately. A planner paraphrasing
+  // it in ten places can seed the design before the author sees the request.
+  // Show the evidence ledger once. Keep the complete plan on disk for recovery.
+  if (contract.usedModel && (contract.visualIntent === "open" || contract.visualIntent === "reference" ||
+       contract.visualIntent === "constrained" || contract.criteria.some(c => c.provenance === "live-steer")) &&
+      contract.workspaceDelivery === "required" && !contract.criteria.some(c => c.provenance === "carried")) {
+    const userCriteria = contract.criteria.filter(c => c.origin === "user" && c.required !== false);
+    const original = contract.originalTask.normalize("NFC").toLowerCase();
+    const quoted = new Set<string>();
+    return [
+      "## ADAPTIVE TASK CONTRACT (" + effort + " effort)",
+      "Work from the original user message. The plan tracks evidence. Unspecified creative decisions remain open.",
+      "Workspace delivery: required. External research need: " + contract.researchNeed + ". Respect the user's source limits.",
+      ...userCriteria.map(c => {
+        const quote = (c.sourceQuote || c.statement).trim();
+        const explicit = quote && original.includes(quote.normalize("NFC").toLowerCase()) && !quoted.has(quote);
+        if (explicit) quoted.add(quote);
+        return "- " + c.id + " [" + c.kind + "] " + c.status +
+          (explicit ? " " + quote : "") + " · evidence " + (c.acceptableEvidence || []).join(", ");
+      }),
+      ...(contract.artifactTargets || []).filter(t => original.includes(t.normalize("NFC").toLowerCase()))
+        .map(t => "Requested workspace target: " + t),
+      ...(contract.recovery.denialCount ? [
+        "Recheck the outcome against the user's brief and the latest failure evidence.",
+        ...(recoveryClaimBlock ? [recoveryClaimBlock] : []),
+      ] : []),
+      "Verify the requested outcome on the saved work. Report unresolved evidence gaps.",
+    ].join("\n");
+  }
   const sourceReferences = contract.sourceReferences || [];
   const renderedSources = sourceReferences.length > 8
     ? [
@@ -1146,7 +1214,10 @@ export function renderTaskRunContract(contract: TaskRunContract, effort: ModelDo
     "Re-evaluate it when tool evidence contradicts an assumption. The USER ask always wins.",
     `Objective: ${contract.objective}`,
     `Risk: ${contract.risk}`,
-    `External research need: ${contract.researchNeed}${contract.researchNeedRationale ? ` - ${contract.researchNeedRationale}` : ""}`,
+    contract.researchNeed === "not_needed" ? "No external fact-finding required." :
+      `External research need: ${contract.researchNeed}${contract.researchNeedRationale ? ` - ${contract.researchNeedRationale}` : ""}`,
+    ...(contract.visualNeed === "explore" ? ["Visual direction remains open. A familiar implementation does not settle the design."] :
+      contract.visualNeed === "locked" ? ["Respect the supplied visual direction and scope."] : []),
     `Workspace delivery: ${contract.workspaceDelivery}${contract.workspaceDeliveryRationale ? ` - ${contract.workspaceDeliveryRationale}` : ""}`,
     ...bulletBlock("Deliverables:", contract.deliverables),
     ...bulletBlock("Preserve:", contract.preserve),
@@ -1473,12 +1544,19 @@ function parseCompletionVerdict(
   itemCap: number,
   contractCriteria: TaskCriterion[],
   knownEvidenceIds: Set<string>,
+  needsReceipts: boolean,
   repairUsed = false,
 ): TaskCompletionVerdict | null {
   const parsed = parseJsonObject(text);
   if (!parsed || !("pass" in parsed)) return null;
   const declaredPass = asBool(parsed.pass);
   const criteria: TaskCriterionJudgment[] = [];
+  const requiredUserIds = new Set(
+    contractCriteria
+      .filter((item) => item.required !== false && (item.origin || "user") === "user")
+      .map((item) => item.id),
+  );
+  const missingReceipts = new Set<string>();
   if (Array.isArray(parsed.criteria)) {
     const known = new Set(contractCriteria.map((item) => item.id));
     for (const raw of parsed.criteria) {
@@ -1491,20 +1569,36 @@ function parseCompletionVerdict(
         statusRaw === "met" || statusRaw === "unmet" || statusRaw === "contradicted" || statusRaw === "blocked"
           ? statusRaw
           : "unverified";
+      const evidenceIds = stringList(item.evidenceIds, 16).filter((id) => knownEvidenceIds.has(id));
+      const duplicate = criteria.find(c => c.id === id);
+      if (duplicate) {
+        duplicate.status = "unverified";
+        duplicate.evidenceIds = [];
+        duplicate.rationale = "the verifier returned multiple judgments for this criterion";
+        if (requiredUserIds.has(id)) missingReceipts.add(id);
+        continue;
+      }
+      const unsupported = needsReceipts && status === "met" && !evidenceIds.length;
+      if (unsupported && requiredUserIds.has(id)) missingReceipts.add(id);
       criteria.push({
         id,
-        status,
-        evidenceIds: stringList(item.evidenceIds, 16).filter((id) => knownEvidenceIds.has(id)),
-        rationale: String(item.rationale || "").replace(/\s+/g, " ").trim().slice(0, 800),
+        status: unsupported ? "unverified" : status,
+        evidenceIds,
+        rationale: unsupported ? "no successful evidence in the audit packet was cited"
+          : String(item.rationale || "").replace(/\s+/g, " ").trim().slice(0, 800),
       });
     }
   }
   if (!criteria.length) {
+    // Only an answer without any tool or artifact claims can use the legacy
+    // whole-answer verdict. Unknown IDs must never stand in for every row.
+    const wholeAnswer = declaredPass && !needsReceipts && parsed.criteria === undefined;
+    if (declaredPass && !wholeAnswer) for (const id of requiredUserIds) missingReceipts.add(id);
     criteria.push(...contractCriteria.map((item) => ({
       id: item.id,
-      status: declaredPass ? "met" as const : "unverified" as const,
+      status: wholeAnswer ? "met" as const : "unverified" as const,
       evidenceIds: [],
-      rationale: declaredPass
+      rationale: wholeAnswer
         ? "legacy verifier envelope reported the whole contract met"
         : "legacy verifier envelope did not map this criterion",
     })));
@@ -1520,11 +1614,9 @@ function parseCompletionVerdict(
       });
     }
   }
-  const requiredUserIds = new Set(
-    contractCriteria
-      .filter((item) => item.required !== false && (item.origin || "user") === "user")
-      .map((item) => item.id),
-  );
+  // Give a malformed positive verdict the same single repair as bad JSON,
+  // without asking the author to redo a task to fix a citation error.
+  if (declaredPass && missingReceipts.size && !repairUsed) return null;
   const requiredUserCriteriaMet = criteria
     .filter((item) => requiredUserIds.has(item.id))
     .every((item) => item.status === "met");
@@ -1539,7 +1631,10 @@ function parseCompletionVerdict(
     ...(Array.isArray(parsed.materialUnsupportedClaims)
       ? { materialUnsupportedClaims: stringList(parsed.materialUnsupportedClaims, itemCap) }
       : {}),
-    nextAction: String(parsed.nextAction || "").replace(/\s+/g, " ").trim().slice(0, 600),
+    nextAction: declaredPass && missingReceipts.size
+      ? "Review the successful observations for " + [...missingReceipts].join(", ") +
+        " and cite the matching evidence IDs. Report any observation that is missing."
+      : String(parsed.nextAction || "").replace(/\s+/g, " ").trim().slice(0, 600),
     rationale: String(parsed.rationale || "task completion judged").replace(/\s+/g, " ").trim().slice(0, 1000),
     usedModel: true,
     criteria,
@@ -1562,6 +1657,13 @@ function observedEvidenceBody(detail: string): string {
   return split >= 0 ? raw.slice(split + 3) : raw;
 }
 
+// An advisory proposal or another run's criterion must not activate additional
+// blocking audits. Keep the actual request and explicit corrections in scope.
+function currentRequiredCriteria(contract: TaskRunContract): TaskCriterion[] {
+  return contract.criteria.filter(item => item.provenance !== "carried" &&
+    item.required !== false && (item.origin ?? "user") === "user");
+}
+
 function requiresStrictSourceClaimAudit(opts: {
   task: string;
   contract: TaskRunContract;
@@ -1569,7 +1671,7 @@ function requiresStrictSourceClaimAudit(opts: {
   const evidenceDemand = [
     opts.task,
     ...opts.contract.verification,
-    ...opts.contract.criteria.flatMap((item) => [item.statement, ...item.evidenceRequired]),
+    ...currentRequiredCriteria(opts.contract).flatMap((item) => [item.statement, ...item.evidenceRequired]),
   ].join("\n");
   return /(?:exact|direct(?:ly)?|strictly|do not claim).{0,120}(?:inspect|file|evidence|content|source|api|global)|(?:inspect|read).{0,80}(?:file contents?|source)/i.test(evidenceDemand);
 }
@@ -1757,7 +1859,7 @@ export function entryPointRoleEvidenceGaps(opts: {
   summary: string;
   evidence: TaskEvidenceEntry[];
 }): string[] {
-  const demand = [opts.task, ...opts.contract.criteria.map((item) => item.statement)].join("\n");
+  const demand = [opts.task, ...currentRequiredCriteria(opts.contract).map(item => item.statement)].join("\n");
   if (!/(?:exact|current|primary|runtime|application).{0,100}entry\s*point|entry\s*point.{0,100}(?:exact|current|primary|runtime|application)/i.test(demand)) {
     return [];
   }
@@ -1812,12 +1914,10 @@ export function exactDependencyInventoryGaps(opts: {
   summary: string;
   evidence: TaskEvidenceEntry[];
 }): string[] {
-  const demand = [opts.task, ...opts.contract.criteria.map((item) => item.statement)].join("\n");
   // Packaging assets does not imply a reporting obligation. Follow the
   // current contract's evidence request, independently of the user's language.
-  const current = opts.contract.criteria.filter((item) =>
-    item.provenance !== "carried" && item.required !== false && (item.origin || "user") === "user",
-  );
+  const current = currentRequiredCriteria(opts.contract);
+  const demand = [opts.task, ...current.map(item => item.statement)].join("\n");
   // Untagged contracts and raw steers can still ask directly for a list.
   // Never search generated criterion text for intent.
   const requests = [opts.task || opts.contract.originalTask, ...current
@@ -2036,9 +2136,7 @@ export function enforcePostMutationArtifactEvidence(
   if (latestMutation < 0) return verdict;
   const relevantText = [
     opts.task,
-    ...opts.contract.criteria
-      .filter((criterion) => criterion.required !== false && (criterion.origin || "user") === "user")
-      .map((criterion) => criterion.statement),
+    ...currentRequiredCriteria(opts.contract).map(criterion => criterion.statement),
   ].join("\n");
   const visualOutcome = taskHasVisibleOutcome(relevantText);
   if (!visualOutcome) return verdict;
@@ -2453,6 +2551,8 @@ export async function judgeTaskCompletion(opts: {
     `TOOL / ARTIFACT EVIDENCE:\n${packet.text}`,
   ].join("\n\n");
   const knownEvidenceIds = packet.ids;
+  const needsReceipts = opts.evidence.length > 0 || opts.contract.workspaceDelivery === "required" ||
+    opts.contract.researchNeed === "required";
   const finalizeVerdict = async (rawVerdict: TaskCompletionVerdict): Promise<TaskCompletionVerdict> => {
     let verdict = enforceDirectFileClaimEvidence(rawVerdict, opts);
     if (verdict.pass && requiresStrictSourceClaimAudit(opts)) {
@@ -2511,6 +2611,7 @@ export async function judgeTaskCompletion(opts: {
       caps.items,
       opts.contract.criteria,
       knownEvidenceIds,
+      needsReceipts,
     );
     if (verdict) {
       return await finalizeVerdict({ ...verdict, structuredOutput: outcome.description });
@@ -2539,7 +2640,7 @@ export async function judgeTaskCompletion(opts: {
     });
     constraintNote = repair.description;
     const repairedText = [repair.result?.text, repair.result?.reasoningText].filter(Boolean).join("\n");
-    const repaired = parseCompletionVerdict(repairedText, caps.items, opts.contract.criteria, compact.ids, true);
+    const repaired = parseCompletionVerdict(repairedText, caps.items, opts.contract.criteria, compact.ids, needsReceipts, true);
     if (repaired) return await finalizeVerdict({ ...repaired, structuredOutput: repair.description });
     throw new Error("task verifier returned no valid JSON after one compact repair");
   } catch (error) {
@@ -3092,6 +3193,12 @@ export function loadTaskRunContract(projectRoot: string, runId: string): TaskRun
 export function toCanonicalTaskContract(contract: TaskRunContract): CanonicalTaskContract {
   return {
     version: 1,
+    originalTask: contract.originalTask,
+    visualIntent: contract.visualIntent,
+    visualNeed: contract.visualNeed,
+    researchNeed: contract.researchNeed,
+    workspaceDelivery: contract.workspaceDelivery,
+    usedModel: contract.usedModel,
     objective: contract.objective,
     deliverables: [...contract.deliverables],
     constraints: [...contract.constraints],
@@ -3101,6 +3208,8 @@ export function toCanonicalTaskContract(contract: TaskRunContract): CanonicalTas
     noDeliverable: contract.noDeliverable === true,
     criteria: contract.criteria.map((criterion) => ({
       id: criterion.id,
+      kind: criterion.kind,
+      sourceQuote: criterion.sourceQuote,
       statement: criterion.statement,
       origin: criterion.origin || "user",
       required: criterion.required !== false,
@@ -3116,7 +3225,7 @@ export function toCanonicalTaskContract(contract: TaskRunContract): CanonicalTas
 
 export function fromCanonicalTaskContract(
   contract: CanonicalTaskContract,
-  originalTask = contract.objective,
+  originalTask = contract.originalTask ?? contract.objective,
 ): TaskRunContract {
   const deliverables = [...contract.deliverables];
   const constraints = [...contract.constraints];
@@ -3133,13 +3242,16 @@ export function fromCanonicalTaskContract(
     unknowns: [],
     verification: [...new Set(contract.criteria.flatMap((criterion) => criterion.acceptableEvidence))],
     researchQuestions: [],
-    researchNeed: "unknown",
+    researchNeed: contract.researchNeed ?? "unknown",
+    visualIntent: contract.visualIntent ?? "unknown",
+    visualNeed: contract.visualNeed ?? "unknown",
     researchNeedRationale: "resumed from durable Goal record",
-    workspaceDelivery: "unknown",
+    workspaceDelivery: contract.workspaceDelivery ?? "unknown",
     workspaceDeliveryRationale: "resumed from durable Goal record",
     criteria: contract.criteria.map((criterion, index) => ({
       id: criterion.id || criterionId(index),
-      kind: "deliverable",
+      kind: criterion.kind ?? "deliverable",
+      sourceQuote: criterion.sourceQuote && originalTask.includes(criterion.sourceQuote) ? criterion.sourceQuote : undefined,
       statement: criterion.statement,
       evidenceRequired: criterion.acceptableEvidence,
       status:
@@ -3157,7 +3269,7 @@ export function fromCanonicalTaskContract(
     recovery: emptyRecoveryState(),
     risk: "medium",
     firstMove: "Continue with the first unsatisfied required criterion.",
-    usedModel: false,
+    usedModel: contract.usedModel ?? false,
   };
 }
 

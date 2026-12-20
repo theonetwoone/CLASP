@@ -167,7 +167,7 @@ export function designMethodHints(task: string, help: "index" | "open" | "none" 
   // The standalone reference includes an index. In the agent loop, naming a
   // command or placeholder here can lead a small model to call it verbatim.
   const more = help === "index" ? "Optional tool_help design:index" :
-    help === "open" && !fidelity ? "Work from the brief. Optional local technique search only for unresolved details." : "";
+    help === "open" && !fidelity ? "These techniques are optional. Let the brief and observed work guide the choice." : "";
   const fit = !fidelity && matches.some(m => /^(?:interface|interaction|native|components|layout|responsive|realtime|data)$/.test(m.id))
     ? decisionQuestion(text) : "";
   for (const {id,hint} of matches) {

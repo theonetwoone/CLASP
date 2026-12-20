@@ -46,6 +46,8 @@ export type EvidenceKind = z.infer<typeof EvidenceKindSchema>;
 
 export const TaskCriterionSchema = z.object({
   id: z.string().min(1),
+  kind: z.enum(["deliverable","preserve","constraint","verification"]).optional(),
+  sourceQuote: z.string().max(500).optional(),
   statement: z.string().min(1),
   origin: z.enum(["user", "inferred", "benchmark"]),
   required: z.boolean(),
@@ -58,6 +60,14 @@ export type TaskCriterion = z.infer<typeof TaskCriterionSchema>;
 
 export const TaskContractSchema = z.object({
   version: z.literal(1),
+  // Optional to keep existing goals readable. A saved objective is a summary,
+  // never a replacement for the user's original authority or source scope.
+  originalTask: z.string().optional(),
+  visualIntent: z.enum(["open","reference","revision","constrained","nonvisual","unknown"]).optional(),
+  visualNeed: z.enum(["explore","locked","unknown"]).optional(),
+  researchNeed: z.enum(["required","optional","not_needed","unknown"]).optional(),
+  workspaceDelivery: z.enum(["required","not_needed","unknown"]).optional(),
+  usedModel: z.boolean().optional(),
   objective: z.string().min(1),
   deliverables: z.array(z.string()).default([]),
   constraints: z.array(z.string()).default([]),

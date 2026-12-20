@@ -105,6 +105,8 @@ const METRICS_SCRIPT = `(() => {
   return {
     scrollHeight: round(Math.max(document.documentElement ? document.documentElement.scrollHeight : 0, document.body ? document.body.scrollHeight : 0)),
     innerHeight: round(window.innerHeight),
+    scrollY: round(window.scrollY),
+    scrollX: round(window.scrollX),
     animations,
     sticky,
     snap,
@@ -117,11 +119,27 @@ export async function probeExperience(
   win: BrowserWindow,
   outDir: string,
 ): Promise<{ text: string; shots: ExperienceProbeShot[] }> {
+  // Hidden Chromium can report the new DOM scroll position while its
+  // compositor still holds the previous viewport. Enable paints only for
+  // this probe, including the entrance animations triggered by scrolling.
+  const web = win.webContents;
+  const throttled = web.getBackgroundThrottling?.() === true;
+  try {
+    if (throttled) web.setBackgroundThrottling(false);
+    return await captureStages(win, outDir);
+  } finally {
+    if (throttled && !web.isDestroyed()) web.setBackgroundThrottling(true);
+  }
+}
+
+async function captureStages(win: BrowserWindow, outDir: string) {
   const shots: ExperienceProbeShot[] = [];
   const lines: string[] = [];
   let metrics: {
     scrollHeight?: number;
     innerHeight?: number;
+    scrollY?: number;
+    scrollX?: number;
     animations?: Array<Record<string, unknown>>;
     sticky?: number;
     snap?: number;
@@ -160,15 +178,63 @@ export async function probeExperience(
     : [{ label: "top", y: 0 }];
   let previous: Map<string, Record<string, unknown>> | null = null;
   const changes: string[] = [];
+  // A numeric scrollTo inherits the page's smooth scrolling. A hidden window
+  // can still be on its first animation frame at the end of the settle delay.
+  // Move instantly and check the offset on both sides of the actual capture.
+  const evaluate = (code: string) => win.webContents.executeJavaScriptInIsolatedWorld(1213, [{ code }], false);
+  const position = (y: number, x = 0) => evaluate(
+    `window.scrollTo({ left: ${JSON.stringify(x)}, top: ${JSON.stringify(y)}, behavior: "instant" }); true`,
+  );
+  const seen = new Set<number>();
   for (const stage of stages) {
     try {
-      await win.webContents.executeJavaScript(`window.scrollTo(0, ${stage.y}); true`, true);
-      await new Promise((r) => setTimeout(r, 650));
-      const snapshot = (await win.webContents.executeJavaScript(STAGE_SCRIPT, true)) as {
+      type Snapshot = {
         scrollY?: number;
+        scrollHeight?: number;
+        innerHeight?: number;
         samples?: Array<Record<string, unknown>>;
       };
-      const actualY = Math.max(0, Number(snapshot.scrollY) || 0);
+      let target = stage.y;
+      let actualY = NaN;
+      let verified: { snapshot: Snapshot; image: Electron.NativeImage } | undefined;
+      for (let attempt = 0; attempt < 2; attempt++) {
+        await position(target);
+        win.webContents.invalidate();
+        // Drain a pending stale frame before the settle period. Never save it as proof.
+        if (typeof win.webContents.getBackgroundThrottling === "function") await win.webContents.capturePage();
+        await new Promise(r => setTimeout(r, attempt ? 250 : 650));
+        if (typeof win.webContents.getBackgroundThrottling === "function") {
+          // A hidden surface may not submit the newly revealed content until
+          // Chromium has painted the scroll and delivered its intersection callbacks.
+          await win.webContents.capturePage();
+          const settling = await evaluate(`document.getAnimations().some(a=>{
+            const t=a.effect?.getComputedTiming();
+            return a.playState==="running" && Number.isFinite(t?.endTime) && t.endTime<=4000;
+          })`).catch(() => false);
+          await new Promise(r => setTimeout(r, settling ? 650 : 100));
+        }
+        const snapshot = await evaluate(STAGE_SCRIPT) as Snapshot;
+        actualY = Number(snapshot.scrollY);
+        // Lazy content or a viewport resize can change the extent between stages.
+        const extent = Math.max(0, Number(snapshot.scrollHeight) - Number(snapshot.innerHeight));
+        if (stage.label !== "top" && Number.isFinite(extent)) {
+          target = stage.label === "middle" ? Math.round(extent / 2) : extent;
+        }
+        if (!Number.isFinite(actualY) || Math.abs(actualY - target) > 2 || seen.has(actualY)) continue;
+        const image = await win.webContents.capturePage();
+        const after = Number(await evaluate("Math.round(window.scrollY)"));
+        if (!image.isEmpty() && Number.isFinite(after) && Math.abs(after - actualY) <= 2 && Math.abs(after - target) <= 2) {
+          verified = { snapshot, image };
+          break;
+        }
+        actualY = after;
+      }
+      if (!verified) {
+        lines.push(`stage ${stage.label}: skipped unverified frame (target ${target}px, observed ${actualY}px)`);
+        continue;
+      }
+      const { snapshot, image } = verified;
+      seen.add(actualY);
       const current = new Map<string, Record<string, unknown>>();
       for (const item of Array.isArray(snapshot.samples) ? snapshot.samples : []) {
         if (!item || typeof item !== "object") continue;
@@ -189,21 +255,18 @@ export async function probeExperience(
         }
       }
       previous = current;
-      const image = await win.webContents.capturePage();
-      if (!image.isEmpty()) {
-        const stagePath = path.join(outDir, `experience-${stage.label}.png`);
-        fs.writeFileSync(stagePath, image.toPNG());
-        const size = image.getSize();
-        shots.push({
-          viewport: `experience-${stage.label}`,
-          path: stagePath,
-          width: size.width,
-          height: size.height,
-          note: `scroll stage ${stage.label} at scrollY=${actualY}`,
-          fullPage: false,
-        });
-        lines.push(`stage ${stage.label}: scrollY=${actualY} -> ${stagePath}`);
-      }
+      const stagePath = path.join(outDir, `experience-${stage.label}.png`);
+      fs.writeFileSync(stagePath, image.toPNG());
+      const size = image.getSize();
+      shots.push({
+        viewport: `experience-${stage.label}`,
+        path: stagePath,
+        width: size.width,
+        height: size.height,
+        note: `scroll stage ${stage.label} at scrollY=${actualY} (target ${target}px)`,
+        fullPage: false,
+      });
+      lines.push(`stage ${stage.label}: scrollY=${actualY} -> ${stagePath}`);
     } catch {
       lines.push(`stage ${stage.label}: capture failed`);
     }
@@ -213,7 +276,7 @@ export async function probeExperience(
     lines.push(...changes.slice(0, 24));
   }
   try {
-    await win.webContents.executeJavaScript("window.scrollTo(0, 0); true", true);
+    await position(Number(metrics.scrollY) || 0, Number(metrics.scrollX) || 0);
   } catch {
     /* best-effort */
   }

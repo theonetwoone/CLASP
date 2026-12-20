@@ -1,6 +1,6 @@
 // Web search — prefer local Electron Chromium SERP (real browser, no API key),
 // then bare HTML fetch DDG → Bing RSS → Bing HTML. Fail visibly when empty/blocked; never invent
-// URLs. On total failure for a look/inspiration ask, fall back to gallery front pages that list
+// URLs. On total failure for an explicit visual lookup, fall back to gallery front pages that list
 // specific live sites. When everything fails, tell the model to pick ask-relevant primary URLs.
 //
 // Every hit is tagged with its SURFACE after this change (see ./discovery): an index/gallery/round-up
@@ -10,9 +10,10 @@
 // tagging exists for (`run_example_75b74c`: hit #1 was `awwwards.com/websites/developer/`).
 
 import { createHash } from "crypto";
-import { buildDesignResearchPlan, rankDesignSearchHits } from "./design-research-brain";
-import { normalizeResearchHost } from "./design-sources";
-import { classifySearchHit, type ResearchSourceKind } from "./discovery";
+import { rankDesignSearchHits } from "./design-research-brain";
+import { hasVisualScopeLimit } from "./research-intent";
+import { allCuratedDesignHosts, normalizeResearchHost } from "./design-sources";
+import { classifySearchHit, discoveryUrl, galleryIdForUrl, type ResearchSourceKind } from "./discovery";
 import { GALLERY_SOURCES, fetchGalleryCandidates, type GalleryCandidate } from "./gallery-candidates";
 
 export interface SearchHit {
@@ -54,12 +55,16 @@ export interface BrowserSearchPage {
 }
 
 /** Host-injected Chromium SERP (Electron) — no paid API. */
-export type WebSearchBrowserFn = (opts: {
+export type WebSearchBrowserFn = ((opts: {
   query: string;
   engine: "duckduckgo" | "bing";
-}) => Promise<BrowserSearchPage>;
+}) => Promise<BrowserSearchPage>) & {
+  readGallery?: (url: string, signal?: AbortSignal) => Promise<Response>;
+};
 
 export interface WebSearchResult {
+  /** A successful search can still have inaccessible gallery feeds. */
+  galleryIssues?: string[];
   hits: SearchHit[];
   error?: string;
   rawBytes?: number;
@@ -950,41 +955,58 @@ export async function webSearch(
   const notes: string[] = [];
   let rawBytes = 0;
   const max = Math.max(1, Math.min(15, opts?.maxResults ?? 8));
-  const plan = buildDesignResearchPlan(q);
-  const taskPlan = opts?.designTask ? buildDesignResearchPlan(opts.designTask) : undefined;
-  const designQuery = plan.active || (taskPlan?.active && /\b(?:inspiration|layouts?|fonts?|palette|typography|animation|branding|styles?|interaction|design)\b/i.test(q));
-  const preferred = designQuery ? [...new Set([...plan.preferredDomains, ...(taskPlan?.preferredDomains || [])])] : [];
   const scoped = /(?:^|\s)(?:-?site:|https?:\/\/)/i.test(q);
   const constraints = [...q.matchAll(/(?:^|\s)(-?)site:([^\s]+)/gi)].map(match =>
     ({ exclude: !!match[1], domain: normalizeResearchHost(match[2]) })).filter(item => item.domain);
-  // A brief can refine the ranking, but cannot trigger network activity on a
-  // technical subquery. Only the original search query can request galleries.
-  const requested = opts?.visualReferences === true;
-  const galleryRoute = plan.routeDetails.find(route => route.category === "gallery") ||
-    (requested ? taskPlan?.routeDetails.find(route => route.category === "gallery") : undefined);
-  const sourcePriority = (url: string) => {
-    const index = galleryRoute?.domains.indexOf(normalizeResearchHost(url) || "") ?? -1;
-    return index < 0 ? Number.MAX_SAFE_INTEGER : index;
+  // Only an explicit tool selection authorizes extra venue reads. Text and
+  // quoted examples in the brief can never turn an ordinary search into one.
+  const brief = opts?.designTask?.trim() || "";
+  const requested = opts?.visualReferences === true && !scoped && !hasVisualScopeLimit(brief);
+  const preferred = requested ? allCuratedDesignHosts() : [];
+  // The model's query can contain a guess about taste or subject matter.
+  // Keep the original brief local and preserve a separate sample of projects
+  // whose order does not depend on either text's vocabulary.
+  const galleryBrief = requested ? brief : "";
+  const salt = opts?.discoveryRun && opts.discoveryRun + "\n" + q.toLowerCase() + "\n";
+  const sample = <T extends { url: string }>(items: T[], scope = ""): T[] => salt ? items.map(item => ({
+    item, key: createHash("sha256").update(salt + scope + item.url).digest("hex"),
+  })).sort((a,b) => a.key < b.key ? -1 : a.key > b.key ? 1 : 0).map(row => row.item) : items;
+  const rankGallery = <T extends SearchHit>(items: T[], slots: number): T[] => {
+    const tied = sample(items);
+    const requestedOrder = rankDesignSearchHits(tied, preferred, { reRankToCatalog: true, query: q });
+    if (!galleryBrief || items.length < 2) return requestedOrder;
+    const taskOrder = rankDesignSearchHits(tied, preferred, {
+      reRankToCatalog: true, query: galleryBrief,
+    });
+    // Keep an agreed first choice first. If the two disagree, give each a
+    // voice and vary presentation order by run when the shortlist permits.
+    const choices = new Set([taskOrder[0].url, requestedOrder[0].url]);
+    const heads = [taskOrder[0]];
+    if (choices.size > 1) heads.push(requestedOrder[0]);
+    const venues = new Set(heads.map(h => h.galleryHost));
+    const unseen = tied.filter(h => !choices.has(h.url));
+    const alternative = unseen.find(h => h.galleryHost && !venues.has(h.galleryHost)) || unseen[0];
+    if (alternative) {
+      heads.push(requestedOrder.find(h => h.url === alternative.url)!);
+      choices.add(alternative.url);
+    }
+    const first = slots >= heads.length && taskOrder[0].url !== requestedOrder[0].url
+      ? sample(heads, "presentation\n") : heads;
+    return [...first, ...requestedOrder.filter(h => !choices.has(h.url))];
   };
-  const sources = (galleryRoute || requested) && !scoped && (!taskPlan || taskPlan.active)
+  const sources = requested
     ? GALLERY_SOURCES.filter(source => !opts?.galleryHosts || opts.galleryHosts.includes(new URL(source.url).hostname))
-        .sort((a, b) => sourcePriority(a.url) - sourcePriority(b.url))
     : [];
   // Equal-score projects used to be the first cards on every hub for every brief.
   // Vary those ties by run and query, preserving the same shortlist on repeat calls.
   // Sort each hub independently so one dense source cannot displace the others.
-  const orderWithinSource = opts?.discoveryRun && sources.length
-    ? (items: GalleryCandidate[]) => {
-        const salt = opts.discoveryRun + "\n" + q.trim().toLowerCase() + "\n";
-        const tied = items.map(item => ({
-          item,
-          key: createHash("sha256").update(salt + item.url).digest("hex"),
-        })).sort((a,b) => a.key < b.key ? -1 : a.key > b.key ? 1 : 0);
-        return rankDesignSearchHits(tied.map(row => row.item), preferred, {
-          reRankToCatalog: true, query: q,
-        });
-      }
-    : undefined;
+  const orderWithinSource = (items: GalleryCandidate[]) => {
+    // A curated hub can feature another directory. Check before ranking,
+    // otherwise the catalog preference promotes the directory over projects.
+    const projects = items.filter(item => discoveryUrl(item.url) && !galleryIdForUrl(item.url) &&
+      classifySearchHit(item).kind !== "listing");
+    return rankGallery(projects, 3);
+  };
   const rank = (hits: SearchHit[]): SearchHit[] => {
     if (constraints.length) {
       const includes = constraints.filter(item => !item.exclude);
@@ -1001,21 +1023,38 @@ export async function webSearch(
   // The provider still receives exactly the query the model issued.
   const searchOpts = preferred.length && !scoped ? { ...opts, maxResults: 15 } : opts;
 
-  const readGallery = () => fetchGalleryCandidates({
-    fetchImpl: opts?.fetchImpl, signal: opts?.signal, limit: 10, sources, orderWithinSource,
-  });
+  let galleryIssues: string[] | undefined;
+  const readGallery = async () => {
+    const browser = opts?.browserSearch?.readGallery;
+    // Explicit fetch adapters (including restricted transports) retain priority.
+    // The browser receives only the filtered public feed URL, never the task or query.
+    const transport: typeof fetch | undefined = opts?.fetchImpl ?? (requested && browser
+      ? (url, init) => browser(String(url), init?.signal ?? undefined)
+      : undefined);
+    const gallery = await fetchGalleryCandidates({
+      fetchImpl: transport, signal: opts?.signal, limit: galleryBrief ? Math.max(10, sources.length * 3) : 10,
+      sources, orderWithinSource,
+    });
+    // Preserve partial coverage on both the SERP and gallery-only return paths.
+    // Only host-owned labels and statuses belong in the live progress display.
+    if (gallery.errors.length) galleryIssues = sources.flatMap(source => {
+      const error = gallery.errors.find(item => item.startsWith(source.id + ": "));
+      if (!error) return [];
+      const status = error.match(/: (HTTP \d{3}|no (?:external site|eligible project) links on the page)$/)?.[1];
+      return [source.label + " (" + (status || "unavailable") + ")"];
+    });
+    return gallery;
+  };
 
   // Fill missing candidate slots from the same measured gallery sources. Keep
   // the venue on each lead so a later browser observation can trace its origin.
   const withGalleryCandidates = async (result: WebSearchResult): Promise<WebSearchResult> => {
     const base = { ...result, hits: rank(result.hits) };
-    const vetted = (hit: SearchHit) => hit.sourceKind !== "listing" &&
-      (hit.galleryHost || hit.fit === "preferred" || hit.fit === "acceptable");
-    if (!sources.length || !requested && base.hits.length >= max && base.hits.some(vetted)) return base;
+    if (!sources.length) return base;
     const gallery = await readGallery();
     rawBytes += gallery.rawBytes;
     if (gallery.errors.length) notes.push(`Gallery candidates: ${gallery.errors.join("; ")}`);
-    if (!gallery.candidates.length) return { ...base, rawBytes };
+    if (!gallery.candidates.length) return { ...base, rawBytes, galleryIssues };
     const hostOf = (url: string): string => {
       try {
         return new URL(url).hostname.replace(/^www\./i, "").toLowerCase();
@@ -1040,23 +1079,17 @@ export async function webSearch(
     }
     const pool = [...result.hits, ...extra];
     const hits = rank(pool);
-    // A full SERP of keyword-heavy pages can otherwise crowd out every vetted
-    // lead. Keep one discovery route available without increasing the result limit.
-    if (requested) {
-      // Keep general results as well as comparable, attributable live destinations.
-      const leads = rankDesignSearchHits(pool.filter(hit => hit.galleryHost), preferred, {
-        reRankToCatalog: true, query: q,
-      }).slice(0, Math.min(4, Math.ceil(max / 2)));
-      const knownUrls = new Set(leads.map(hit => hit.url));
-      if (leads.length) return { ...result, hits: [...leads, ...hits.filter(hit => !knownUrls.has(hit.url))].slice(0, max), rawBytes };
+    // Reserve room for the original public query even when the hubs are full.
+    const slots = Math.min(4, Math.ceil(max / 2));
+    const selected: SearchHit[] = rankGallery(pool.filter(hit => hit.galleryHost), slots).slice(0, slots);
+    const knownUrls = new Set(selected.map(hit => hit.url));
+    for (const hit of [...base.hits, ...hits]) {
+      if (selected.length >= max) break;
+      if (knownUrls.has(hit.url)) continue;
+      knownUrls.add(hit.url);
+      selected.push(hit);
     }
-    if (!hits.some(vetted)) {
-      const best = rankDesignSearchHits(pool.filter(hit => hit.galleryHost), preferred, {
-        reRankToCatalog: true, query: q,
-      })[0];
-      if (best) hits.splice(Math.max(0, hits.length - 1), 1, best);
-    }
-    return { ...result, hits, rawBytes };
+    return { ...result, hits: selected, rawBytes, galleryIssues };
   };
 
   if (opts?.browserSearch) {
@@ -1104,8 +1137,10 @@ export async function webSearch(
     rawBytes += gallery.rawBytes;
     if (gallery.candidates.length) {
       return {
-        hits: rank(gallery.candidates.map(galleryHit)),
+        hits: galleryBrief ? rankGallery(gallery.candidates.map(galleryHit), max).slice(0, max)
+          : rank(gallery.candidates.map(galleryHit)),
         provider: "gallery",
+        galleryIssues,
         rawBytes,
       };
     }
@@ -1142,6 +1177,7 @@ export async function webSearch(
     ].join("\n"),
     provider: notes.some((n) => /chromium/i.test(n)) ? "chromium" : "bing",
     seedUrls: seeds,
+    galleryIssues,
     rawBytes,
   };
 }

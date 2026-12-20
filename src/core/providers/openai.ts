@@ -142,6 +142,23 @@ function exposedReasoningText(value: Record<string, unknown>): string {
   return "";
 }
 
+// QWEngine's vision template preserves prior deliberation by default. Keep
+// the start and the much longer decision tail of an unusually long tool turn.
+// The projection depends on that message alone so appending another result
+// cannot change the earlier KV prefix. Only the transport copy is shortened.
+function visionToolRationale(text: string): string {
+  if (text.length <= 4096) return text;
+  const head = text.slice(0, 512);
+  const tail = text.slice(-3456);
+  const boundary = /(?:[.!?](?=\s)|\r?\n)/gu;
+  const cuts = [...head.matchAll(boundary)];
+  const start = cuts.at(-1)?.index;
+  const end = tail.slice(0, 512).search(boundary);
+  const prefix = start === undefined || start < 96 ? head.replace(/[\uD800-\uDBFF]$/, "") : head.slice(0, start + 1);
+  const suffix = end < 0 ? tail.replace(/^[\uDC00-\uDFFF]/, "") : tail.slice(end + 1);
+  return prefix.trimEnd() + "\n[… earlier reasoning omitted …]\n" + suffix.trimStart();
+}
+
 /** Apply llama.cpp's model-agnostic per-request thinking controls. */
 export function applyLlamaReasoningControls(
   body: Record<string, unknown>,
@@ -247,6 +264,13 @@ export class OpenAIProvider implements Provider {
     } : resolved;
   }
 
+  // These fixed profiles run QWEngine with the Qwen4 effort template. A
+  // switchable or user-registered worker may expose only a thinking toggle.
+  private nativeQwenEffort(): boolean {
+    return this.name === "clasp-runtime" &&
+      (this.config.model === "qwen4-abliterated" || this.config.model === "qwen4-abliterated-vision");
+  }
+
   capabilities(): ProviderCapabilities {
     const local = this.localLike;
     const contextWindow = Math.max(8_192, this.config.contextWindow ?? 128_000);
@@ -261,7 +285,7 @@ export class OpenAIProvider implements Provider {
       vision: local ? !!this.config.vision : this.config.vision !== false,
       contextWindow,
       maxOutputTokens: local ? Math.max(8_192, Math.floor(contextWindow * 0.25)) : 128_000,
-      reasoning: local ? "guidance-only" : "native",
+      reasoning: local && !this.nativeQwenEffort() ? "guidance-only" : "native",
       samplingWhileThinking: local,
     };
   }
@@ -271,6 +295,14 @@ export class OpenAIProvider implements Provider {
   }
 
   resolveReasoning(config: ReasoningConfig) {
+    if (this.nativeQwenEffort()) {
+      const requested = config.level;
+      const resolved = requested === "mid" ? "high" : requested;
+      return { requested, resolved, enabled: resolved !== "off", transport: "native" as const,
+        provider: this.name, model: this.config.model, field: "reasoning_effort",
+        native: { reasoning_effort: resolved },
+        ...(requested === "mid" ? { note: "Qwen4 maps medium effort to high." } : {}) };
+    }
     if (this.responsesApi()) {
       const requested = config.level;
       const resolved = requested === "off" ? "low" : requested === "mid" ? "medium" :
@@ -390,7 +422,16 @@ export class OpenAIProvider implements Provider {
       // compaction. Never resurrect a removed tool batch from raw metadata.
       delete out.tool_calls;
       if (compatible && m.role === "assistant" && m.reasoningText) {
-        out.reasoning_content = m.reasoningText;
+        const project = this.name === "clasp-runtime" && this.config.model === "qwen4-abliterated-vision" &&
+          this.config.chatTemplateKwargs?.preserve_thinking !== true && m.reasoningMeta == null &&
+          !opaque.signature && !opaque.thoughtSignature && !!m.toolCalls?.length &&
+          m.toolCalls.every(call => !call.argumentError && !call.meta?.thoughtSignature);
+        out.reasoning_content = project ? visionToolRationale(m.reasoningText) : m.reasoningText;
+        if (project && out.reasoning_content !== m.reasoningText) {
+          for (const key of ["reasoning", "thinking", "thought"]) {
+            if (out[key] === m.reasoningText) delete out[key];
+          }
+        }
       }
       if (m.role === "assistant" && m.toolCalls?.length) {
         out.tool_calls = m.toolCalls.map((tc) => ({
@@ -420,7 +461,8 @@ export class OpenAIProvider implements Provider {
       stream,
       ...this.sampling(opts),
     };
-    if (stream && !this.config.useServerDefaults) {
+    // Usage is telemetry. It does not change model sampling or prompt bytes.
+    if (stream && (!this.config.useServerDefaults || this.name === "clasp-runtime")) {
       body.stream_options = { include_usage: true };
     }
     // Constrained output. Both halves are capability-gated: an unknown model, and
@@ -765,16 +807,29 @@ export class OpenAIProvider implements Provider {
     let usageFields: Record<string, unknown> = {};
     let done = false;
     let finishReason = "";
+    const progress = this.name === "clasp-runtime" ? opts?.claspedProgress : undefined;
+    let nativeUsage: { prompt: number; completion: number; cacheHit: number } | undefined;
     try {
       for await (const chunk of postSse(
         `${this.baseUrl}/chat/completions`,
-        this.headers(),
+        progress?.headers(this.baseUrl, this.headers()) ?? this.headers(),
         body,
         streamSignal,
         opts?.timeoutMs,
         () => { done = true; },
       )) {
         const data = chunk as Record<string, unknown>;
+        if (data.prompt_progress) progress?.prefill(data.prompt_progress);
+        if (data.timings && this.name === "clasp-runtime") {
+          progress?.timing(data.timings);
+          // Both native workers report newly evaluated prompt tokens separately from the cached prefix.
+          const t = data.timings as Record<string, number>;
+          if ([t.prompt_n, t.cache_n, t.predicted_n].every(n => Number.isSafeInteger(n) && n >= 0 && n <= 1e9))
+            nativeUsage = { prompt: t.prompt_n + t.cache_n, completion: t.predicted_n, cacheHit: t.cache_n };
+          // Buffered JSON can generate for minutes without a text delta. A worker
+          // heartbeat keeps inactivity detection alive but is never a tool delta.
+          if (!Array.isArray(data.choices) || !data.choices.length) yield { type: "keepalive" };
+        }
         const u = data.usage as Record<string, unknown> | undefined;
         if (u) {
           // Some servers split cumulative counters over multiple events.
@@ -896,6 +951,12 @@ export class OpenAIProvider implements Provider {
     if (!done && !finishReason) {
       throw Object.assign(new GenerationResponseError("Stream ended before the terminal tool or answer event. No calls were dispatched.",true),
         { code: "CLASP_INCOMPLETE_STREAM" });
+    }
+    if (nativeUsage) {
+      usage.prompt ||= nativeUsage.prompt;
+      usage.completion ||= nativeUsage.completion;
+      if (usage.cacheHit == null && nativeUsage.cacheHit > 0 && nativeUsage.cacheHit <= usage.prompt)
+        usage.cacheHit = nativeUsage.cacheHit;
     }
     if (this.localLike && !["length", "max_tokens", "max_output_tokens", "incomplete"].includes(finishReason) &&
         !text.trim() && !reasoningText.trim() && !pending.size &&

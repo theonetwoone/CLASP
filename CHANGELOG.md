@@ -2,6 +2,69 @@
 
 All notable changes to CLASP are recorded here.
 
+## [0.4.5] — Windows x64
+
+- Windows Setup now includes Clasped, a private Python interpreter and the controller dependencies. Choose a checkpoint in Models to install its engine dependencies and either verify existing files or download that package. Abliterated v3 shares weights across its two input modes.
+- Chat and IDE now share a model picker organized by runtime. Compare installed status, image support, context, package size and the workload behind each speed figure. The picker also shows setup progress and cancellation.
+- Guided setup respects an empty selection. Portable GGUF imports start unchecked in the picker. Choose individual models, the engine and embeddings separately. Existing quick picks keep their place. An unavailable local file is reported against its own entry.
+- Evolve review keeps failed selections and displays the cause of an unsuccessful check. Approval checks for concurrent edits and reports skill-file delivery separately. See the [model guide](docs/MODEL-MANAGER.md) and [report review guide](docs/DEFENSIVE-REVIEW.md).
+- The optional `@pentest` entry shows cached MCP registrations and helps review pasted assessment notes. It checks supporting excerpts against those notes. No provider is needed for the inventory.
+- Clasped now reports generation and tool preparation in Chat and IDE. The counters distinguish measured throughput from estimates. A graphical updater shows the package and asks before installing.
+- Fresh design work defers unrelated examples and skills. Pinned guidance stays available. A first review compares the request, permitted references and rendered work, with separate evidence for interactions. The optional Brain setting can compare directions on open briefs.
+- Evolve identifies a packaged install without a source tree and reports which skill and MCP tools the host exposed. See [what Evolve can change](docs/EVOLVE.md).
+
+## [0.4.3] — 2026-12-15
+
+### Design research and creative control
+
+- Enhance Prompt keeps open choices open. Its instructions now preserve the user's wording and restrictions and avoid adding a visual genre, section list, color palette or technical requirements.
+- The task planner is asked to leave its own design examples out of the entire brief, including its research rationale and first move. For a new, open design, CLASP asks the model to weigh a different premise against its first idea and explain how the chosen interaction depends on the content.
+- The planner considers whether visual references would improve the result independently of whether it needs facts. A new design can benefit from looking at real work even when the code is familiar. Existing designs, supplied references, local-only requests and research settings still take precedence.
+- A visual search that returns vetted leads can get a short follow-up to inspect the actual project. The model can skip unsuitable results. No site count or aesthetic is imposed on an open brief.
+- Gallery discovery can now read public listings through desktop Chromium. The search result includes available project names and categories and reports listings that failed. Progress distinguishes links from rendered observations. Public research windows use isolated temporary browser storage.
+- UI briefs receive the machine's time offset in place of its time zone city. Review guidance asks whether the content behind a control fulfills the promise of its label.
+
+### Verification and saved work
+
+- Long pages get checked at their actual scroll positions. The capture tool reports the observed offset, retries a missed position and skips an unverified frame. It restores the initial scroll position afterwards.
+- Independent workspace-root folders and new files can be created in the same model turn. Existing destinations, dependencies and conflicting operations retain the normal checks.
+- A JavaScript change reversed after a failed syntax check now produces a failed tool result before the write can earn success credit. Reverted attempts no longer leave stale undo entries. Missing parser support is reported separately.
+- Updating an existing Windows install skips the system-wide environment notification when the PATH is unchanged.
+
+## [0.4.2] — 2026-12-15
+
+### Token counts and Clasped Vision
+
+Chat and the IDE now show output tokens per second beside the run counters. Hover over the rate for input, output, cache reuse, time to first output and draft acceptance when available. Rate estimates based on delivery carry a tilde. Local inference shows LOCAL in the cost field. Session totals include the active turn once, even when the worker sends the same measurement repeatedly.
+
+Clasped requests usage even with server sampling defaults. The accompanying Windows runtime reports prefill and generated tokens while a native tool call is buffered. The run log keeps one performance record per streamed call, including interrupted requests.
+
+Clasped Vision now keeps between 36 and 40 expert layers on the GPU. A larger prompt or output reservation moves only the layers needed to make room. The full window stays at 204,800 tokens. Changing placement rebuilds the prefix cache. Existing Clasped installations need the matching runtime update for these native changes.
+
+### Creative work and long writes
+
+Open website briefs no longer turn into landing-page briefs by default. When research is allowed, CLASP steers the model toward live work from the curated hubs before it settles on a direction. The default skills focus on how the result works for the audience. The brief and the evidence guide layout, color, typography and motion.
+
+Clasped Vision keeps less old reasoning from completed tool calls in the next request while preserving the original history, outputs and tool arguments. Changing budget hints move out of the stable prefix. After a response hits its limit, CLASP can provide the last confirmed file size and hash for a guarded continuation. Incomplete actions still cannot execute. Broad file listings skip Git internals.
+
+On a fresh, open visual brief with research enabled, Clasped Vision can use low reasoning effort for its first discovery decision. It restores xhigh on the next turn. All tools remain available. No provider or setting changes are saved.
+
+### Clasped progress in chat and the IDE
+
+The model status changes when reasoning, visible text or arguments start arriving. CLASP shows elapsed time and character counts during a stream. The response summary uses token totals and decode speed from the worker. A partial tool request stays pending until the full arguments pass validation.
+
+The updated Clasped runtime reports the current request's loading, image encoding and processing phases. It can show NInfer's prefill and decode rates when a recent sampling window belongs to that request. Older runtimes can still display streamed activity. Missing counters stay blank. The live row updates in place to keep long runs from pushing earlier messages out of history.
+
+### Stopping a task
+
+Stopping a task after a successful edit now skips new optional model reviews. The receipt keeps completed work and identifies any review that never ran.
+
+### Installing updates
+
+A new update window shows the release version, download and verification progress. You choose when to close CLASP and open Setup. A Windows GUI helper waits for the current process to exit, verifies the installer again and checks the installed version afterward. The installer uses Windows' own PowerShell modules even when started from an environment with a custom module path.
+
+The first update from an older version still uses the updater in that version. If the in-app button fails, close CLASP normally and use the standalone Setup file in the existing folder. Keep your existing installation and profile.
+
 ## [0.4.0] — 2026-12-15
 
 CLASP 0.4.0 for Windows adds an optional local Qwen4 runtime, makes Preview editable and changes how the agent handles interrupted work. The research and memory changes address a common failure in creative work. A model can find a convincing reference, borrow its surface details and miss the interaction that made it useful. CLASP now carries more of the observed behavior into design decisions and checks the result against the current work.

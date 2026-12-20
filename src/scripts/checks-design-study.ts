@@ -11,10 +11,10 @@ import { MockProvider } from "../core/providers/mock";
 
 async function check() {
   process.env.CLASP_DESIGN_DNA_TOOLS ||= path.resolve("scripts/design-dna");
-  assert.ok(buildDesignResearchPlan("Make a kinetic poster for an exhibition").active);
-  assert.ok(buildDesignResearchPlan("Lav en plakat med inspiration fra udstillinger").active);
-  assert.ok(!buildDesignResearchPlan("Redesign the website, don't browse").active);
-  assert.ok(!buildDesignResearchPlan("Lav en hjemmeside uden research").active);
+  assert.ok(buildDesignResearchPlan("Make a kinetic poster for an exhibition", {taskVisualNeed:"explore"}).active);
+  assert.ok(buildDesignResearchPlan("Lav en plakat med inspiration fra udstillinger", {taskVisualNeed:"explore"}).active);
+  assert.ok(!buildDesignResearchPlan("Redesign the website, don't browse", {taskVisualNeed:"explore"}).active);
+  assert.ok(!buildDesignResearchPlan("Lav en hjemmeside uden research", {taskVisualNeed:"explore"}).active);
   assert.ok(!buildDesignResearchPlan("Fix the TypeScript error in the animation engine").active);
   const study = new DesignStudy();
   const task = "Redesign the site using research on motion and typography";

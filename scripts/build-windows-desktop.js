@@ -24,4 +24,15 @@ if (process.platform === "win32") {
     `/reference:${path.join(framework, "System.Web.Extensions.dll")}`, path.join(root, "native", "mcp-stdio-owner", "Program.cs")], { windowsHide: true, stdio: "inherit" });
   const ownerHash = crypto.createHash("sha256").update(fs.readFileSync(ownerExe)).digest("hex");
   fs.writeFileSync(path.join(ownerDir, "manifest.json"), JSON.stringify({ schemaVersion: 1, id: "mcp-stdio-owner", version: `1-${ownerHash.slice(0, 16)}`, sha256: ownerHash, executable: "clasp-mcp-owner.exe", platform: "win32", arch: "x64" }, null, 2));
+  // Keep the GUI helper in app.asar. Only a verified copy runs outside the install tree.
+  const updateDir = path.join(root, "dist", "native", "windows-update");
+  fs.mkdirSync(updateDir, { recursive: true });
+  const updater = path.join(updateDir, "clasp-update.exe");
+  const icon = path.join(root, "assets", "icon.ico");
+  execFileSync(compiler, ["/nologo", "/target:winexe", "/platform:x64", "/optimize+", "/out:" + updater,
+    ...(fs.existsSync(icon) ? ["/win32icon:" + icon] : []),
+    ...["System.dll", "System.Drawing.dll", "System.Windows.Forms.dll"].map(name => "/reference:" + path.join(framework, name)),
+    path.join(root, "native", "windows-update", "Program.cs")], { windowsHide: true, stdio: "inherit" });
+  const updateHash = crypto.createHash("sha256").update(fs.readFileSync(updater)).digest("hex");
+  fs.writeFileSync(path.join(updateDir, "manifest.json"), JSON.stringify({ sha256: updateHash, executable: "clasp-update.exe" }));
 }

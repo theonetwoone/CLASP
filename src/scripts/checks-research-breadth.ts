@@ -160,7 +160,7 @@ export async function runResearchBreadthCheck(check: CheckFn): Promise<void> {
   );
 
   // ---- 4. SERVED CONTEXT: STANCE + RESEARCH BREADTH + NO CONTRADICTION ----------
-  const invitedBlock = renderResearchBlock("auto", { task: SURVEY_ASK, taskResearchNeed: "unknown" });
+  const invitedBlock = renderResearchBlock("auto", { task: SURVEY_ASK, taskResearchNeed: "unknown", taskVisualNeed:"explore" });
   check(
     "served context: an invited ask gets EAGER, not the run-bar AUTO",
     /Stance: EAGER/.test(invitedBlock) && !/Stance: AUTO/.test(invitedBlock),
@@ -186,6 +186,7 @@ export async function runResearchBreadthCheck(check: CheckFn): Promise<void> {
       : "no one-source line; stopping rule replaced",
   );
   const requiredBlock = renderResearchBlock("auto", {
+    taskVisualNeed:"explore",
     task: "make a new marketing site for a coffee roaster",
     taskResearchNeed: "required",
   });
@@ -198,6 +199,7 @@ export async function runResearchBreadthCheck(check: CheckFn): Promise<void> {
   );
   const ordinaryBlock = renderResearchBlock("eager", {
     task: "redesign this portfolio site with awwwards-level interaction and a strong guided flow",
+    taskVisualNeed:"explore",
   });
   check(
     "served context: an ordinary design ask keeps the existing one-source text (no breadth section)",
@@ -219,7 +221,7 @@ export async function runResearchBreadthCheck(check: CheckFn): Promise<void> {
   );
 
   // ---- 5. DESIGN BRAIN LINE IS BREADTH-AWARE -----------------------------------
-  const invitedPlan = buildDesignResearchPlan(SURVEY_ASK);
+  const invitedPlan = buildDesignResearchPlan(SURVEY_ASK, {taskVisualNeed:"explore"});
   const awarePlan = formatDesignResearchPlanForPrompt(invitedPlan, { breadthAware: true, breadthFloor: 3 });
   const legacyPlan = formatDesignResearchPlanForPrompt(invitedPlan);
   check(

@@ -36,7 +36,7 @@ export function renderLocalModelGuidance(opts?: { nativeTools?: boolean; designR
     "When inspect_artifact reports a RUNTIME or DEV SERVER block, the app is broken: fix the file named in the first error and inspect again BEFORE any visual polish. A CSS/JS compile error means the page on disk is not the page the user sees.",
     ...(designResearch
       ? [
-          "DESIGN INSPIRATION PASS: start from the vetted venues best suited to this brief. Follow the strongest leads to their live pages with browse_page mode=both. Read layout, type, media and timing together. Use select or safe state comparisons where a mechanism is unclear. Infer the intended feel, then make an original response for this content and inspect the result. A gallery is for discovery. If pinterest_search is served, use the official user-authorized API for Pinterest research; if not, ask the user to select references via SETUP → AGENT DEFAULTS → PINTEREST INSPIRATION. If a USER-SELECTED PINTEREST INSPIRATION block is served, inspect those local crops as the user's own references; never scrape Pinterest, never read credentials, and never copy branded content one-to-one.",
+          "DESIGN INSPIRATION PASS. Follow the brief and RESEARCH JUDGMENT for source scope. Use safe browser state comparisons to check uncertain interactions. For Pinterest use only user-selected local crops or the authorized pinterest_search tool when available. Never scrape it or read credentials.",
         ]
       : []),
     ...(reverseEngineering

@@ -66,15 +66,36 @@ export function isAssetHref(href: string): boolean {
 const ANCHOR_LABEL_WINDOW = 2_400;
 
 // Track explicit card boundaries. Do not rank paid placements as editorial picks.
-const GALLERY_TAG_RE = /<(a|\/?article)(?=[\s>])/gi;
-function promoted(attrs: string): boolean {
-  const fields = /(?:^|\s)(rel|class|data-e)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/gi;
-  for (const match of attrs.matchAll(fields)) {
-    const value = match[2] ?? match[3] ?? match[4] ?? "";
-    if (match[1].toLowerCase() === "rel" ? /(?:^|\s)sponsored(?:\s|$)/i.test(value) :
-        /(?:^|\s|--|__)(?:sponsored|advertisement|click_affiliate)(?:$|\s|--|__)/i.test(value)) return true;
-  }
-  return false;
+const GALLERY_TAG_RE = /<(a|\/?article|\/?div|span)(?=[\s>])/gi;
+interface GalleryCard {
+  paid: boolean;
+  title?: string;
+  tags: Set<string>;
+}
+
+// Keep listing metadata short and inert. Attribute values and nearby links
+// are untrusted data, even when the gallery itself is curated.
+function plainLabel(text: string): string {
+  return text.replace(/<[^>]+>/g, " ")
+    .replace(/&amp;/gi, "&").replace(/&quot;/gi, '"').replace(/&apos;/gi, "'").replace(/&nbsp;/gi, " ")
+    .replace(/&#(x[\da-f]{1,6}|\d{1,7});/gi, (_, value: string) => {
+      const code = /^x/i.test(value) ? parseInt(value.slice(1), 16) : Number(value);
+      return code <= 0x10ffff && !(code >= 0xd800 && code <= 0xdfff) ? String.fromCodePoint(code) : " ";
+    })
+    .replace(/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069<>]/g, " ")
+    .replace(/\s+/g, " ").trim();
+}
+
+function projectLabel(text: string): string {
+  const label = plainLabel(text).replace(/^visit\s+(.+)\s+website$/i, "$1");
+  if (label.length < 3 || /^(?:(?:visit|view|launch|see|open)(?:\s+(?:the\s+)?(?:live\s+)?(?:web)?site)?|see\s+it|live\s+site|check\s+it\s+out|explore|website|site|link|more|read\s+more|preview|details?)$/i.test(label)) return "";
+  return label.slice(0, 80);
+}
+
+function promoted(attrs: Record<string, string>): boolean {
+  return /(?:^|\s)sponsored(?:\s|$)/i.test(attrs.rel || "") ||
+    [attrs.class, attrs["data-e"]].some(value =>
+      /(?:^|\s|--|__)(?:sponsored|advertisement|click_affiliate)(?:$|\s|--|__)/i.test(value || ""));
 }
 
 /**
@@ -82,7 +103,7 @@ function promoted(attrs: string): boolean {
  * The double-quoted form is what every measured SERP/gallery uses; the others cost nothing and a
  * page that switches to them must not go silently blind the way the 240-char cap made it blind.
  */
-const HREF_ATTR_RE = /\bhref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/i;
+const ATTRIBUTE_RE = /(?:^|\s)([^\s"'=<>`]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/gi;
 
 /**
  * WHERE AN OPENING `<a …>` REALLY ENDS — and it is not the first `>` after it.
@@ -114,11 +135,12 @@ function anchorTagBounds(text: string, openIndex: number): { attrs: string; end:
   return { attrs: text.slice(openIndex + 2), end: text.length };
 }
 
-/** The href inside an opening tag's attribute text, or "" when it has none. */
-function hrefInTagAttributes(attributes: string): string {
-  const match = HREF_ATTR_RE.exec(String(attributes || ""));
-  if (!match) return "";
-  return (match[1] ?? match[2] ?? match[3] ?? "").trim();
+function attributes(raw: string): Record<string, string> {
+  const values: Record<string, string> = Object.create(null);
+  for (const match of raw.matchAll(ATTRIBUTE_RE)) {
+    values[match[1].toLowerCase()] ??= (match[2] ?? match[3] ?? match[4] ?? "").trim();
+  }
+  return values;
 }
 
 /** `host.tld` — the domain family, so `conference.awwwards.com` is still Awwwards. */
@@ -154,57 +176,77 @@ export function extractGalleryCandidates(
     selfHost = "";
     selfFamily = "";
   }
-  /** Anchor text that says nothing about the site (a "Visit" button) is replaced by the host. */
-  const genericTitle = /^(visit|view|see\s+site|see\s+it|live\s+site|check\s+it\s+out|explore|open|website|site|link|more|read\s+more|preview|details?)$/i;
   /**
    * `CLASP_REVERT_GALLERY_ANCHOR_WINDOW=1` restores the pre-fix reader — one whole-anchor regex with a
    * 240-character body bound — which is the arm the check drives to show Awwwards yielding nothing.
    */
   const legacy = process.env.CLASP_REVERT_GALLERY_ANCHOR_WINDOW === "1";
   const legacyRe = /<a\b[^>]*href="([^"]+)"[^>]*>([\s\S]{0,240}?)<\/a>/gi;
-  const text = String(html || "");
-  const anchors: Array<{ href: string; body: string }> = [];
+  const text = String(html || "").replace(/<!--[\s\S]*?-->|<(script|style)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, " ");
+  const anchors: Array<{ href: string; body: string; label?: string; card?: GalleryCard }> = [];
   if (legacy) {
     let match: RegExpExecArray | null;
     while ((match = legacyRe.exec(text)) !== null) anchors.push({ href: match[1], body: match[2] });
   } else {
     let match: RegExpExecArray | null;
-    const cards: Array<{ paid: boolean; title?: string }> = [];
+    // Keep references until the end of the card. One Page Love puts categories
+    // *after* its outbound link. They must never leak to the next project.
+    const stack: Array<GalleryCard | undefined> = [];
     GALLERY_TAG_RE.lastIndex = 0;
     while ((match = GALLERY_TAG_RE.exec(text)) !== null) {
       const bounds = anchorTagBounds(text, match.index);
       GALLERY_TAG_RE.lastIndex = bounds.end;
       const tag = match[1].toLowerCase();
-      if (tag === "/article") { cards.pop(); continue; }
-      const card = cards.at(-1);
-      if (tag === "article") {
-        cards.push({ paid: !!card?.paid || promoted(bounds.attrs) });
+      if (tag === "/article" || tag === "/div") { stack.pop(); continue; }
+      const card = stack.at(-1);
+      const attrs = attributes(bounds.attrs);
+      const classes = attrs.class?.split(/\s+/) || [];
+      if (tag === "span") {
+        if (card && classes.includes("thumb-template-label")) card.paid = true;
         continue;
       }
-      if (card?.paid || promoted(bounds.attrs)) continue;
-      const href = hrefInTagAttributes(bounds.attrs);
+      if (tag === "article" || tag === "div") {
+        const skip = promoted(attrs) || classes.includes("thumb-sponsor");
+        stack.push(tag === "article" || skip || classes.includes("thumb-inspiration")
+          ? { paid: !!card?.paid || skip, tags: new Set<string>() } : card);
+        continue;
+      }
+      if (card?.paid || promoted(attrs)) continue;
+      const href = attrs.href;
       if (!href) continue;
-      const bodyStart = bounds.end;
-      const closeAt = text.indexOf("</a>", bodyStart);
+      const window = text.slice(bounds.end, bounds.end + ANCHOR_LABEL_WINDOW + 4);
+      const closeAt = window.search(/<\/a>/i);
       /**
        * A label read only when the anchor's OWN closing tag is inside the window: a `</a>` further
        * away means the markup is not the shape this reader understands, and inventing a label from
        * whatever lies between would put words on a candidate that the page never gave it.
        */
-      const body =
-        closeAt !== -1 && closeAt - bodyStart <= ANCHOR_LABEL_WINDOW
-          ? text.slice(bodyStart, closeAt)
-          : "";
+      const body = closeAt === -1 ? "" : window.slice(0, closeAt);
       // Some hubs place the project title on an internal detail link next
       // to an external "Visit". Only borrow a title inside its own card.
-      if (card && /^\/(?!\/)/.test(href) && /\bclass\s*=\s*["'][^"']*\b[\w-]*(?:__|-)title\b/i.test(bounds.attrs)) {
-        card.title = body;
+      if (card) {
+        let internal = /^\/(?!\/)/.test(href);
+        if (!internal && /^https?:\/\//i.test(href)) {
+          try { internal = new URL(href).hostname.replace(/^www\./i, "") === selfHost; } catch { continue; }
+        }
+        if (internal) {
+          if (/\b(?:category|tag)\b/i.test(attrs.rel || "")) {
+            const category = plainLabel(body);
+            if (category && category.length <= 40 && card.tags.size < 5) card.tags.add(category);
+          } else if (classes.some(value => /(?:__|-)title$/i.test(value)) || attrs.title) {
+            card.title ||= projectLabel(attrs.title || body);
+          }
+          continue;
+        }
       }
-      const caption = body.replace(/<[^>]+>/g, " ").trim();
-      anchors.push({ href, body: card?.title && (!caption || genericTitle.test(caption)) ? card.title : body });
+      const image = /<img\s([^>]{1,2000})>/i.exec(body);
+      const label = projectLabel(attrs["aria-label"] || "") || projectLabel(attrs.title || "") ||
+        (image ? projectLabel(attributes(image[1]).alt || "") : "");
+      anchors.push({ href, body, label, card });
     }
   }
   for (const anchor of anchors) {
+    if (anchor.card?.paid) continue;
     const rawHref = anchor.href;
     const href = rawHref.startsWith("//") ? `https:${rawHref}` : rawHref;
     if (!/^https?:\/\//i.test(href)) continue;
@@ -216,23 +258,17 @@ export function extractGalleryCandidates(
       continue;
     }
     const host = parsed.hostname.replace(/^www\./i, "").toLowerCase();
-    if (!host || host === selfHost) continue;
+    if (!host || host === selfHost || parsed.username || parsed.password || parsed.port) continue;
     if (selfFamily && (host === selfFamily || host.endsWith(`.${selfFamily}`))) continue;
     if (isNonSiteHost(host)) continue;
     if (seen.has(host)) continue;
-    const label = String(anchor.body)
-      .replace(/<[^>]+>/g, " ")
-      .replace(/&amp;/gi, "&")
-      .replace(/&#0?39;/gi, "'")
-      .replace(/&quot;/gi, '"')
-      .replace(/\s+/g, " ")
-      .trim();
-    const title = label && !genericTitle.test(label) && label.length >= 3 ? label.slice(0, 80) : host;
+    const title = projectLabel(anchor.body) || anchor.card?.title || anchor.label || host;
+    const tags = [...(anchor.card?.tags || [])].join(", ");
     seen.add(host);
     out.push({
       title,
       url: `https://${host}${parsed.pathname === "/" ? "" : parsed.pathname}`,
-      snippet: `${source.label} — live site to open and study`,
+      snippet: tags ? `${source.label} — ${tags}` : source.label,
       source: source.id,
     });
     if (out.length >= limit) break;
@@ -297,6 +333,7 @@ export async function fetchGalleryCandidates(opts?: {
         return;
       }
       pools[index] = opts?.orderWithinSource?.(found) ?? found;
+      if (!pools[index].length) errors.push(`${source.id}: no eligible project links on the page`);
     } catch (err) {
       errors.push(`${source.id}: ${err instanceof Error ? err.message : String(err)}`);
     }

@@ -40,14 +40,13 @@ export function isAttachmentComposeAsk(task: string, attachmentCount: number): b
   }
   if (isCloneFromReferenceAsk(t, attachmentCount)) return true;
   const openUi =
-    /\b(impress|showcase|landing\s*page|frontend\s*(dev|skill|craft)|data-dense|instrument\s*ui)\b/.test(
+    /\b(showcase|landing\s*page|frontend\s*(dev|skill|craft)|instrument\s*ui)\b/.test(
       t,
     ) ||
     /\b(make|build|design|create)\b[\s\S]{0,80}\b(html|ui|page|interface|dashboard|website|site|webgl)\b/.test(
       t,
     ) ||
-    /\b(improve|overhaul|redesign)\b[\s\S]{0,60}\b(design|ui|look|generic|html|page)\b/.test(t) ||
-    /\b10x\b/.test(t);
+    /\b(improve|overhaul|redesign)\b[\s\S]{0,60}\b(design|ui|look|html|page)\b/.test(t);
   if (openUi) return true;
   return (
     /\b(showcase|feature|display|present)\b/.test(t) ||

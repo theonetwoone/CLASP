@@ -70,17 +70,57 @@ export class CheckpointStore {
    *
    * `CLASP_REVERT_CHECKPOINT_JOURNAL_ATOMIC=1` restores the pre-7 in-place write.
    */
-  private writeJournal(runId: string, entries: JournalEntry[]): void {
+  private writeJournal(runId: string, entries: JournalEntry[], beforePublish?: () => void): void {
     const file = this.journalPath(runId);
     fs.mkdirSync(path.dirname(file), { recursive: true });
     const body = JSON.stringify(entries, null, 2);
-    if (process.env.CLASP_REVERT_CHECKPOINT_JOURNAL_ATOMIC === "1") {
+    if (!beforePublish && process.env.CLASP_REVERT_CHECKPOINT_JOURNAL_ATOMIC === "1") {
       fs.writeFileSync(file, body);
       return;
     }
     const tmp = `${file}.${process.pid}.tmp`;
     fs.writeFileSync(tmp, body, "utf8");
-    fs.renameSync(tmp, file);
+    try {
+      beforePublish?.();
+      fs.renameSync(tmp, file);
+    } catch (error) {
+      try { fs.unlinkSync(tmp); } catch { /* retain original failure */ }
+      throw error;
+    }
+  }
+
+  /** Stage rollback before reserving a new file, but publish only after
+   * exclusive creation succeeds. Otherwise a racing user's file would have
+   * a null checkpoint and a later restore would delete it. */
+  createExclusive(runId: string, absPath: string, content: string): JournalEntry {
+    this.ensureSeq(runId);
+    const relPath = path.relative(this.root, absPath).split(path.sep).join("/");
+    const journal = this.readJournal(runId);
+    const entry = { seq: ++this.seq, relPath, checkpoint: null, time: Date.now() };
+    journal.push(entry);
+    let fd: number | undefined;
+    let published = false;
+    try {
+      this.writeJournal(runId, journal, () => {
+        fs.mkdirSync(path.dirname(absPath), { recursive: true });
+        fd = fs.openSync(absPath, "wx");
+      });
+      published = true;
+      fs.writeFileSync(fd!, content, "utf8");
+      return entry;
+    } finally {
+      if (fd !== undefined) {
+        // If publication failed, remove only our still-empty reservation.
+        if (!published) {
+          try {
+            const ours = fs.fstatSync(fd, { bigint: true });
+            const current = fs.lstatSync(absPath, { bigint: true });
+            if (ours.ino && ours.dev === current.dev && ours.ino === current.ino && !current.size) fs.unlinkSync(absPath);
+          } catch { /* preserve the journal error */ }
+        }
+        fs.closeSync(fd);
+      }
+    }
   }
 
   /** Snapshot absPath (must already be confined to the root by the caller).
@@ -102,6 +142,23 @@ export class CheckpointStore {
     journal.push(entry);
     this.writeJournal(runId, journal);
     return entry;
+  }
+
+  /** Retire only the just-reversed action. A null record left behind after
+   * undoing a failed create could delete a later user file on manual restore.
+   * Prepare the journal first and publish it only if the byte rollback succeeds. */
+  rollbackLatest(
+    runId: string, absPath: string, seq: number, checkpoint: string | null, rollback: () => void,
+  ): boolean {
+    const relPath = path.relative(this.root, absPath).split(path.sep).join("/");
+    const journal = this.readJournal(runId);
+    const index = journal.findIndex(entry => entry.seq === seq && entry.relPath === relPath && entry.checkpoint === checkpoint);
+    if (index < 0 || journal.slice(index + 1).some(entry =>
+      path.relative(absPath, path.resolve(this.root, entry.relPath)) === "",
+    )) return false;
+    journal.splice(index, 1);
+    this.writeJournal(runId, journal, rollback);
+    return true;
   }
 
   /** Restore every snapshotted file to its pre-run state, latest-first.

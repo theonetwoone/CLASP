@@ -1,4 +1,5 @@
 import { safeMcpServerName, type McpClientServer } from "./client-store";
+import { pentestRequest } from "./mentions";
 
 /**
  * Native reverse-engineering support.
@@ -173,6 +174,10 @@ export function selectActiveMcpServers(
   text: string,
   servers: Pick<McpClientServer, "name" | "tools">[],
 ): string[] {
+  // The built-in review accepts supplied notes only. Even explicit extra server
+  // tags or a reference to Ghidra inside those notes grant no remote tools.
+  if (pentestRequest(text) !== undefined) return [];
+  servers = servers.filter(server => server.name !== "pentest");
   const known = new Set(servers.map((server) => server.name));
   const granted = new Set<string>();
   for (const match of String(text || "").matchAll(/(?:^|[\s([{])@(?:mcp:)?([A-Za-z][A-Za-z0-9_.-]*)(?=$|[\s)\]},;:!?])/g)) {

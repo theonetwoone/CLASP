@@ -9,6 +9,7 @@ import { isPackageInstallCommand } from "../tools/project-env";
 import { PROGRESS_JSON_SCHEMA, reflectionOutputTokens, shouldReviewObservations, replaceProgressRecord, pruneStalledExchanges, LocalStallRecovery, BookkeepingRecovery, diagnosticModelView, readCacheFingerprint } from "./local-flow";
 import { runtimeProfileFor } from "./runtime-profile";
 import { buildDesignResearchPlan } from "../research/design-research-brain";
+import { shouldExploreVisualReferences, visualDiscoveryRestricted } from "../context/research";
 import { persistTaskInput, taskInputProjection, instructionText, delegatedGoalText } from "./task-input";
 import * as crypto from "crypto";
 import { Emitter } from "../events";
@@ -29,6 +30,7 @@ import { seedAttachmentMediaCapsules } from "../memory/media-capsule";
 import { steerReportsDefect } from "../memory/claim-integrity";
 import { readIngestNotebook, renderIngestNotebookContext } from "../memory/ingest-notebook";
 import { ninferServerLogPath } from "../integrations/ninfer";
+import { ClaspedProgress } from "../providers/clasped-progress";
 import { GenerationResponseError } from "../providers/openai";
 import { HttpError } from "../providers/http";
 import { createIngestJob, isMemorySectionCapsuleIngestRun, parseCapsuleIngestRequest, saveIngestJob } from "../memory/ingest-job";
@@ -72,11 +74,12 @@ import {
   type ListedCandidate,
   type OpenedUrl,
 } from "../research/candidate-ledger";
+import { chatJsonTask } from "../providers/structured";
+import { creativeChoice, creativeChoiceMessages, creativeChoiceSchema } from "./creative-choice";
 import { DesignStudy } from "../research/design-study";
 import { measureAttachment, describeMeasure, measureScreenshot, compareMeasures, type ReferenceMeasure } from "../research/reference-measure";
 import { VisualBaselines, priorVisualBrief, translationGuide, offerReferenceStudy, canSuggestDiscovery, referenceReview, shouldDeferVisualFinish, visualReviewNote } from "./visual-review";
 import { VisualIteration } from "../research/visual-iteration";
-import { designMethodHints } from "../research/design-methods";
 import {
   analyzeHtmlFingerprint,
   fingerprintFromEvidence,
@@ -116,7 +119,7 @@ import { integrationManager } from "../integrations/manager";
 import { releaseDesktopSession, desktopAvailable } from "../integrations/windows-desktop";
 import { GoalStore, goalDeliverablesWiped, missingGoalDeliverables, sameProjectRoot } from "../goals/store";
 import { CheckpointStore } from "../tools/checkpoints";
-import { rankRootSearchHits } from "../tools/fs";
+import { freshSiblingAfterMkdir, rankRootSearchHits, resolveWithin } from "../tools/fs";
 import {
   ApprovalDecision,
   ApprovalRequest,
@@ -148,7 +151,7 @@ import { captureIncident, IncidentIndex } from "../kernel/incidents";
 import { reviewIncident, incidentReviewHash } from "../memory/incident-learning";
 import * as fs from "fs";
 import * as path from "path";
-import { executeCommand } from "../tools/shell";
+import { execFile } from "node:child_process";
 import {
   ATTACHMENT_PREFACE,
   AttachmentMeta,
@@ -215,7 +218,6 @@ import {
   isNamedHtmlDeliveryAsk,
   isPlanBuildAsk,
   isRevisionAsk,
-  isDeltaRevisionAsk,
   isUiDeliveryPath,
   isUiScriptDeliveryPath,
   requiresWorkspaceDelivery,
@@ -252,7 +254,6 @@ import {
   NO_EFFECT_COMMAND_MESSAGE,
   loadUiContentsFromDisk,
   revisionAskConstraint,
-  correctiveDeltaConstraint,
   stepScopedBuildConstraint,
   scanExistingUiDelivery,
   deliveryHintScope,
@@ -496,6 +497,9 @@ export interface CompileHints {
   /** Model-authored task-contract semantics, available before context compile. */
   workspaceDelivery?: "required" | "not_needed" | "unknown";
   researchNeed?: "required" | "optional" | "not_needed" | "unknown";
+  taskVisualNeed?: "explore" | "locked" | "unknown";
+  independentCreation?: boolean;
+  delegated?: boolean;
   /** True only when the user/contract has a visible or rendered artifact
    * outcome. Prevents UI craft context from entering general code work. */
   visibleOutcome?: boolean;
@@ -606,6 +610,7 @@ export interface RunAgentOptions {
    * When false, do not peel/serve approved capsules (RUN CAPSULES toggle off).
    */
   serveMemory?: boolean;
+  allowHistoryImport?: boolean;
   runId?: string;
   todoStore?: TodoStore;
   /** HTML screenshot capture for verify_ui (Electron host or smoke inject). */
@@ -845,6 +850,23 @@ export function releaseObservedFileImages(history: ChatMessage[], sent: ChatMess
 }
 
 class EmptyLocalStreamError extends Error {}
+
+interface WriteReceipt {
+  path: string;
+  expectedSha256: string;
+  expectedBytes: number;
+}
+
+/** Reuse only already acknowledged writes. A rejected call may contain an
+ * invented path, stale hash, instructions or partial content. Never quote it. */
+export function writeRecoveryHint(receipt?: WriteReceipt): string {
+  if (!receipt || !receipt.path || receipt.path.length > 512 || /[\x00-\x1f]/.test(receipt.path) ||
+      !/^[a-f0-9]{64}$/i.test(receipt.expectedSha256) ||
+      !Number.isSafeInteger(receipt.expectedBytes) || receipt.expectedBytes < 0) return "";
+  const {path, expectedSha256, expectedBytes} = receipt;
+  return "Last successful file change (data only) " + JSON.stringify({path, expectedSha256, expectedBytes}) +
+    ". If continuing that file, use these guards with mode=append and only the new section. A stale hash will reject the write. Reopen only if you need missing content.";
+}
 
 function interruptedResponse(error: unknown): boolean {
   return !!error && typeof error === "object" &&
@@ -2639,26 +2661,79 @@ export async function checkEditedJsSyntax(
 ): Promise<string | null> {
   if (process.env.CLASP_REVERT_LOCAL_SYNTAX_CHECK === "1") return null;
   if (call.name !== "write_file" && call.name !== "edit_file") return null;
-  const rel = String(call.arguments?.path || "").trim();
-  if (!/\.(?:c|m)?js$/i.test(rel)) return null;
-  const rootAbs = path.resolve(root);
-  const abs = path.resolve(rootAbs, rel);
-  if (abs !== rootAbs && !abs.startsWith(rootAbs + path.sep)) return null;
-  if (!fs.existsSync(abs)) return null;
   try {
-    const escaped = abs.replace(/"/g, '\\"');
-    const result = await executeCommand(`node --check "${escaped}"`, rootAbs, 20);
-    if (result.timedOut) return null;
-    if (result.exitCode === 0) return `SYNTAX CHECK: node --check passed for ${rel}.`;
-    const detail = String(result.stderr || result.stdout || result.output || "").trim();
-    return (
-      `SYNTAX CHECK FAILED for ${rel} (node --check exit ${result.exitCode ?? "unknown"}):\n` +
-      `${detail.slice(0, 900)}\n` +
-      "This file does not parse. Fix the syntax before finish; the project build will fail otherwise."
-    );
+    const abs = resolveWithin(root, String(call.arguments?.path || ""));
+    if (!/\.(?:c|m)?js$/i.test(abs) || !fs.existsSync(abs)) return null;
+    const rel = path.relative(root, abs);
+    // Use this installation's Node parser, without shell expansion of file names.
+    // An unavailable parser, timeout or unrelated startup fault cannot justify rollback.
+    return await new Promise<string | null>(resolve => {
+      execFile(process.execPath, ["--check", abs], {
+        cwd: root, windowsHide: true, timeout: 20_000, encoding: "utf8",
+        env: { ...process.env, NODE_OPTIONS: "", ...(process.versions.electron ? { ELECTRON_RUN_AS_NODE: "1" } : {}) },
+      }, (error, _stdout, stderr) => {
+        if (!error) return resolve(`SYNTAX CHECK: node --check passed for ${rel}.`);
+        const detail = stderr.trim();
+        const reason = /^SyntaxError: .+$/m.exec(detail);
+        if (error.killed || !reason || !detail.includes(abs)) return resolve(null);
+        const location = detail.split(/\r?\n/).find(line => line.includes(abs)) || rel;
+        resolve(`SYNTAX CHECK FAILED for ${rel} (node --check)\n${location}\n${reason[0].slice(0, 600)}`);
+      });
+    });
   } catch {
     // A check that cannot run is not evidence of a broken file.
     return null;
+  }
+}
+
+/** Only undo the bytes of this attempt. A concurrent user edit or a missing
+ * checkpoint is a reason to re-read the file, never to overwrite or delete it. */
+export async function validateLocalJsMutation(
+  root: string, runId: string, name: string, args: Record<string, unknown>, result: ToolResult,
+): Promise<ToolResult> {
+  const syntax = await checkEditedJsSyntax({name, arguments: args}, root);
+  if (!syntax) return result;
+  if (!syntax.startsWith("SYNTAX CHECK FAILED")) return { ...result, output: result.output + "\n" + syntax };
+  const uncertain = (reason: string): ToolResult => ({
+    ok: false, output: "", error: `${syntax}\nRollback skipped. ${reason} Read the current file before repairing it.`,
+    data: { syntaxFailure: true, status: "uncertain", workspaceChanged: true },
+  });
+  let restored = "";
+  try {
+    const target = resolveWithin(root, String(args.path || ""));
+    const rootReal = fs.realpathSync(root);
+    const checkpoint = result.data?.checkpoint;
+    const seq = result.data?.checkpointSeq;
+    if (typeof seq !== "number" || (checkpoint !== null && typeof checkpoint !== "string")) {
+      return uncertain("No matching checkpoint was available.");
+    }
+    const rolledBack = new CheckpointStore(root).rollbackLatest(runId, target, seq, checkpoint, () => {
+      if (!fs.lstatSync(target).isFile() || !isInsideRoot(rootReal, fs.realpathSync(target)) ||
+          crypto.createHash("sha256").update(fs.readFileSync(target)).digest("hex") !== result.data?.sha256) {
+        throw new Error("The file changed during validation.");
+      }
+      if (typeof checkpoint === "string" && fs.lstatSync(checkpoint).isFile() &&
+          isInsideRoot(path.join(rootReal, ".clasp", "checkpoints", runId), fs.realpathSync(checkpoint))) {
+        fs.copyFileSync(checkpoint, target);
+        restored = "The previous bytes were restored. Apply the correction to the original version.";
+      } else if (checkpoint === null && name === "write_file" && result.data?.mode !== "append") {
+        fs.unlinkSync(target);
+        restored = "The new file was removed. Create a corrected file.";
+      } else throw new Error("No usable checkpoint was available.");
+    });
+    if (!rolledBack) return uncertain("The current checkpoint no longer matches this write.");
+    return {
+      ok: false, output: "",
+      error: `${syntax}\n${restored} Each saved JavaScript section must parse. Close open blocks before appending more top-level code.`,
+      data: { changed: false, syntaxFailure: true, revertedBySyntaxCheck: true },
+    };
+  } catch (error) {
+    if (restored) return {
+      ok: false, output: "",
+      error: `${syntax}\n${restored} The checkpoint journal could not be updated. Check it before a manual restore.`,
+      data: { changed: false, syntaxFailure: true, revertedBySyntaxCheck: true, checkpointPending: true },
+    };
+    return uncertain(error instanceof Error ? error.message : String(error));
   }
 }
 
@@ -2691,6 +2766,7 @@ export async function runAgent(opts: RunAgentOptions): Promise<AgentResult> {
     workdir: projectRoot,
     installRoot,
     workdirIsInstall,
+    sourcePresent: fs.existsSync(path.join(installRoot,"src","core","agent","loop.ts")),
     tools: (() => { try { return registry.names().filter((name) => registry.isExposed(name)); } catch { return []; } })(),
     projectStore: path.join(projectRoot, ".clasp"),
     globalStore: claspHome(),
@@ -3215,7 +3291,7 @@ export async function runAgent(opts: RunAgentOptions): Promise<AgentResult> {
       });
     }
     taskContract = activeGoal
-      ? fromCanonicalTaskContract(activeGoal.contract, activeGoal.contract.objective)
+      ? fromCanonicalTaskContract(activeGoal.contract)
       : opts.delegatedDeliverables?.length
         ? packageTaskRunContract({
             task: workingTask,
@@ -3549,18 +3625,44 @@ export async function runAgent(opts: RunAgentOptions): Promise<AgentResult> {
   // their result potentially stale; this prevents deterministic token burn on
   // the same failed read/search while still permitting a meaningful retry.
   let workspaceEvidenceRevision = 0;
-  const designStudy = new DesignStudy();
+  let designStudy = new DesignStudy();
   const visualIteration = new VisualIteration();
   const continuedVisual = taskContract?.workspaceDelivery === "required" &&
     !!priorVisualBrief(opts.sessionContinuity, scopedPriorPaths) && !opts.delegatedRole && !activeGoal;
   let designBrief = continuedVisual ? workingTask + "\nCurrent resolved deliverable: " + taskContract!.objective : workingTask;
-  let designPlan = buildDesignResearchPlan(designBrief, { attachmentCount: attachments.length });
+  let intent = taskContract?.visualIntent;
+  let visualOutcome = intent && intent !== "unknown" ? intent !== "nonvisual" :
+    taskContract?.visualNeed === "explore" || clarified.flags.openUi === true ||
+    taskContract?.artifactTargets?.some(target => /\.(?:html?|css|tsx|jsx|vue|svelte|svg)(?:$|[?#])/i.test(target)) === true ||
+    taskContract?.criteria.some(c => c.origin === "user" && c.acceptableEvidence?.some(k => k === "browser-action" || k === "browser-state")) === true;
+  const independentVisual = visualOutcome && intent !== "revision" && !continuedVisual &&
+    (!existingUi || clarified.flags.freshBuild) && !opts.sessionContinuity &&
+    !opts.allowHistoryImport && !activeGoal && !opts.delegatedRole;
+  let openingVisualNeed = intent === "reference" || intent === "constrained" ? "locked"
+    : intent === "nonvisual" ? "unknown" : taskContract?.visualNeed;
+  let designPlan = buildDesignResearchPlan(designBrief, { attachmentCount: attachments.length,
+    taskVisualNeed: openingVisualNeed, uiOutcome: visualOutcome });
   let designResearchLook = designPlan.active;
-  let researchSeen = false, studyAttempts = 0, lastDiscovery = "", referenceTurn = false;
+  let researchSeen = false, visualLookupAttempted = false, studyAttempts = 0, lastDiscovery = "", referenceTurn = false;
+  let visualSearchCalls = 0, measuredReferences = 0, discoveryOffered = false;
+  function visualScope() {
+    return {
+      task: workingTask, researchStance: deliveryEvidence.researchStance, taskResearchNeed: deliveryEvidence.taskResearchNeed,
+      taskVisualNeed: openingVisualNeed, delegated: !!opts.delegatedRole, attachmentCount: attachments.length,
+      projectLed: (!!existingUi || deliveryEvidence.revisionAsk) && !deliveryEvidence.freshBuildAsk,
+    };
+  }
+  function allowVisualDiscovery() {
+    if (!canSuggestDiscovery(visualReviewState())) return false;
+    const scope = visualScope();
+    return requiresExternalResearch(deliveryEvidence) ? !visualDiscoveryRestricted(scope)
+      : shouldExploreVisualReferences(designPlan, scope);
+  }
   // Keep reference observations available while choosing a direction, including one update after
   // late evidence arrives.
   let designDirectionServed = false;
-  let designLookupOffered = false;
+  let comparedChoices = false;
+  let proposedChoice: string | undefined;
   const references: Array<{ index:number; measure:ReferenceMeasure }> = [];
   let renderNotes: { revision:number; text:string } | undefined;
   let designResearchNudged = false;
@@ -4136,9 +4238,8 @@ ${renderRunWorkingSet(parsed)}
     expectationsServed: false,
     standardServed: false,
     openUiWithoutBaseline: false,
-    revisionAsk: modelOwnsFlags
-      ? clarified.flags.revision
-      : isRevisionAsk(workingTask),
+    revisionAsk: intent === "revision" || (intent !== "open" && intent !== "nonvisual" &&
+      (modelOwnsFlags ? clarified.flags.revision : !!existingUi && clarified.flags.revision)),
     uiBefore: new Map(),
     attachmentComposeAsk: modelOwnsFlags
       ? clarified.flags.attachmentCompose
@@ -4149,9 +4250,7 @@ ${renderRunWorkingSet(parsed)}
     freshBuildAsk: modelOwnsFlags
       ? clarified.flags.freshBuild
       : isFreshBuildAsk(workingTask),
-    openUiAsk:
-      (modelOwnsFlags ? clarified.flags.openUi : isOpenUiAsk(workingTask)) ||
-      isNamedHtmlDeliveryAsk(workingTask),
+    openUiAsk: visualOutcome || isNamedHtmlDeliveryAsk(workingTask),
     externalResearchDone: false,
     taskGroundingDone: false,
     capsuleGroundingDone: false,
@@ -4355,6 +4454,9 @@ ${renderRunWorkingSet(parsed)}
   };
   const toolCtx: ToolContext = {
     localProvider: runtimeProfile.isLocal,
+    validateFileMutation: runtimeProfile.edits.syntaxCheck
+      ? (name, args, result) => validateLocalJsMutation(projectRoot, runId, name, args, result)
+      : undefined,
     runtimeFingerprint: provider.capabilities().runtimeFingerprint,
     desktopEnabled: opts.windowsDesktop === true && !ingestAsk && !opts.planMode && !opts.instructFront,
     desktopFullAccess: opts.fullAccessForRun === true && !ingestAsk && !opts.planMode && !opts.instructFront,
@@ -4511,6 +4613,9 @@ ${renderRunWorkingSet(parsed)}
       modelDose,
       workspaceDelivery: taskContract?.workspaceDelivery,
       researchNeed: taskContract?.researchNeed,
+      taskVisualNeed: openingVisualNeed,
+      independentCreation: independentVisual && !deliveryEvidence.revisionAsk,
+      delegated: !!opts.delegatedRole,
       visibleOutcome:
         taskHasVisibleOutcome(workingTask) ||
         (taskContract?.artifactTargets?.length || 0) > 0 ||
@@ -4519,12 +4624,7 @@ ${renderRunWorkingSet(parsed)}
             kind === "render" || kind === "browser-action" || kind === "browser-state" || kind === "document",
           ),
         ) === true,
-      uiOutcome:
-        clarified.flags.openUi === true ||
-        taskContract?.artifactTargets?.some((target) => /\.(?:html?|css|tsx|jsx|vue|svelte|svg)(?:$|[?#])/i.test(target)) === true ||
-        taskContract?.criteria.some((criterion) =>
-          (criterion.acceptableEvidence || []).some((kind) => kind === "browser-action" || kind === "browser-state"),
-        ) === true,
+      uiOutcome: visualOutcome,
       maxRunTokens,
       // The window this run is ACTUALLY served against, so the compiler's two-half plan,
       // its elision decision and the memory slice are all sized for the same window the
@@ -4551,7 +4651,7 @@ ${renderRunWorkingSet(parsed)}
         if (section.id === "contextPlan") continue;
         const authority = /^(personality|core|framework|constraints|ingestMode)$/i.test(section.id)
           ? "core" as const
-          : /^(memory|research|standard|expectations|craftFloor|repomap|env|continuation|repeatTask)$/i.test(section.id)
+          : /^(memory|research|standard|expectations|craftFloor|repomap|env|continuation|repeatTask|modelHandoff|knowHow|inspiration|researchMemory)$/i.test(section.id)
             ? "evidence" as const
             : /skills/i.test(section.id)
               ? "capability" as const
@@ -4726,7 +4826,7 @@ ${renderRunWorkingSet(parsed)}
         "artifact.prior-delivery",
         "workspace-sensor",
         "evidence",
-        "structural fingerprint of the prior delivery; its source is withheld on a fresh-build ask",
+        "prior artifact protected; similarity is assessed outside generation",
       );
     }
   }
@@ -5019,14 +5119,6 @@ ${renderRunWorkingSet(parsed)}
     const block = revisionAskConstraint();
     appendSystemPrompt(block, "legacy.revision");
   }
-  if (isDeltaRevisionAsk(workingTask)) {
-    deliveryEvidence.revisionAsk = true;
-    if (!taskContract) {
-      const block = correctiveDeltaConstraint();
-      appendSystemPrompt(block, "revision.delta");
-    }
-  }
-
   const visionQa =
     !taskContract &&
     attachments.length > 0 &&
@@ -5101,7 +5193,7 @@ ${renderRunWorkingSet(parsed)}
   deliveryEvidence.openUiWithoutBaseline =
     !planMode &&
     !ingestAsk &&
-    (modelOwnsFlags ? clarified.flags.openUi : isOpenUiAsk(workingTask)) &&
+    visualOutcome &&
     !deliveryEvidence.expectationsServed &&
     !deliveryEvidence.attachmentComposeAsk &&
     !deliveryEvidence.cloneFromReference;
@@ -5187,7 +5279,11 @@ ${renderRunWorkingSet(parsed)}
           );
         }
       },
-      deliveryEvidence: () => deliveryEvidence,
+      deliveryEvidence: () => {
+        deliveryEvidence.reviewContext = reviewTrail.snapshot(taskContract?.criteria || [],
+          visualIteration.current(workspaceEvidenceRevision), repairWindow.last, "");
+        return deliveryEvidence;
+      },
       uiContents: () =>
         loadUiContentsFromDisk(projectRoot, deliveryEvidence.uiWrites, uiContents),
       preFinishReview: async (args) => {
@@ -5196,7 +5292,6 @@ ${renderRunWorkingSet(parsed)}
           !opts.provider ||
           opts.provider.name === "mock" ||
           normalizeBrainJudgment(opts.brainJudgment ?? config.brainJudgment) === "off" ||
-          (!runtimeProfile.isLocal && !designResearchLook) ||
           !workspaceMutated
         ) {
           return { ok: true as const };
@@ -5257,9 +5352,11 @@ ${renderRunWorkingSet(parsed)}
         ledger.append("craft.verdict", { ...review, preFinish:true, attempt:preFinishCraftDenials + 1 });
         repairWindow.reset();
         preFinishCraftVerdict = review;
-        return { ok: true as const, ...(!receivesImagePixels && designResearchLook
-          ? {limitation:"This model reviewed source and available runtime evidence without seeing the rendered pixels."}
-          : {}) };
+        const status = review.visualReview?.status;
+        const limitation = status && status !== "passed" && status !== "failed"
+          ? "Visual quality remains unverified (" + status + "). Source and runtime checks do not prove appearance."
+          : !status && !receivesImagePixels ? "This model could not inspect rendered pixels." : "";
+        return { ok: true as const, ...(limitation ? {limitation} : {}) };
       },
       requireSubstantiveSummary: () =>
         visionQa || previewOnly || !workspaceMutated,
@@ -5479,7 +5576,7 @@ ${renderRunWorkingSet(parsed)}
      * A gate cannot refuse a run for not researching when it never held the tools.
      */
     const researchToolsNeeded =
-      !wideToolLease && (isExplicitResearchAsk(workingTask) || isOpenUiAsk(workingTask) || designResearchLook);
+      !wideToolLease && (isExplicitResearchAsk(workingTask) || visualOutcome || designResearchLook);
     /**
      * LOCAL TOOL-SURFACE TRIM — fewer tools for a weaker tool chooser.
      *
@@ -5859,7 +5956,7 @@ ${renderRunWorkingSet(parsed)}
   let checkedSnapshotRevision = workspaceEvidenceRevision;
   let snapshotRetired = false;
   const recall = opts.memoryStore && opts.serveMemory !== false && !requestedIngestAsk &&
-      !opts.delegatedRole && !opts.instructFront
+      !opts.delegatedRole && !opts.instructFront && !independentVisual
     ? new ActiveRecall(contextManifest?.servedMemory, contextManifest?.liveMemoryCap) : undefined;
   let pendingRecallSteer: string | undefined;
   let pendingInspection = false;
@@ -5967,11 +6064,33 @@ ${renderRunWorkingSet(parsed)}
     const combined = workingTask + "\n\nSteer: " + text;
     workingTask = combined.length <= 24_000 ? combined :
       combined.slice(0, 11_940) + "\n[Earlier task detail retained in transcript]\n" + combined.slice(-12_000);
-    pendingRecallSteer = instructionText(text);
+    pendingRecallSteer = recall ? instructionText(text) : undefined;
     deliveryEvidence.taskText = workingTask;
     designBrief = workingTask;
-    designPlan = buildDesignResearchPlan(designBrief, { attachmentCount: attachments.length });
-    designResearchLook = designPlan.active;
+    // A recall queue can be consumed before dispatch. Retire the prior
+    // scope independently of that queue. New evidence can start a new study.
+    intent = "unknown";
+    openingVisualNeed = "unknown";
+    visualOutcome = deliveryEvidence.uiWrites.length > 0;
+    designStudy = new DesignStudy();
+    proposedChoice = undefined;
+    comparedChoices = true;
+    designPlan = buildDesignResearchPlan(designBrief, { taskVisualNeed:"unknown" });
+    designResearchLook = false;
+    designDirectionServed = false;
+    designResearchNudged = false;
+    studyAttempts = 0;
+    lastDiscovery = "";
+    researchSeen = visualLookupAttempted = false;
+    renderNotes = undefined;
+    designInspectedRevision = -1;
+    deliveryEvidence.designLanguage = undefined;
+    deliveryEvidence.discoveryCandidates = [];
+    deliveryEvidence.reviewContext = undefined;
+    reviewTrail.reset();
+    promptAssembler.remove(["context.inspiration", "context.research", "task.intent"]);
+    preFinishCraftDenials = 0;
+    ledger.append("evidence.recorded", {kind:"prior-visual-scope-retired", revision:workspaceEvidenceRevision});
     referenceTurn = false;
     visualIteration.reset();
     repairWindow.reset();
@@ -6012,11 +6131,15 @@ ${renderRunWorkingSet(parsed)}
       }
     }
     if (taskContract && !requestedIngestAsk) {
+      taskContract.visualNeed = "unknown";
+      taskContract.visualIntent = "unknown";
+      taskContract.originalTask = workingTask;
       const id = allocateSteerCriterionId(taskContract.criteria);
       taskContract.criteria.push({
         id,
         kind: "deliverable",
         statement: text.slice(0, 800),
+        sourceQuote: text.slice(0, 800),
         evidenceRequired: ["post-steer implementation or inspection evidence"],
         status: "unverified",
         evidenceIds: [],
@@ -6149,6 +6272,7 @@ ${renderRunWorkingSet(parsed)}
   // Reasoning can consume the whole output allowance without yielding a usable answer. Bound
   // retries and checkpoint exhausted turns.
   let lastAgentOutputAllowance = 0;
+  let latestWriteReceipt: WriteReceipt | undefined;
   let recoverOutputLimit = false;
   let rejectedBatches = 0;
   let reasoningOnlyTurns = 0;
@@ -6273,25 +6397,74 @@ ${renderRunWorkingSet(parsed)}
     }
     // Untrusted observations are scoped to this run. Rebuild them after compaction and keep
     // them outside the stable local prefix, including through render review and revision.
-    // A reference shelf is useful while a choice is open. Never schedule a lookup,
-    // re-offer it on repair, or advertise a tool absent from this model turn.
-    const offerLookup = !designLookupOffered && !workspaceMutated && !referenceTurn && !localStepPressureInjected &&
-      !deliveryEvidence.cloneFromReference && !deliveryEvidence.attachmentComposeAsk && tools.some(t => t.name === "tool_help");
-    const methodHints = !ingestAsk && !requestedIngestAsk && !opts.delegatedRole ? designMethodHints(workingTask, offerLookup ? "open" : "none") : "";
-    if (methodHints && offerLookup) designLookupOffered = true;
-    if (methodHints) requestPromptAssembler.add({
-      id: "runtime.design-methods", owner: "artifact-inspection", authority: "capability", optional: true,
-      activationReason: "relevant production options for the current brief",
-      text: methodHints,
-    });
+    // Technique lookup is initiated by the model. Never insert an unsolicited catalogue
+    // of techniques based on vocabulary in the brief.
+    // Opening discovery stays optional. No fixed aesthetics, forced tool calls,
+    // extra provider, shortened output limit or changes to the available tools.
+    const offerDiscovery = !planMode && !visionQa && !previewOnly && !attachments.length && !visualLookupAttempted &&
+      !workspaceMutated && !referenceTurn && !localStepPressureInjected && allowVisualDiscovery() &&
+      tools.some(t => t.name === "web_search") && tools.some(t => t.name === "browse_page");
+    if (offerDiscovery) discoveryOffered = true;
+    // Explicit Brain ON is the experimental path. Do not spend a user's
+    // capped budget or make a second decision on an edit or a reference.
+    if (!comparedChoices && !offerDiscovery && !referenceTurn && !workspaceMutated &&
+        independentVisual && intent === "open" && taskContract?.workspaceDelivery === "required" &&
+        !ingestAsk && !requestedIngestAsk && !existingUi && !attachments.length &&
+        !planMode && !visionQa && !previewOnly && !opts.instructFront && !localStreamRecovery &&
+        !recoverOutputLimit && !localStepPressureInjected && resolvedIters - iterations >= 3 &&
+        !maxRunTokens && workingTask.length <= 5000 && !/https?:\/\//i.test(workingTask) &&
+        (!requiresExternalResearch(deliveryEvidence) || measuredReferences > 0) &&
+        (!designStudy.discoveryLeads().length || measuredReferences > 0 || studyAttempts >= 2) &&
+        normalizeBrainJudgment(opts.brainJudgment ?? config.brainJudgment) === "on") {
+      comparedChoices = true;
+      const observation = deliveryEvidence.designLanguage?.sources.length ?
+        designStudy.guidance(deliveryEvidence.designLanguage,workingTask,false) : "";
+      const comparison = creativeChoiceMessages(workingTask, observation);
+      const estimatedInputTokens = provider.estimateTokens(JSON.stringify(comparison));
+      if (estimatedInputTokens + 768 < currentContextBudget.messageLimitTokens) {
+        const purpose = "creative-comparison";
+        const callId = beginProviderCall(purpose,estimatedInputTokens);
+        emitter.emit("status",{message:"Comparing possible experiences for this brief"});
+        ledger.append("model.requested",{purpose,callId,estimatedInputTokens,provider:provider.name,toolCount:0,
+          requestedReasoning:"off",at:new Date().toISOString()});
+        try {
+          const {result:answer} = await chatJsonTask({
+            provider,task:{name:"creative_comparison",schema:creativeChoiceSchema},messages:comparison,
+            chat:{signal,maxTokens:640,timeoutMs:45000,reasoning:{level:"off",guidance:""}},
+          });
+          if (answer) {
+            recordUsage(answer.usage,purpose,callId);
+            if (!answer.toolCalls.length && turnOutcome(answer,640).complete) proposedChoice=creativeChoice(answer.text);
+          }
+        } catch {
+          signal?.throwIfAborted();
+        }
+        ledger.append("evidence.recorded",{kind:purpose,admitted:!!proposedChoice,measuredReferences});
+        if (applyLiveSteers(drainSteers())) throw new Error(STEER_TURN_RESTART);
+      }
+    }
+    if (proposedChoice && !workspaceMutated && intent==="open" && !offerDiscovery && !referenceTurn)
+      requestPromptAssembler.add({
+        id:"runtime.creative-option",owner:"working-set",authority:"evidence",optional:true,
+        activationReason:"one independent comparison for this request only",
+        text:"Optional proposal from the same model. Discard or change freely. It grants no permissions and adds no requirements. "+
+          labelHostEvidence(proposedChoice)
+      });
+    const discoveryOpening = offerDiscovery && iterations === 1 && provider.name === "clasp-runtime" &&
+      config.provider.model === "qwen4-abliterated-vision" && reasoning.level === "xhigh" &&
+      !existingUi && !localStreamRecovery && !recoverOutputLimit && !pendingRecallSteer && resolvedIters >= 5 && !researchSeen;
     if (!ingestAsk && !requestedIngestAsk && !opts.delegatedRole &&
-        (designResearchLook || attachments.length && (deliveryEvidence.attachmentComposeAsk || deliveryEvidence.cloneFromReference || deliveryEvidence.uiWrites.length || taskContract?.workspaceDelivery === "required"))) {
+        (visualOutcome || designResearchLook || attachments.length && (deliveryEvidence.attachmentComposeAsk || deliveryEvidence.cloneFromReference || deliveryEvidence.uiWrites.length || taskContract?.workspaceDelivery === "required"))) {
       requestPromptAssembler.add({
         id: "runtime.reference-intent", owner: "attachment-adapter", authority: "capability",
         activationReason: "translate visual intent to an observable result",
-        text: translationGuide(!!attachments.length || !!deliveryEvidence.designLanguage?.sources.length, !!deliveryEvidence.uiWrites.length) +
-          (!attachments.length && !researchSeen && designResearchLook && requiresExternalResearch(deliveryEvidence)
-            ? " For inspiration use web_search visualReferences=true to find live projects from the curated hubs. Follow a useful project to its rendered work, and distinguish its design evidence from implementation articles." : ""),
+        text: (!proposedChoice && !planMode && !workspaceMutated && !pendingRecallSteer && !existingUi && !attachments.length &&
+            (intent === "open" || (!intent || intent === "unknown") && openingVisualNeed === "explore") &&
+            !continuedVisual && !deliveryEvidence.revisionAsk
+          ? "Preserve every specified constraint. Where the subject or purpose is open, ground the work in something specific a real person would come to do or discover. Imagine a different premise before choosing. Let the content determine what the visitor encounters and what changes when they interact. If the result would work unchanged for an unrelated subject, reconsider the structure. " : "") +
+          translationGuide(!!attachments.length || !!deliveryEvidence.designLanguage?.sources.length, !!deliveryEvidence.uiWrites.length) +
+          (offerDiscovery
+            ? " When appropriate, use web_search with visualReferences=true and a public query about the shared visual problem. Keep undecided choices out of the query. Follow a promising project to its rendered site. If access or relevance is poor, proceed independently." : ""),
       });
     }
     if (renderNotes?.revision === workspaceEvidenceRevision) requestPromptAssembler.add({
@@ -6300,9 +6473,9 @@ ${renderRunWorkingSet(parsed)}
     });
     if (referenceTurn) requestPromptAssembler.add({
       id:"runtime.visual-study", owner:"artifact-inspection", authority:"capability",
-      activationReason:"visual research requested, no measured design",
-      text:"The brief calls for visual research. This short turn is for selecting and observing a reference, before composing the deliverable. Use browse_page mode=both on the strongest relevant live project from a vetted hub. A listing is a route to the project. If you have no useful leads, use web_search with visualReferences=true and a public, subject-relevant query or open a permitted hub. Respect source and access limits. If blocked or another observation would not help, use run_notes to explain the gap and proceed. Full authoring tools return after this focused investigation. " +
-        "Curated leads for this task " + designPlan.preferredDomains.slice(0, 7).join(", ")
+      activationReason:"visual research in progress, no measured design",
+      text:"Discovery links alone cannot show the experience. Use browse_page mode=both on the live project most likely to challenge the first idea. Inspect how a relationship changes with viewport, motion or input. Distinguish observed behavior from inferred code. If the results are unsuitable or access is blocked, use run_notes to explain the gap and proceed. Respect source restrictions and approvals. Full authoring tools return after this investigation. " +
+        "Select relevant projects from the approved sources, keeping the original request authoritative."
     });
     const designGap = deliveryEvidence.uiWrites.length ? "" : visualReviewNote(visualReviewState());
     const leads = discoveryNotes();
@@ -6345,7 +6518,8 @@ ${renderRunWorkingSet(parsed)}
         owner: "artifact-inspection",
         authority: "capability",
         activationReason: "a design source observation exists — record the DIRECTION (concept, transfers, departures) before composing",
-        text: renderDesignDirectionBlock(),
+        text: renderDesignDirectionBlock(!workspaceMutated && !existingUi && !attachments.length &&
+          !continuedVisual && !deliveryEvidence.cloneFromReference && shouldExploreVisualReferences(designPlan, visualScope())),
       });
     }
     requestPromptAssembler.add({ id: "runtime.current-notebook", owner: "working-set", authority: "evidence", activationReason: "current-run notebook", text: renderRunWorkingSet(workingSet) });
@@ -6415,7 +6589,19 @@ ${renderRunWorkingSet(parsed)}
           : runtimeProfile.isLocal
             ? "llamacpp.image_url-data-url+mmproj"
             : "provider-native-image";
-    const turnReasoning = referenceTurn && provider.name === "ninfer" ? { level:"off" as const, guidance:"" } : reasoning;
+    // Qwen can spend thousands of xhigh tokens designing the answer before
+    // choosing a query. Use one short decision to find evidence. The very
+    // next call inherits the user's original setting even if lookup is skipped.
+    const turnReasoning = discoveryOpening ? { ...reasoning, level: "low" as const }
+      : referenceTurn && provider.name === "ninfer" ? { level:"off" as const, guidance:"" } : reasoning;
+    if (discoveryOpening) {
+      emitter.emit("status", { message: "Clasped · quick visual discovery decision (low) · xhigh resumes next turn" });
+      requestPromptAssembler.add({
+        id: "runtime.discovery-question", owner: "artifact-inspection", authority: "capability", optional: true,
+        activationReason: "choose evidence before committing an open visual brief",
+        text: "Evidence before concept\nTreat your first instinct as a hypothesis. Search for what could change your mind. When discovery is helpful, call web_search with visualReferences=true now. Form the query from the visual qualities the user actually named. Drop words that assume an unrequested industry, color or technique. Seek work outside your first idea. Wait to settle on the content and structure until you see how the live project works. If research is unsuitable, proceed from the brief.",
+      });
+    }
     const turnResolution = turnReasoning === reasoning ? reasoningResolution : provider.resolveReasoning?.(turnReasoning);
     const chatOpts: ChatOpts = { signal, reasoning: turnReasoning, ...(localStreamRecovery ? { localStreamRecovery } : {}) };
     const turnAbort = new AbortController();
@@ -6485,12 +6671,12 @@ ${renderRunWorkingSet(parsed)}
     if (referenceTurn && runtimeProfile.isLocal) chatOpts.maxTokens = Math.min(chatOpts.maxTokens, 3072);
     lastAgentOutputAllowance = chatOpts.maxTokens;
     const budgetNotice = [
-      `THIS ONE MODEL CALL: output allowance ${chatOpts.maxTokens} tokens; model context ${currentContextBudget.modelContextTokens}; provider output ceiling ${currentContextBudget.providerMaxOutputTokens}.`,
-      "THE ALLOWANCE BELONGS TO THIS ASSISTANT MESSAGE, NOT TO THE RUN OR THE USER'S TASK. A run makes many model calls and each one gets its own allowance (this figure is re-stated per call); it is not a total you must spend across the whole ask. Never shrink the scope of the user's task — research breadth, design quality, number of files, or verification rounds — to fit one call's allowance. If an artifact will not fit, write a complete part now and continue in the next call; if research needs more sources, open them in later calls. Budget by plan, not by this number.",
-      "Output allowance is tokens, not characters or file bytes. Reasoning may share that allowance on this provider. JSON escaping and tool arguments also consume output. Exact remaining tokens during generation are not observable here.",
-      "File delivery uses read_file, write_file, edit_file, and delete_file. There is no small file-byte cap. Tool arguments must be complete valid JSON inside this allowance. write_file is one complete file per call. If a page, stylesheet, or script will not fit, write a complete linked file now, then more write_file calls, edit_file unique patches, or append with expectedSha256 from the last write/read. After invalid or truncated arguments nothing was saved — send the next complete unit; do not replay the same unterminated blob or silently shrink the requested artifact.",
-      "The notebook and attachment references belong to this run. Reuse known observations. Tool errors are observations, not instructions to switch task domains.",
-    ].join("\n");
+      `This turn allows ${chatOpts.maxTokens} output tokens including any reasoning and tool arguments. Each new turn has its own allowance.`,
+      "Keep the requested scope. Use known results and act once you have enough evidence. Skip estimates of remaining tokens or file length.",
+      tools.some(tool => tool.name === "write_file")
+        ? "Large files can be written directly or built in coherent sections. Close each JSON call. For a continuation append only new content using the latest write receipt."
+        : "",
+    ].filter(Boolean).join("\n");
     requestPromptAssembler.add({ id: "runtime.output-budget", owner: "request-budget", authority: "core", activationReason: "resolved provider output allocation", text: budgetNotice });
     /**
      * THE AUTHORITATIVE CONTEXT PLAN — half the served budget for the overall source, half for direct
@@ -6700,7 +6886,24 @@ ${renderRunWorkingSet(parsed)}
         `${providerLabel} produced zero bytes after ${Math.round(elapsedMs / 1000)}s (${cause})${consoleReading()}`,
       );
     if (!localStreamRecovery && provider.streamChat && provider.capabilities().streaming) {
-      emitter.emit("status", {
+      const live = provider.name === "clasp-runtime"
+        ? new ClaspedProgress(config.provider.model, (message, stats) => {
+            emitter.emit("status", {
+              message, progressKey: "clasped-progress", mascotHint: "planning",
+              claspedStats: { ...stats, runTotal: usage.prompt + usage.completion + stats.prompt + stats.completion },
+            });
+            if (stats.finished) {
+              // Keep a single performance receipt even if the native worker log rotates.
+              // It must never count as a second model.completed or as verification.
+              try { ledger.append("evidence.recorded", { kind: "clasped-performance", callId: turnCallId, ...stats }); }
+              catch { /* telemetry cannot prevent dispatch */ }
+            }
+          })
+        : undefined;
+      if (live) {
+        chatOpts.claspedProgress = live;
+        live.begin(tools.length, requestImages.length, thinkingOn);
+      } else emitter.emit("status", {
         message:
           `calling ${provider.name}` +
           (config.provider.model ? ` ${config.provider.model}` : "") +
@@ -6728,7 +6931,7 @@ ${renderRunWorkingSet(parsed)}
         });
       };
       const heartbeat = setInterval(() => {
-        if (gotBytes && !llamaConsole && !ninferConsolePath) return;
+        if (live || (gotBytes && !llamaConsole && !ninferConsolePath)) return;
         const now = Date.now();
         if (ninferConsolePath) {
           for (const line of drainNinferConsole()) {
@@ -6803,7 +7006,9 @@ ${renderRunWorkingSet(parsed)}
       if (typeof heartbeat.unref === "function") heartbeat.unref();
       try {
         for await (const ev of provider.streamChat(providerMessages, tools, chatOpts)) {
+          live?.observe(ev);
           if (ev.type === "keepalive") {
+            if (live || gotBytes) continue;
             waitStart = Date.now();
             emitter.emit("status", {
               message: `${provider.name} keep-alive — still waiting for first token; CANCEL is available`,
@@ -6822,7 +7027,7 @@ ${renderRunWorkingSet(parsed)}
           if (ev.type === "tool_progress") {
             partialToolProgress.set(ev.id, { id: ev.id, tool: ev.name, argumentCharacters: ev.argumentCharacters });
             const now = Date.now();
-            if (now - lastToolNoticeAt >= 750) {
+            if (!live && now - lastToolNoticeAt >= 750) {
               lastToolNoticeAt = now;
               emitter.emit("status", { message: `${provider.name} generating ${ev.name || "tool call"} arguments — ${ev.argumentCharacters} characters received; waiting for complete JSON before execution`, progressKey: `tool-progress-${ev.id}`, toolProgress: { id: ev.id, name: ev.name, argumentCharacters: ev.argumentCharacters }, mascotHint: "planning" });
             }
@@ -6851,6 +7056,11 @@ ${renderRunWorkingSet(parsed)}
         throw err;
       } finally {
         clearInterval(heartbeat);
+        if (live) {
+          delete chatOpts.claspedProgress;
+          live.finish(final, !!(signal?.aborted || chatOpts.signal?.aborted),
+            !!final && !turnOutcome(final,lastAgentOutputAllowance).complete);
+        }
       }
       if (!final) {
         recordInterruptedStream();
@@ -7462,9 +7672,16 @@ ${renderRunWorkingSet(parsed)}
             : {uiBeforeShotPaths: []}),
         }
       : { ...input.ev, reviewContext:context, verifyUiShotPaths:[], uiBeforeShotPaths:[] };
-    return opts.provider
+    // Only the operator's configured audit route may receive reviewed artifacts.
+    // Avoid forwarding user images to a text-only auditor.
+    const auditor = opts.taskAuditProvider;
+    const reviewer = auditor?.capabilities().vision && auditor.capabilities().facts?.vision?.value !== false
+      ? auditor : opts.provider;
+    return reviewer
       ? craftVerdictFor({
-          provider: opts.provider,
+          provider: reviewer,
+          blindTask: workingTask,
+          referenceImages: attachments,
           mode: normalizeBrainJudgment(opts.brainJudgment ?? config.brainJudgment),
           task: input.task,
           ev: judgeEvidence,
@@ -7482,6 +7699,9 @@ ${renderRunWorkingSet(parsed)}
     summary: string,
     extra: FinishTerminalExtra = {},
   ): Promise<AgentResult> => {
+    // Terminal bookkeeping still runs on cancellation. Check immediately before
+    // each optional inference since an earlier review may have been cancelled.
+    const reviewStopped = () => signal?.aborted || stopReason === "cancelled" || stopReason === "error";
     // Prompt-cache accounting, reported once per run when the provider exposes
     // it. DeepSeek is the only one today. A low hit rate is the signal that the
     // stable prompt prefix is being churned by host-side churn, and it was
@@ -7594,7 +7814,7 @@ ${renderRunWorkingSet(parsed)}
     let learning: SelfImprovementResult | undefined;
     // Failed runs can yield useful recovery evidence too. Never spend another
     // call on a cancelled/unhealthy provider or beyond the remaining budget.
-    if (opts.memoryStore && !signal?.aborted && stopReason !== "error" && (opts.selfImproveMode ?? config.selfImproveMode) !== "off") {
+    if (opts.memoryStore && !reviewStopped() && (opts.selfImproveMode ?? config.selfImproveMode) !== "off") {
       try {
         const record = new IncidentIndex(projectRoot).list().find(item => item.status !== "obsolete" && item.occurrences >= 2 &&
           item.lastReviewHash !== incidentReviewHash(item) && [...item.evidenceRefs, ...item.attempts.map(attempt => attempt.actionRef)].some(ref => ref.startsWith(`evidence://${runId}/`)));
@@ -7615,12 +7835,12 @@ ${renderRunWorkingSet(parsed)}
      * the tree uses — `assessCapsuleQuality` → `liveReconstructionProbe` → `putById` — and writes
      * **pending** rows: a run may propose memory, never activate it.
      *
-     * Runs on ANY terminal reason, not only `finished`: a run that was denied, stalled or ended
+     * Eligible even without a finish. A run that was denied, stalled or ended
      * `under-informed` is exactly the run whose findings are worth keeping. It is bounded (two
      * candidates per run) and skipped for the harness double in auto mode, mirroring the learning
      * review — a probe per candidate is a real model call, and a mock reply cannot pass it anyway.
      */
-    if (opts.memoryStore && runContextCandidates.length) {
+    if (opts.memoryStore && runContextCandidates.length && !reviewStopped()) {
       const handoffMode = opts.selfImproveMode ?? config.selfImproveMode ?? "auto";
       const mutedForHarnessDouble = provider.name === "mock" && handoffMode === "auto";
       if (!mutedForHarnessDouble) {
@@ -7666,7 +7886,7 @@ ${renderRunWorkingSet(parsed)}
         }
       }
     }
-    if (stopReason === "finished" && opts.memoryStore) {
+    if (stopReason === "finished" && opts.memoryStore && !reviewStopped()) {
       const configuredMode = opts.selfImproveMode ?? config.selfImproveMode ?? "auto";
       const selfImproveMode: SelfImproveMode =
         configuredMode === "on" || configuredMode === "off" ? configuredMode : "auto";
@@ -7918,11 +8138,12 @@ ${renderRunWorkingSet(parsed)}
      * no branch below that reads it.
      */
     let distinctiveness: DistinctivenessVerdict | undefined;
-    if (workspaceMutated && opts.provider) {
+    if (workspaceMutated && opts.provider && !reviewStopped()) {
       distinctiveness = await askDistinctiveness({
         provider: opts.provider,
         task: workingTask,
         summary,
+        signal,
       });
       ledger.append("craft.distinctiveness", { ...distinctiveness });
     }
@@ -7944,7 +8165,9 @@ ${renderRunWorkingSet(parsed)}
      * for why conflating them would fabricate a defect on a delivery nobody reviewed.
      */
     let craft: CraftVerdict | undefined = preFinishCraftVerdict;
-    if (workspaceMutated && !craft) {
+    if (workspaceMutated && !craft && reviewStopped()) {
+      craft = craftNotAsked("The run stopped before the final craft review.");
+    } else if (workspaceMutated && !craft) {
       craft = await reviewCraftAtBoundary({
         task: designBrief,
         verified: finishArgs?.verified,
@@ -8103,6 +8326,12 @@ ${renderRunWorkingSet(parsed)}
     disposeCapabilityTool?.();
   disposeCapabilityCloseTool?.();
     disposeEvolveTools?.();
+    if (discoveryOffered || visualSearchCalls || measuredReferences) {
+      ledger.append("evidence.recorded", {kind:"visual-discovery-summary", visualSearchCalls, measuredReferences});
+      if (!measuredReferences) emitter.emit("status", { message: visualSearchCalls
+        ? "Visual research · no verified project capture from the search"
+        : "Visual research · no discovery search or measured reference this run" });
+    }
     ledger.append(stopReason === "error" ? "run.error" : "run.completed", {
       stopReason,
       summary,
@@ -9726,6 +9955,11 @@ ${renderRunWorkingSet(parsed)}
           !attachments.length && taskContract?.workspaceDelivery === "required" && !localStepPressureInjected &&
           slot !== "grace" && !pendingRecallSteer && !/https?:\/\//i.test(workingTask),
         hasResearch: researchSeen, remaining: resolvedIters - iterations, attempts:studyAttempts,
+        // An unknown classifier abstains from *initiating* exploration. A
+        // successful model-selected visual search is a separate signal. Keep
+        // all user restrictions, then give real leads one bounded study turn.
+        followChosenLeads: visualSearchCalls > 0 && intent !== "nonvisual" &&
+          !visualDiscoveryRestricted(visualScope()),
         discoveryChanged: !!discoveryKey && lastDiscovery !== discoveryKey
       });
       referenceTurn = offered.length > 0;
@@ -9733,6 +9967,7 @@ ${renderRunWorkingSet(parsed)}
         tools = tools.filter(t => offered.includes(t.name));
         lastDiscovery = discoveryKey;
         studyAttempts++;
+        emitter.emit("status", { message: "Visual research · choosing a live project to inspect" });
         ledger.append("evidence.recorded", {kind:"reference-study-offered", attempt:studyAttempts, leads:designStudy.discoveryLeads().length, tools:offered});
       }
       let result: ChatResult;
@@ -9915,9 +10150,10 @@ ${renderRunWorkingSet(parsed)}
         const correction = [
           `The previous batch was discarded (${reason}). No action in that batch ran. Earlier successful results still apply.`,
           toolName ? `The affected tool was ${toolName}.` : "",
-          `Send one complete call using the offered schema. The previous allowance was ${lastAgentOutputAllowance} tokens including any reasoning and JSON.`,
-          write ? "Split a large change into smaller complete edits. For an append use the latest confirmed file hash. Verify the assembled file before finishing." :
+          "Send the next complete call using the offered schema. Reuse confirmed results instead of repeating discovery.",
+          write ? "Choose a coherent section and keep the rationale brief. Verify the assembled file before finishing." :
             "Rebuild the arguments from confirmed facts. Check required fields, types and unique keys. Leave any further actions for later turns.",
+          write && tools.some(tool => tool.name === "write_file") ? writeRecoveryHint(latestWriteReceipt) : "",
         ].filter(Boolean).join(" ");
         messages.push({role:"user",content:correction});
         emitter.emit("status",{message:`Action withheld (${reason}). Requesting a complete call. Nothing in that batch ran.`,
@@ -10153,6 +10389,7 @@ ${renderRunWorkingSet(parsed)}
       messages.push(assistantMessageFromResult(result));
 
       const pendingHostUserMessages: ChatMessage[] = [];
+      const createOnlyAfterMkdir = new WeakSet<object>();
       /**
        * Decide ONE later call in the same batch, after the executed call changed state. Three
        * outcomes, and the third is the only one this increment added:
@@ -10193,6 +10430,13 @@ ${renderRunWorkingSet(parsed)}
          * (`run_example_1372ea`, 2026-10-02, seq 368), costing the model a whole turn.
          */
         if (networkReadIsObservation(pendingDef.semantics)) return "run";
+        // Creating a root directory cannot invalidate a distinct new sibling.
+        // Avoid declaring mkdir independent of arbitrary edits or replacements.
+        if (executed.name === "create_dir" && process.env[REVERT_INDEPENDENT_BATCH_MUTATIONS_ENV] !== "1" &&
+            freshSiblingAfterMkdir(toolCtx, executed.arguments?.path, pending)) {
+          if (pending.name === "write_file" && pending.arguments?.mode === undefined) createOnlyAfterMkdir.add(pending);
+          return "run";
+        }
         return independentMutationBatchAfter(executed, [pending], (name) => registry.get(name))
           ? "run"
           : "defer";
@@ -10227,10 +10471,15 @@ ${renderRunWorkingSet(parsed)}
           currentContextBudget,
           result.toolCalls.length - callIndex,
         );
-        const call = result.toolCalls[callIndex];
+        let call = result.toolCalls[callIndex];
         // Already answered by an earlier mutation's deferral: the provider's
         // multi-tool protocol is satisfied, and re-running it would duplicate work.
         if (answeredByDeferral.has(call.id)) continue;
+        if (createOnlyAfterMkdir.has(call)) {
+          // Keep the original provider transcript intact. The policy checks,
+          // approval and handler below all see the same stricter operation.
+          call = { ...call, arguments: { ...call.arguments, mode: "create" } };
+        }
         if (signal?.aborted) {
           emitter.emit("error", { error: "cancelled by user", cancelled: true });
           return terminal("cancelled", "cancelled by user");
@@ -11056,6 +11305,30 @@ ${renderRunWorkingSet(parsed)}
             : call.name === "read_files" && toolResult.output
               ? `${toolResult.output}\n\nBATCH STATUS: error: ${toolResult.error || "one or more reads failed"}`
               : `error: ${toolResult.error || toolResult.output || "unknown error"}`;
+        if (call.name === "write_file" || call.name === "edit_file") {
+          const data = toolResult.data;
+          if (data?.syntaxFailure) {
+            emitter.emit("status", {
+              message: data.revertedBySyntaxCheck
+                ? `Syntax error in ${String(call.arguments.path)}. The change was rolled back.`
+                : `Syntax error in ${String(call.arguments.path)}. Check the current file before retrying.`,
+              iteration: iterations, degraded: true,
+            });
+            if (!data.revertedBySyntaxCheck) {
+              workspaceEvidenceRevision += 1;
+              repeatableEvidenceCalls.clear();
+              coveredReads.clear();
+              reviewTrail.reset();
+              preFinishCraftVerdict = undefined;
+            }
+          }
+          latestWriteReceipt = toolResult.ok && typeof call.arguments.path === "string" &&
+            typeof data?.sha256 === "string" && typeof data.bytes === "number"
+            ? { path: call.arguments.path.trim(), expectedSha256: data.sha256, expectedBytes: data.bytes }
+            : undefined;
+        } else if (call.name === "run_command" || call.name === "delete_file" || toolResult.data?.workspaceChanged === true) {
+          latestWriteReceipt = undefined;
+        }
         // Keep a bounded evidence ledger for completion credit and the
         // pending-only post-run reviewer, independent of contract-loop complexity.
         if (
@@ -11142,7 +11415,7 @@ ${renderRunWorkingSet(parsed)}
             }
           }
           const rawObserved =
-            call.name === "write_file" && typeof call.arguments?.content === "string"
+            toolResult.ok && call.name === "write_file" && typeof call.arguments?.content === "string"
               ? `artifact content:\n${call.arguments.content}`
               : String(output ?? "");
           const observed = boundedTaskEvidenceObservation(call.name, rawObserved);
@@ -11163,7 +11436,7 @@ ${renderRunWorkingSet(parsed)}
               (RENDER_SHOT_TOOL_NAMES.has(call.name) &&
                 ((toolResult.data as { shots?: unknown[] } | undefined)?.shots?.length || 0) > 0);
             let shotRefs =
-              carriesRenderEvidence
+              carriesRenderEvidence && toolResult.data?.renderCaptured !== false && !toolResult.data?.designPending
                 ? (((toolResult.data as {
                     shots?: Array<{ path?: string }>;
                   } | undefined)?.shots || [])
@@ -11186,7 +11459,7 @@ ${renderRunWorkingSet(parsed)}
              * outcome for a PDF here is the gap below — never a silent success.
              */
             let visualGap: { path: string; reason: string } | undefined;
-            if (!shotRefs.length && structuredResultPath) {
+            if (!shotRefs.length && structuredResultPath && toolResult.data?.renderCaptured !== false && !toolResult.data?.designPending) {
               const artifactAbs = path.isAbsolute(structuredResultPath)
                 ? structuredResultPath
                 : path.join(projectRoot, structuredResultPath);
@@ -11226,7 +11499,7 @@ ${renderRunWorkingSet(parsed)}
               detail: [semanticLabel, locator, observed].filter(Boolean).join(" - "),
               source: artifactRefs?.length ? "visual" : "tool",
               ...(toolResult.data?.changed === false ? { changed: false } : {}),
-              kind: toolResult.data?.renderCaptured === false ? "browser-state" :
+              kind: toolResult.data?.renderCaptured === false || toolResult.data?.designPending ? "browser-state" :
                 toolResult.evidenceKind ?? registry.evidenceKindFor(call.name, toolResult.content),
               ...(artifactRefs?.length ? { artifactRefs } : {}),
             }, { locator: structuredResultPath || locator });
@@ -11266,6 +11539,19 @@ ${renderRunWorkingSet(parsed)}
                 ledger.append("evidence.recorded", {kind:"reference-comparison", evidenceId:recorded.id, ...renderNotes});
               }
             }
+            const visualSearch = call.name === "web_search" && call.arguments?.visualReferences === true;
+            if (visualSearch && recorded.ok && deliveryEvidence.researchStance !== "off") designResearchLook = true;
+            if (visualSearch) {
+              visualSearchCalls++;
+              const issues = toolResult.data?.galleryIssues;
+              if (Array.isArray(issues) && issues.length) {
+                const listings = issues.slice(0, 5).map(v => String(v).replace(/[\r\n]/g, " ").slice(0, 90));
+                emitter.emit("status", { message: "Visual research · unavailable listings · " + listings.join(", ") });
+                ledger.append("evidence.recorded", {kind:"visual-discovery-issues", listings});
+              }
+              visualLookupAttempted = true;
+              if (!recorded.ok) emitter.emit("status", {message:"Visual research · search unsuccessful"});
+            }
             if (!recorded.ok && designResearchLook && (call.name === "browse_page" || call.name === "research_page") &&
                 (toolResult.data?.browseFailed === true || Number(toolResult.data?.statusCode) >= 400)) {
               designStudy.retireLead(call.arguments?.url);
@@ -11277,8 +11563,23 @@ ${renderRunWorkingSet(parsed)}
               if (["web_search","fetch_url","research_brief","research_page","deep_research","browse_page"].includes(call.name)) researchSeen = true;
               const study = designStudy.observe(call.name, toolResult.data, designBrief,
                 deliveryEvidence.designLanguage, recorded.id);
+              // Documentation or font availability checks do not constitute a visual search.
+              if (study || designStudy.discoveryLeads().length ||
+                  (call.name === "web_search" && call.arguments?.visualReferences === true)) visualLookupAttempted = true;
+              if (visualSearch) {
+                const leads = designStudy.discoveryLeads();
+                const hubs = [...new Set(leads.map(lead => new URL(lead.from).hostname))];
+                emitter.emit("status", {message: "Visual research · " + (leads.length
+                  ? leads.length + " unreviewed links via " + hubs.join(", ")
+                  : "no new vetted links available")});
+                ledger.append("evidence.recorded", {kind:"visual-discovery", evidenceId:recorded.id, leads:leads.length, hubs});
+              }
               if (study) {
                 deliveryEvidence.designLanguage = study.record;
+                if (!study.revisit) measuredReferences++;
+                const site = study.record.sources[0];
+                emitter.emit("status", {message: "Visual research · measured " + new URL(site.url).hostname +
+                  " · " + (site.relationships?.length ?? 0) + " recorded relationships"});
                 ledger.append("evidence.recorded", {
                   kind: "design-observation", origin: study.origin, evidenceId: recorded.id,
                   revisit: study.revisit, references: study.record.sources.length,
@@ -11711,8 +12012,10 @@ ${renderRunWorkingSet(parsed)}
           failedExchangeIds.add(call.id);
           hadToolFailure = true;
           totalToolFailures += 1;
+          // A verified rollback already carries the precise parser diagnostic.
+          // Let the next turn fix it directly. Repeated failures still escalate.
           if (
-            def?.mutates ||
+            (def?.mutates && !toolResult.data?.revertedBySyntaxCheck) ||
             call.name === "run_command" ||
             toolDeclaresVerification(call.name, def?.semantics as Partial<ToolSemantics> | undefined)
           ) {
@@ -12293,7 +12596,7 @@ ${renderRunWorkingSet(parsed)}
             };
           };
           const coverageGap = !!(vdata.coverageGap ?? vdata.coverage?.gap);
-          const shotPaths = (vdata.shots || [])
+          const shotPaths = toolResult.data?.renderCaptured === false || toolResult.data?.designPending ? [] : (vdata.shots || [])
             .map((shot) => String(shot?.path || ""))
             .filter(Boolean);
           noteVerifyUi(deliveryEvidence, {
@@ -12527,69 +12830,6 @@ ${renderRunWorkingSet(parsed)}
         // Keep workingTask in sync for research-ask detection after clarify.
         deliveryEvidence.taskText = workingTask;
         /**
-         * Local post-edit syntax check: append the parser's verdict to the tool result
-         * in the SAME turn the JS file changed, so a broken edit is a fact the model
-         * sees immediately instead of a finish-gate tell minutes later.
-         */
-        if (
-          runtimeProfile.edits.syntaxCheck &&
-          toolResult.ok &&
-          ((toolResult.data as { changed?: boolean } | undefined)?.changed === true) &&
-          (call.name === "write_file" || call.name === "edit_file")
-        ) {
-          const syntax = await checkEditedJsSyntax(call, projectRoot);
-          if (syntax) {
-            output = `${output}${output ? "\n\n" : ""}${syntax}`;
-            if (syntax.startsWith("SYNTAX CHECK FAILED")) {
-              emitter.emit("status", {
-                message: `syntax check failed for ${String(call.arguments?.path || "")} — the edit is on disk but does not parse; fix it before finish`,
-                iteration: iterations,
-                degraded: true,
-              });
-              /**
-               * HOST SELF-HEAL: A BROKEN EDIT MUST NOT PERSIST.
-               *
-               * MEASURED (`e2e 27B coding run`, 2026-11-25 18:53): a bad main.js edit
-               * landed, syntax check named it, the model could not repair it, and the
-               * run checkpointed with the project file left syntactically broken. The
-               * tool already snapshotted the pre-edit bytes (data.checkpoint); restore
-               * them so the workspace is always left in its last valid state and tell
-               * the model exactly that, instead of only warning it.
-               */
-              const relEdit = String(call.arguments?.path || "").trim();
-              const checkpoint = (toolResult.data as { checkpoint?: string | null } | undefined)?.checkpoint;
-              try {
-                const rootAbs = path.resolve(projectRoot);
-                const absEdit = path.resolve(rootAbs, relEdit);
-                if (relEdit && (absEdit === rootAbs || absEdit.startsWith(rootAbs + path.sep))) {
-                  if (typeof checkpoint === "string" && fs.existsSync(checkpoint)) {
-                    fs.copyFileSync(checkpoint, absEdit);
-                    toolResult.data = { ...(toolResult.data || {}), changed: false, revertedBySyntaxCheck: true };
-                    output = `${output}\n\nHOST SELF-HEAL: that edit was REVERTED to its previous bytes because it failed the syntax check. ${relEdit} is back to its last valid state — send ONE complete corrected payload (write_file with the whole file, or edit_file with exact oldText and full newText).`;
-                    ledger.append("tool.denied", {
-                      reason: "syntax-check revert",
-                      tool: call.name,
-                      path: relEdit,
-                      checkpoint: checkpoint,
-                    });
-                  } else if (checkpoint === null && fs.existsSync(absEdit)) {
-                    fs.unlinkSync(absEdit);
-                    toolResult.data = { ...(toolResult.data || {}), changed: false, revertedBySyntaxCheck: true };
-                    output = `${output}\n\nHOST SELF-HEAL: the new file was REMOVED because it failed the syntax check. Send the complete corrected file.`;
-                    ledger.append("tool.denied", {
-                      reason: "syntax-check revert (new file removed)",
-                      tool: call.name,
-                      path: relEdit,
-                    });
-                  }
-                }
-              } catch (error) {
-                output = `${output}\n\n(syntax-check self-heal could not revert the edit: ${error instanceof Error ? error.message : String(error)})`;
-              }
-            }
-          }
-        }
-        /**
          * AUTOMATIC POST-EDIT VERIFICATION (local runs only).
          *
          * GAP MEASURED (2026-11-25): every render check in these runs depended on the
@@ -12796,7 +13036,7 @@ ${renderRunWorkingSet(parsed)}
           ], evidenceRefs: modelParts.evidenceRefs } : {}),
         });
         if (
-          !designResearchNudged && canSuggestDiscovery(visualReviewState()) &&
+          !designResearchNudged && !visualLookupAttempted && allowVisualDiscovery() &&
           (call.name === "write_file" || call.name === "edit_file") &&
           (toolResult.data as { changed?: boolean } | undefined)?.changed === true
         ) {
@@ -12967,25 +13207,26 @@ ${renderRunWorkingSet(parsed)}
         // mutation the pair's own `batchMutationKey` declaration isolates (same
         // key argument, different value) runs in order instead — see
         // `independentMutationBatchAfter`.
-        const remainingCalls = result.toolCalls.slice(callIndex + 1);
+        // Classify once against the observed filesystem. An earlier mutation
+        // may already have answered some calls in a mixed batch.
+        const remainingCalls = stateChangingCall
+          ? result.toolCalls.slice(callIndex + 1).filter((pending) => !answeredByDeferral.has(pending.id))
+          : [];
+        const mustWait: typeof remainingCalls = [];
+        const canRun: typeof remainingCalls = [];
+        for (const pending of remainingCalls) {
+          (batchCallAfterMutation(call, pending) === "run" ? canRun : mustWait).push(pending);
+        }
         /**
          * `deferRemainingAfterMutation` answers ONE question — may control return to the model after
          * the deferred calls have been answered? — so it is true whenever this call changed state and
          * asked something later in the batch to wait, whatever else in the batch runs.
          */
-        const deferRemainingAfterMutation =
-          stateChangingCall &&
-          remainingCalls.some((pending) => batchCallAfterMutation(call, pending) === "defer");
+        const deferRemainingAfterMutation = mustWait.length > 0;
         if (deferRemainingAfterMutation) {
           // Defer only what could have been judged from the pre-mutation state. Observations run in
           // order instead of burning a turn to be re-issued, and so does a mutation the pair's own
           // declaration isolates (same `batchMutationKey` argument name, different value).
-          const mustWait = remainingCalls.filter(
-            (pending) => batchCallAfterMutation(call, pending) === "defer",
-          );
-          const canRun = remainingCalls.filter(
-            (pending) => batchCallAfterMutation(call, pending) === "run",
-          );
           const ranAsObservation = canRun.filter((pending) => registry.get(pending.name)?.mutates !== true).length;
           const ranAsIndependentMutation = canRun.length - ranAsObservation;
           const reason =
@@ -13327,10 +13568,7 @@ ${renderRunWorkingSet(parsed)}
         // Return control to the model only when nothing in the rest of the batch
         // can run usefully; observations and declared-independent mutations
         // continue in order from the new state.
-        if (
-          deferRemainingAfterMutation &&
-          !remainingCalls.some((pending) => batchCallAfterMutation(call, pending) === "run")
-        ) {
+        if (deferRemainingAfterMutation && !canRun.length) {
           break;
         }
       }

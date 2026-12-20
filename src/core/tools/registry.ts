@@ -366,6 +366,8 @@ export interface ToolContext {
    * (hosted behaviour) unchanged.
    */
   localProvider?: boolean;
+  /** Run local write validation before storing a receipt or reporting success. */
+  validateFileMutation?: (name: string, args: Record<string, unknown>, result: ToolResult) => Promise<ToolResult>;
   runNotes?: (text?: string) => Promise<ToolResult>;
   desktopEnabled?: boolean;
   desktopFullAccess?: boolean;
@@ -1363,7 +1365,11 @@ export class Registry {
       };
     }
     try {
-      const result = await def.handler(normalizedArgs, ctx);
+      let result = await def.handler(normalizedArgs, ctx);
+      if (ctx.validateFileMutation && result.ok && result.data?.changed === true &&
+          (name === "write_file" || name === "edit_file")) {
+        result = await ctx.validateFileMutation(name, normalizedArgs, result);
+      }
       if (result.content?.structuredContent !== undefined) {
         const structured = JSON.stringify(result.content.structuredContent);
         if (!result.content.parts.some(part => part.type === "text" && part.text.includes(structured))) {

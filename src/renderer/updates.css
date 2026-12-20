@@ -1,0 +1,77 @@
+dialog.clasp-update {
+  margin: auto;
+  width: min(550px, calc(100vw - 42px));
+  max-height: calc(100dvh - 42px);
+  padding: 0;
+  overflow: auto;
+  background: var(--paper);
+  color: var(--ink);
+  border: 3px solid var(--ink);
+  box-shadow: 8px 8px 0 var(--acid);
+  font: 14px/1.5 "Segoe UI", sans-serif;
+  -webkit-app-region: no-drag;
+}
+.clasp-update::backdrop { background: rgb(9 10 8 / .78); }
+.clasp-update [hidden] { display: none !important; }
+.clasp-update header, .clasp-update footer, .clasp-update .cu-meter {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.clasp-update header {
+  padding: 12px 22px;
+  background: var(--ink);
+  color: var(--acid);
+  justify-content: space-between;
+  font: bold 11px var(--mono);
+  letter-spacing: 1.5px;
+}
+.clasp-update header strong { font: 900 18px var(--display); letter-spacing: 2px; }
+.clasp-update section { padding: 20px 22px; }
+.clasp-update h2 { margin: 0; font: 900 30px/1.15 var(--display); }
+.clasp-update .cu-versions, .clasp-update .cu-meter, .clasp-update .cu-location {
+  margin-top: 10px;
+  font: 700 12px/1.4 var(--mono);
+}
+.clasp-update .cu-location { display: block; overflow-wrap: anywhere; user-select: text; }
+.clasp-update .cu-versions { white-space: pre-wrap; }
+.clasp-update .cu-notes {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  overflow-y: auto;
+  max-height: min(220px, 30dvh);
+  margin: 16px 0;
+  padding: 12px;
+  user-select: text;
+  border-left: 3px solid var(--ink);
+  background: var(--paper-2);
+}
+.clasp-update .cu-meter { margin: 24px 0; }
+.clasp-update progress { flex: 1; min-width: 24px; height: 12px; appearance: none; }
+.clasp-update progress::-webkit-progress-bar { background: var(--ink); }
+.clasp-update progress::-webkit-progress-value { background: var(--acid); border: 2px solid var(--ink); }
+.clasp-update #updateStatus { margin-top: 16px; overflow-wrap: anywhere; }
+.clasp-update[data-state="error"] #updateStatus { border-left: 4px solid var(--err); padding-left: 12px; }
+.clasp-update footer {
+  border-top: 1px solid var(--line-soft);
+  padding: 15px 22px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+.clasp-update footer .btn { min-height: 36px; padding: 9px 13px; font-size: 11px; }
+.clasp-update footer .btn:first-child {
+  margin-right: auto;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  border: none;
+  background: none;
+  color: var(--ink);
+  box-shadow: none;
+  padding-inline: 0;
+}
+.clasp-update :focus-visible { outline: 2px solid var(--violet); outline-offset: 2px; }
+@media (prefers-reduced-motion: no-preference) {
+  body:not([data-motion="off"], [data-motion="reduced"]) .clasp-update[open] {
+    animation: dialogIn var(--normal) ease-out both;
+  }
+}

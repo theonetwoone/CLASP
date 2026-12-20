@@ -4,8 +4,12 @@
 param(
     [Parameter(Mandatory)][ValidateSet('Install','Remove','Register','Unregister')][string]$Action,
     [Parameter(Mandatory)][string]$Target,
-    [string]$Stage
+    [string]$Stage,
+    [switch]$ReportPathChange
 )
+# An updater launched from PowerShell 7 can pass its incompatible modules
+# through NSIS to Windows PowerShell. Use only this helper's inbox modules.
+$env:PSModulePath = [IO.Path]::Combine($PSHOME, 'Modules')
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $root = [IO.Path]::GetFullPath($Target).TrimEnd('\')
@@ -29,7 +33,7 @@ function Assert-NormalPath([string]$Name) {
 }
 function Assert-PayloadName([string]$Name) {
     # Never use a path from an existing receipt as authority to delete user data.
-    if ($Name -notmatch '^(CLASP\.exe|Uninstall CLASP\.exe|uninstallerIcon\.ico|chrome_(100|200)_percent\.pak|icudtl\.dat|LICENSE\.electron\.txt|LICENSES\.chromium\.html|resources\.pak|snapshot_blob\.bin|v8_context_snapshot\.bin|vk_swiftshader_icd\.json|(d3dcompiler_47|ffmpeg|libEGL|libGLESv2|vk_swiftshader|vulkan-1)\.dll|locales\\[\w-]+\.pak|resources\\(app\.asar|app-update\.yml|clasp(-cli)?\.cmd|elevate\.exe|design-dna\\[\w-]+\.(json|cjs|js)))\z') {
+    if ($Name -notmatch '^(CLASP\.exe|Uninstall CLASP\.exe|uninstallerIcon\.ico|chrome_(100|200)_percent\.pak|icudtl\.dat|LICENSE\.electron\.txt|LICENSES\.chromium\.html|resources\.pak|snapshot_blob\.bin|v8_context_snapshot\.bin|vk_swiftshader_icd\.json|(d3dcompiler_47|ffmpeg|libEGL|libGLESv2|vk_swiftshader|vulkan-1)\.dll|locales\\[\w-]+\.pak|resources\\(app\.asar|clasped-runtime\.zip|app-update\.yml|clasp(-cli)?\.cmd|elevate\.exe|design-dna\\[\w-]+\.(json|cjs|js)))\z') {
         throw "Unexpected application file: $Name"
     }
 }
@@ -66,6 +70,7 @@ function Get-PathEntries([string]$Raw,[string]$Bin,[bool]$Remove) {
     }
     return ($next -join ';')
 }
+$script:cliPathChanged = $false
 function Set-ShellRegistration {
     $bin = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'CLASP\bin'
     $shim = Join-Path $bin 'clasp.cmd'
@@ -102,12 +107,16 @@ function Set-ShellRegistration {
             $next = Get-PathEntries $raw $bin $false
             if ($next -cne [string]$raw) {
                 $environment.SetValue('Path',$next,$kind)
+                $script:cliPathChanged = $true
                 $marker.SetValue('CliPathOwned','1')
             }
         } else {
             if ($owned) {
                 $next = Get-PathEntries $raw $bin $true
-                if ($next -cne [string]$raw) { $environment.SetValue('Path',$next,$kind) }
+                if ($next -cne [string]$raw) {
+                    $environment.SetValue('Path',$next,$kind)
+                    $script:cliPathChanged = $true
+                }
             }
             if ($oldDigest -and [IO.File]::Exists($shim) -and (Get-Digest $shim) -eq $oldDigest) {
                 [IO.File]::Delete($shim)
@@ -119,7 +128,12 @@ function Set-ShellRegistration {
 }
 
 Assert-NormalPath $root
-if ($Action -in 'Register','Unregister') { Set-ShellRegistration; exit 0 }
+if ($Action -in 'Register','Unregister') {
+    Set-ShellRegistration
+    # Only the bundled NSIS caller requests the extra success code.
+    if ($ReportPathChange -and $script:cliPathChanged) { exit 10 }
+    exit 0
+}
 foreach ($process in Get-Process -Name CLASP,electron -ErrorAction SilentlyContinue) {
     $executable = $process.Path
     if ($executable -and $executable.StartsWith("$root\",[StringComparison]::OrdinalIgnoreCase)) {
@@ -168,7 +182,7 @@ Assert-NormalPath $sourceDir
 Assert-NormalPath $backup
 if ($sourceDir -eq $root -or $sourceDir.StartsWith("$root\",[StringComparison]::OrdinalIgnoreCase) -or
     $root.StartsWith("$sourceDir\",[StringComparison]::OrdinalIgnoreCase)) { throw 'Overlapping installer paths.' }
-foreach ($name in 'CLASP.exe','resources\app.asar','resources\clasp-cli.cmd','Uninstall CLASP.exe') {
+foreach ($name in 'CLASP.exe','resources\app.asar','resources\clasped-runtime.zip','resources\clasp-cli.cmd','Uninstall CLASP.exe') {
     $incoming = Join-Path $sourceDir $name
     if (![IO.File]::Exists($incoming) -or !(Get-Item -LiteralPath $incoming).Length) { throw "Incomplete package. Missing $name" }
 }

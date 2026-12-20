@@ -118,7 +118,7 @@ def check_patches(q, lab, work):
     inject.apply(work)
     module(VISION / "elastic.py").apply(work, q)
     require((work / "host.cpp").read_text("utf8").count("lab-qwengine.dll") == 1, "Host DLL anchor changed")
-    for name in ("state.cpp", "engine.cpp", "runtime.cpp", "weights.cpp"):
+    for name in ("state.cpp", "engine.cpp", "runtime.cpp", "weights.cpp", "progress_http.cpp"):
         require((work / name).stat().st_size > 0, f"Empty generated source: {name}")
     print("Verified vision, frontend and elastic transformations without a compiler or GPU.")
 

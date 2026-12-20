@@ -622,27 +622,14 @@ function formatBytes(bytes: number): string {
 
 // Describe the prior delivery as comparison evidence without giving the model a layout to copy.
 export function renderPriorDeliveryBlock(input: PriorDeliveryBlockInput): string {
-  const fingerprint = input.fingerprint;
-  const path = String(input.path || "(prior delivery)");
-  const lines = [
-    "## PRIOR DELIVERY — NOT A TEMPLATE (fresh build ask)",
-    `The previous run's delivery is on disk at ${path} (~${formatBytes(input.bytes)} bytes). It is the artifact the user is asking you to replace, NOT a starting point for this run. Its source is deliberately not served; the fingerprint below is shown only so you do NOT repeat it.`,
-    "Do NOT edit that file, do NOT extend it, and do NOT copy from it.",
-    "Do NOT reuse its page architecture, section order, effect kit, type or copy. A different palette on the same skeleton is a reskin, and a reskin is not a new delivery.",
-    "A new artifact must choose a DIFFERENT page architecture for this brief — a different form and section grammar for what this brief is about, not the same landing-page shell with new tokens.",
-    "Before you write, name in one line what this page is structurally (its form, not its mood) and at least two deliberate departures from the prior delivery below.",
-    "What the prior delivery is (fingerprint only — things to AVOID, not a menu or an ingredient kit):",
-    // Do not enumerate the prior section order and effect names as a recipe: the owner's repeated
-    // 'impressive' runs reproduced those motifs across models. Title/headings/type/palette keep
-    // the delivery identifiable; structure and effects are left deliberately unlisted and are
-    // compared by the reskin gate at finish.
-    ...fingerprint.landmarks
-      .filter((landmark) => !/^(?:section order|effect kit):/i.test(landmark))
-      .map((landmark) => `- ${landmark}`),
-    "- plus a conventional showcase section order and effect kit, deliberately NOT listed here as a recipe — the reskin gate compares structure at finish. Do not reconstruct or swap those motifs; choose a different page form for this brief.",
-    "If your plan repeats this shape, change the plan before writing. Build a page this brief needs, not a fresh coat on the last one.",
-  ];
-  return lines.join("\n");
+  // Keep the *comparison* in the host. Even a negative description of the old
+  // composition can become a ready-made recipe for the next implementation.
+  return [
+    "## PRIOR DELIVERY — NOT A TEMPLATE",
+    "Existing artifact: " + JSON.stringify(input.path || "(prior delivery)") + ".",
+    "Preserve the previous file unless the user authorized replacing it. Design from the current brief independently.",
+    "The host checks for accidental reuse after generation.",
+  ].join("\n");
 }
 
 export interface ReskinRefusalInput {

@@ -53,6 +53,11 @@ export async function askDistinctiveness(opts: {
   artifactText?: string;
   signal?: AbortSignal;
 }): Promise<DistinctivenessVerdict> {
+  const cancelled = (): DistinctivenessVerdict => ({
+    question: DISTINCTIVENESS_QUESTION, answer: "", empty: true, asked: false,
+    reason: "The run was cancelled before the review finished.",
+  });
+  if (opts.signal?.aborted) return cancelled();
   const provider = opts.provider;
   if (!provider || typeof provider.chat !== "function") {
     return { question: DISTINCTIVENESS_QUESTION, answer: "", empty: true, asked: false, reason: "no provider configured" };
@@ -74,6 +79,7 @@ export async function askDistinctiveness(opts: {
       [],
       { signal: opts.signal, maxTokens: 400, reasoning: { level: "off", guidance: "" } },
     );
+    if (opts.signal?.aborted) return cancelled();
     const answer = String(response.text || "").trim().slice(0, 2_000);
     return {
       question: DISTINCTIVENESS_QUESTION,
@@ -83,6 +89,7 @@ export async function askDistinctiveness(opts: {
       ...(answer.length === 0 ? { reason: "the model returned an empty answer" } : {}),
     };
   } catch (error) {
+    if (opts.signal?.aborted) return cancelled();
     return {
       question: DISTINCTIVENESS_QUESTION,
       answer: "",

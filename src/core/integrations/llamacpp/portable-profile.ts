@@ -269,7 +269,24 @@ export function parsePortableModelProfile(raw: unknown): { ok: true; profile: Po
   if (!Array.isArray(profile.models)) return { ok: false, error: "model profile has no models array" };
   const models = profile.models.filter((model): model is PortableModelEntry =>
     !!model && typeof model === "object" && typeof (model as PortableModelEntry).id === "string",
-  );
+  ).map(model=>({...model}));
+  const seen=new Set<string>();
+  const relative=(value:unknown)=>typeof value==="string" && value.length<=1024 &&
+    !/[<>:"|?*\x00-\x1f]/.test(value) && value.split(/[\\/]/).every(segment=>!!segment && !/[. ]$/.test(segment) &&
+      !/^(?:con|nul|prn|aux|com[0-9]|lpt[0-9])(?:\.|$)/i.test(segment));
+  if(models.length!==profile.models.length||models.length>1024)return {ok:false,error:"Invalid model profile entries."};
+  for(const model of models){
+    if(!model.id.trim()||seen.has(model.id))return {ok:false,error:"Model IDs must be unique and nonempty."};
+    seen.add(model.id);
+    if(model.hfRepo!==undefined){
+      if(typeof model.hfRepo!=="string")return {ok:false,error:"Invalid Hugging Face repository."};
+      model.hfRepo=model.hfRepo.replace(/^https?:\/\/huggingface\.co\//i,"").replace(/\/$/,"");
+      if(!/^[\w][\w.-]*\/[\w][\w.-]*$/.test(model.hfRepo)||!relative(model.hfRepo))return {ok:false,error:"Expected a Hugging Face owner and repository."};
+    }
+    for(const name of [model.filename,model.mmprojFilename,model.relativePath,model.relativeMmprojPath]){
+      if(name!==undefined && (!relative(name)||!/\.gguf$/i.test(name)))return {ok:false,error:"Model and projector paths must be relative GGUF paths."};
+    }
+  }
   const quickRuns = Array.isArray(profile.quickRuns) ? profile.quickRuns.filter((run): run is PortableQuickRun => !!run && typeof run === "object" && typeof run.modelId === "string") : [];
   const selectedIds = new Set<string>([
     ...(typeof profile.currentModelId === "string" ? [profile.currentModelId] : []),
@@ -304,7 +321,7 @@ export function lmStudioSubdirForRepo(repo: string): string {
     .replace(/^https?:\/\/huggingface\.co\//i, "")
     .split("/")
     .map((part) => part.replace(/[^A-Za-z0-9._-]+/g, "-").replace(/^-+|-+$/g, ""))
-    .filter(Boolean)
+    .filter(part=>!!part&&!/^[.]+$/.test(part))
     .slice(0, 2);
   return parts.join("/") || "local/models";
 }

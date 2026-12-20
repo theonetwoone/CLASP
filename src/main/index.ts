@@ -3,6 +3,7 @@
 // client that talks over clasp:rpc / clasp:event and never touches Node.
 
 import { app, BrowserWindow, screen, session, globalShortcut, dialog } from "electron";
+import { cancelSetup } from "../core/integrations/clasped-setup";
 import { connectPreviewReceiver } from "./preview-follow";
 import { bootDesktop } from "./startup";
 import * as os from "os";
@@ -325,6 +326,7 @@ app.on("before-quit", (event) => {
   event.preventDefault();
   if (ownedShutdownStarted) return;
   ownedShutdownStarted = true;
+  cancelSetup();
   if (emergencyStopAccelerator) {
     try { globalShortcut.unregister(emergencyStopAccelerator); } catch { /* shutdown must not depend on it */ }
   }

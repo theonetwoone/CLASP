@@ -3937,6 +3937,7 @@
       openDiff: (options) => openDiffTab(options || {}),
       save: (path) => save(path),
       saveAll: () => saveAll(),
+      hasUnsavedChanges: () => tabs.some(tab => tab.dirty),
       close: (path) => close(path),
       closeAll: () => closeAll(),
       focus: () => focusActive(),

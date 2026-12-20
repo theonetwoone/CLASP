@@ -1,6 +1,6 @@
 {
   "name": "clasp",
-  "version": "0.4.0",
+  "version": "0.4.5",
   "private": true,
   "license": "SEE LICENSE IN LICENSE",
   "description": "CLASP — model-driven coding/agent framework (Electron desktop)",
@@ -52,6 +52,7 @@
   "build": {
     "appId": "it.cystyle.clasp",
     "productName": "CLASP",
+    "beforePack": "./scripts/bundle-clasped.cjs",
     "electronDist": "node_modules/electron/dist",
     "files": [
       "dist/**",
@@ -72,6 +73,10 @@
       "output": "release"
     },
     "extraResources": [
+      {
+        "from": "build/desktop/clasped-runtime.zip",
+        "to": "clasped-runtime.zip"
+      },
       {
         "from": "scripts/clasp.cmd",
         "to": "clasp.cmd"

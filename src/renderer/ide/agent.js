@@ -341,6 +341,7 @@
         dataset: { state: "idle" },
       }, stateDot, stateText);
       const modelEl = el("span", { class: "ag-model", title: "Active model" }, "MODEL —");
+      const speedEl = el("span", { class: "ag-meter ag-speed", title: "Output tokens per second" }, "— tok/s");
       const tokEl = el("span", { class: "ag-meter", title: "Run tokens (topbar meter)" }, "TOK —");
       const ctxMeterEl = el("span", { class: "ag-meter", title: "Context window usage" }, "CTX —");
       const newBtn = el("button", {
@@ -457,7 +458,7 @@
             el("span", { class: "ag-kicker" }, "ASSISTANT"),
             stateWrap),
           el("span", { class: "ag-head-actions" }, loopBtn, newBtn, stopBtn, logBtn, clearBtn)),
-        el("div", { class: "ag-head-meta" }, modelEl, tokEl, ctxMeterEl));
+        el("div", { class: "ag-head-meta" }, modelEl, speedEl, tokEl, ctxMeterEl));
 
       const progressFill = el("span", { class: "ag-progress-fill" });
       const progress = el("div", { class: "ag-progress", hidden: true, "aria-hidden": "true" }, progressFill);
@@ -685,6 +686,11 @@
           : "MODEL —";
         setText(modelEl, model || "MODEL —");
         modelEl.title = (providerEl && providerEl.title) || model || "Active model";
+        const speed = document.getElementById("ftps");
+        setText(speedEl, (speed?.textContent || "—") + " tok/s");
+        speedEl.title = document.getElementById("fspeed")?.title || "Output tokens per second";
+        speedEl.classList.toggle("measured", !!speed?.textContent && speed.textContent !== "—");
+        tokEl.title = "Run tokens · Session " + (document.getElementById("ftokens")?.textContent || "—");
         const tok = document.getElementById("frun");
         const tokText = tok && tok.textContent ? String(tok.textContent).trim() : "";
         setText(tokEl, tokText && tokText !== "0" ? `TOK ${tokText}` : "TOK —");
@@ -696,6 +702,16 @@
         if (meterScheduled || disposed) return;
         meterScheduled = requestPaint(() => { meterScheduled = 0; refreshMeters(); });
       };
+
+      // The footer is the shared source of telemetry. Its value can change
+      // without a new log entry (coalesced progress and usage-only frames).
+      const meterObserver = new MutationObserver(() => {
+        if (!suspended) refreshMetersSoon();
+      });
+      for (const id of ["ftps", "frun", "ftokens", "fctx"]) {
+        const node = document.getElementById(id);
+        if (node) meterObserver.observe(node, { childList: true, characterData: true, subtree: true });
+      }
 
       const updateRunChrome = () => {
         stopBtn.hidden = !running;
@@ -1114,6 +1130,7 @@
         if (!message) return;
         liveProgressText.textContent = message;
         liveProgressText.title = message;
+        liveProgress.classList.toggle("clasped", entry.progressKey === "clasped-progress");
         const raw = entry?.llamaConsole?.progress;
         const pct = Number(raw);
         if (Number.isFinite(pct) && pct >= 0 && pct <= 1) {
@@ -2311,6 +2328,7 @@
           document.removeEventListener("visibilitychange", syncQuickPolling);
           if (mentionTimer) window.clearTimeout(mentionTimer);
           mentionRequest++;
+          meterObserver.disconnect();
           cancelPaint(meterScheduled);
           cancelPaint(cursorScheduled);
           cancelPaint(replayScheduled);

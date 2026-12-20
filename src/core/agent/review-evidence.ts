@@ -10,7 +10,7 @@ const count = (v: unknown): number => Number.isSafeInteger(v) && Number(v) >= 0 
 const label = (v: unknown): string => typeof v === "string" ? v.replace(/[\x00-\x1f]/g," ").slice(0,100) : "";
 type Observation = {
   ref: string; target?: string; frames: string[]; requested: number; submitted: number; problems: number;
-  changes: number; steps: { action: string; selector?: string; observed: string; viewport: string; fields: string[] }[];
+  changes: number; sampled?: boolean; steps: { action: string; selector?: string; observed: string; viewport: string; fields: string[] }[];
   pairs: { viewport: string; change: boolean | null }[];
 };
 export interface ReviewContext {
@@ -20,6 +20,7 @@ export interface ReviewContext {
   previousFinding: string;
   currentFrames: string[];
   actionPairs: [string,string][];
+  actionPairRefs?: string[];
   actionRequired: boolean;
   visualRequired: boolean;
   reportedVerification: string;
@@ -29,8 +30,9 @@ export class ReviewTrail {
   private lastSubmission?: Observation;
   private paths: string[] = [];
   private pairs: [string,string][] = [];
+  private pairRefs: string[] = [];
   version = 0;
-  reset(): void { this.records=[]; this.lastSubmission=undefined; this.paths=[]; this.pairs=[]; this.version++; }
+  reset(): void { this.records=[]; this.lastSubmission=undefined; this.paths=[]; this.pairs=[]; this.pairRefs=[]; this.version++; }
   // browse_page can exercise the user’s workspace too. Its research visits must never
   // confer delivery proof. Preserve input provenance only, never promote its frames.
   observeBrowse(value: unknown, evidenceId: string): void {
@@ -48,6 +50,9 @@ export class ReviewTrail {
   }
   observe(value: unknown, evidenceId: string, shots: string[], ok=true): void {
     const data=row(value), facts=row(data.interactionEvidence);
+    // A loader/intermediate capture can still report useful transport details,
+    // but its files cannot substantiate the delivered state.
+    if (!ok || data.renderCaptured === false || data.designPending) shots=[];
     const trace=list(data.actionTrace);
     const steps=trace.map(item => {
       const state=row(item.state);
@@ -57,21 +62,30 @@ export class ReviewTrail {
         fields: Array.isArray(state.changedFields) ? state.changedFields.map(label).slice(0,6) : [],
       };
     });
-    const requested=count(facts.requested) || steps.length;
+    const requested=count(facts.requested) || steps.filter(s=>s.action!=="waitFor").length;
     const submitted=count(facts.submitted) || (facts.submitted === undefined
       ? trace.filter(item=>item.ok===true && row(item.state).actionSubmitted===true && item.type!=="waitFor").length : 0);
-    const problems=(ok ? 0 : 1)+count(facts.failed)+count(facts.refused)+count(facts.missing)+count(facts.unaligned);
+    const problems=(ok ? 0 : 1)+count(facts.failed)+count(facts.refused)+count(facts.missing)+count(facts.unaligned)
+      + (trace.some(item=>item.type!=="waitFor" && (item.ok===false || row(item.state).actionSubmitted===false)) &&
+          !count(facts.failed) ? 1 : 0);
+    // A user may deliberately want an unchanged state. Require the actual
+    // observation, not a match to a prescribed effect or a minimum pixel delta.
+    const sampled=trace.some(item=>{
+      const state=row(item.state);
+      return item.type!=="waitFor" && item.ok===true && state.actionSubmitted===true &&
+        !!state.before && !!state.after && (state.observation==="changed" || state.observation==="unchanged");
+    });
     if (!requested && !submitted && !problems && !shots.length) return;
     this.version++;
     this.records.push({ref:label(evidenceId),...(label(data.path) ? {target:label(data.path)} : {}),frames:shots.slice(0,8).map(p=>label(path.basename(p))),
-      requested,submitted,problems,changes:count(facts.observedChanges),steps:steps.slice(-8),
+      requested,submitted,problems,sampled,changes:count(facts.observedChanges),steps:steps.slice(-8),
       pairs:list(facts.pairs).slice(0,6).map(pair=>({
         viewport: label(pair.viewport),
         change: typeof pair.pixelsChanged==="boolean" ? pair.pixelsChanged : null,
       })),
     });
     this.records=this.records.slice(-4);
-    if (submitted && !problems) this.lastSubmission=this.records.at(-1);
+    if (requested || submitted || problems) this.lastSubmission=this.records.at(-1);
     const matched: [string,string][] = [];
     if (!problems && submitted) for (const pair of list(facts.pairs)) {
       const a=pair.beforePath, b=pair.afterPath;
@@ -79,11 +93,12 @@ export class ReviewTrail {
         matched.push([a,b]);
     }
     this.pairs=[...matched,...this.pairs].slice(0,6);
+    this.pairRefs=[...matched.map(()=>label(evidenceId)),...this.pairRefs].slice(0,6);
     this.paths=[...new Set([...shots,...this.paths])].slice(0,12);
   }
   snapshot(criteria: TaskCriterion[], comparison: string, previousFinding: string, reported: string): ReviewContext {
     const live=criteria.filter(c=>c.provenance!=="carried" && c.origin!=="benchmark" && c.required!==false);
-    const needs=(types:string[])=>live.some(c=>c.required===true && !!c.acceptableEvidence?.length &&
+    const needs=(types:string[])=>live.some(c=>(c.origin ?? "user")==="user" && c.required===true && !!c.acceptableEvidence?.length &&
       c.acceptableEvidence.every(kind=>types.includes(kind)));
     const actionRequired=needs(["browser-action"]);
     // Keep an actual submission visible despite later static captures. Bound evidence to
@@ -95,13 +110,14 @@ export class ReviewTrail {
         .slice(0,12).map(c=>({id:c.id,request:c.statement.slice(0,400),evidence:c.acceptableEvidence || [],origin:c.origin})),
       observations, comparison:comparison.slice(0,900),
       previousFinding:previousFinding.slice(0,850),currentFrames:[...this.paths],actionPairs:[...this.pairs],
+      actionPairRefs:[...this.pairRefs],
       actionRequired,visualRequired:needs(["render"]),
       reportedVerification:reported.slice(0,900),
     };
   }
 }
 export function describeReview(context: ReviewContext, hasPixels: boolean): string {
-  const { currentFrames, actionPairs, ...facts } = context;
+  const { currentFrames, actionPairs, actionPairRefs, ...facts } = context;
   return [
     "Review the actual requested outcome. The latest correction supersedes conflicting earlier goals. Inferred criteria are hypotheses. Use only relevant performance or craft expectations from the standard. Its examples confer no preference for their form.",
     "Look for a credible failure that could produce the same superficial evidence. Decide what observation would separate the two. If missing, name the exact comparison or action and its expected result. If it failed, locate the discrepancy, identify a plausible cause and a focused repair, then specify how to retest it.",
@@ -112,11 +128,24 @@ export function describeReview(context: ReviewContext, hasPixels: boolean): stri
   ].join("\n");
 }
 /** A condition wait or rejected input cannot alone meet an explicitly action-only requirement. */
-export function missingProof(c: ReviewContext, hasPixels: boolean): string | undefined {
-  if(c.actionRequired && !c.observations.some(o=>o.submitted>0 && !o.problems))
-    return "The required browser action has no confirmed submission in this revision. Resolve failed or missing steps, exercise the intended control and inspect the resulting state.";
-  if(c.visualRequired && !hasPixels && !c.currentFrames.length)
-    return "A requested render is missing for the current revision. Inspect the deliverable after the edit, or disclose the blocked inspection.";
+export function missingActionProof(c: ReviewContext, hasPixels: boolean, shownPaths: string[] = []): string | undefined {
+  if(c.actionRequired) {
+    const action = [...c.observations].reverse().find(o=>o.requested || o.submitted || o.problems);
+    if(!action || !action.submitted || action.submitted!==action.requested || action.problems)
+      return "The required browser action has no confirmed submission in this revision. Resolve failed or missing steps, exercise the intended control and inspect the resulting state.";
+    const seenPair=hasPixels && !!action.ref && c.actionPairs?.some(([a,b],i)=>action.ref===c.actionPairRefs?.[i] &&
+      shownPaths.includes(a) && shownPaths.includes(b));
+    if(!action.sampled && !action.changes && !seenPair)
+      return "Input was submitted but no resulting state was observed. Compare the intended control before and after the action, or disclose the missing observation.";
+  }
+}
+export function missingProof(c: ReviewContext, hasPixels: boolean, shownPaths: string[] = []): string | undefined {
+  const action = missingActionProof(c,hasPixels,shownPaths);
+  if(action) return action;
+  if(c.visualRequired && !hasPixels)
+    return c.currentFrames.length
+      ? "Render files exist, but this reviewer received no current pixels. Record the visual check as unverified."
+      : "A requested render is missing for the current revision. Inspect the deliverable after the edit, or disclose the blocked inspection.";
   return;
 }
 /** Re-evaluate only on fresh evidence after a defect. Repeated refusal must never turn into success. */

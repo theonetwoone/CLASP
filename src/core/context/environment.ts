@@ -138,11 +138,16 @@ function writeStableCache(root: string, text: string, key: string): void {
 
 /** Calendar truth for relative-date reasoning. Kept outside the environment
  *  cache so a long-lived desktop process does not stay on yesterday. */
-export function runtimeDateContext(now: Date = new Date()): string {
+export function runtimeDateContext(now: Date = new Date(), useOffset = false): string {
   const yyyy = now.getFullYear();
   const mm = String(now.getMonth() + 1).padStart(2, "0");
   const dd = String(now.getDate()).padStart(2, "0");
-  const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone || "local timezone";
+  // A named time zone can seed an unrelated client's location in a creative brief.
+  const minutes = -now.getTimezoneOffset();
+  const timezone = useOffset
+    ? "UTC" + (minutes < 0 ? "-" : "+") + String(Math.floor(Math.abs(minutes) / 60)).padStart(2, "0") +
+      ":" + String(Math.abs(minutes) % 60).padStart(2, "0")
+    : Intl.DateTimeFormat().resolvedOptions().timeZone || "local timezone";
   return `Runtime date: ${yyyy}-${mm}-${dd} (${timezone})`;
 }
 
@@ -254,11 +259,12 @@ function shellDialectLine(): string {
 }
 
 /** Probe the environment for a project root; returns a compact block. */
-export function probeEnvironment(root: string): string {
+export function probeEnvironment(root: string, useOffset = false): string {
+  const date = runtimeDateContext(new Date(), useOffset);
   const key = path.resolve(root);
   const cached = cache.get(key);
   if (cached !== undefined) {
-    return `${runtimeDateContext()}\n${cached}`;
+    return `${date}\n${cached}`;
   }
 
   const lines: string[] = [];
@@ -283,5 +289,5 @@ export function probeEnvironment(root: string): string {
 
   const text = lines.join("\n");
   cache.set(key, text);
-  return `${runtimeDateContext()}\n${text}`;
+  return `${date}\n${text}`;
 }

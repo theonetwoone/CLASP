@@ -6,7 +6,7 @@
 
 A Windows app for working on code with a local or hosted model. Open a project, give the model a task and follow along in Chat or the IDE.
 
-[![Latest release](https://img.shields.io/badge/release-0.4.0-E7FF45?style=for-the-badge&labelColor=0c0d0e)](https://github.com/theonetwoone/CLASP/releases/latest)
+[![Latest release](https://img.shields.io/badge/release-0.4.5-E7FF45?style=for-the-badge&labelColor=0c0d0e)](https://github.com/theonetwoone/CLASP/releases/latest)
 [![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11-E7FF45?style=for-the-badge&labelColor=0c0d0e)](#install)
 [![Local first](https://img.shields.io/badge/local--first-llama.cpp%20%2B%20NInfer%20%2B%20Clasped-E7FF45?style=for-the-badge&labelColor=0c0d0e)](#local-models)
 [![License](https://img.shields.io/badge/license-proprietary%20%C2%B7%20source--available-E7FF45?style=for-the-badge&labelColor=0c0d0e)](LICENSE)
@@ -23,7 +23,7 @@ The same session can run your test suite, search the project, work with images i
 
 ## Benchmarks
 
-**566 tok/s on one RTX 4090** with [Clasped Vision](clasped/README.md), the optional local runtime for Qwen4 35B-A3B. The first build kept four expert layers in system memory, even for a short prompt. Letting those layers stay on the GPU brought the same 256-token reply down from **1.93 seconds to 0.485 seconds**.
+**566 tok/s on one RTX 4090** with [Clasped Vision](clasped/README.md), the local runtime for Qwen4 35B-A3B included in Windows Setup. The first build kept four expert layers in system memory, even for a short prompt. Letting those layers stay on the GPU brought the same 256-token reply down from **1.93 seconds to 0.485 seconds**.
 
 | What we tried on Qwen4 Abliterated v3 with DFlash2 | What we measured |
 | --- | --- |
@@ -88,17 +88,27 @@ Switch from a conversation to the editor without starting over. Both views share
 
 ---
 
-## What’s new in 0.4.0
+## What’s new in 0.4.5
+
+**Install one model.** Open **Models → Clasped** in Chat or the IDE. You can compare disk space, image support, context length and measured speed before committing to a download. If you already have the files, choose **Use files**. The Windows installer includes the runtime kit and a copy of Python.
+
+**Follow the work.** See when Clasped is loading, processing a prompt or preparing a tool call. Watch the live decode rate and token counts as output arrives. The picker labels earlier RTX 4090 measurements so you can distinguish short coding runs from mixed workloads.
+
+**Review what Evolve learned.** If a capsule fails an approval check, its card keeps the reason visible. You can retry failed selections and see whether the corresponding skill file was saved.
+
+**Give an open brief room to develop.** Fresh visual tasks defer prior examples and the local skill catalogue until needed. Pinned instructions still apply. The model can compare directions with **Brain → On**. That optional comparison may use an extra model call.
+
+[Full changelog](CHANGELOG.md) · [Install and upgrade notes](RELEASE.md)
+
+## Try it in a project
 
 **Edit a page while it’s running.** In Live Preview, choose **Live Edit** and click an element. Shift-click to select more. Try a change, undo it or send the selection and your notes to CLASP. Preview edits are temporary until the change reaches the source files.
 
 **Work from a reference.** With research enabled, CLASP can follow a gallery entry to the live site and check how an element responds to hover or scroll. If you supply a screenshot, the model can zoom in on a region. A 3840 × 2160 image fits a 1 MP input at 1333 × 750, and the original stays intact.
 
-**Pick a model that can see the page.** The model picker shows which profiles accept images, how much context they have and which ones have speed measurements. The optional [Clasped download](clasped/README.md) also works as a standalone local server.
+**Pick a model that can see the page.** For screenshot review choose a profile marked **Text + images**. Clasped also runs as a [standalone local server](clasped/README.md).
 
 **Recover interrupted tool calls.** If the connection drops halfway through a file write request, CLASP checks the arguments before running it. It can ask the model to retry within the remaining budget.
-
-[All changes in 0.4.0](CHANGELOG.md) · [Install and upgrade notes](RELEASE.md)
 
 ---
 
@@ -108,7 +118,7 @@ If you already have a GGUF, start with **Models** and llama.cpp. CLASP estimates
 
 ### Qwen4 with Clasped
 
-Clasped lets you switch between these Qwen4 35B-A3B profiles on a single RTX 4090. Only one worker runs at a time. Choose **Full profile** for the listed context. A switchable desktop session uses 98,304 tokens across compatible profiles.
+Clasped lets you switch between these Qwen4 35B-A3B profiles on a single RTX 4090. Only one worker runs at a time. The table shows the full context of each profile. Input images, tools, conversation history and the answer all share that space.
 
 | Weights | Engine | Input | Full context |
 | --- | --- | --- | ---: |
@@ -145,22 +155,26 @@ The NInfer runs used a different checkpoint, longer replies and a second pass th
 
 ### Windows 10 or 11, x64
 
-1. Download **CLASP.Setup.0.4.0.exe** from [Releases](https://github.com/theonetwoone/CLASP/releases/tag/v0.4.0). The installer is unsigned, so Windows may show a SmartScreen warning. Compare the download with `SHA256SUMS.txt` on the release page.
-2. Save your work, close CLASP if it’s open and run Setup. For an upgrade, use the same Windows account. Setup keeps your settings and saves copies of replaced application files in `.clasp-upgrades`.
+1. Download **CLASP.Setup.0.4.5.exe** from [Releases](https://github.com/theonetwoone/CLASP/releases/tag/v0.4.5). The installer is unsigned, so Windows may show a SmartScreen warning. Compare the download with `SHA256SUMS.txt` on the release page.
+2. Save your work, close CLASP if it’s open and run Setup. For an upgrade, use the same Windows account and installation folder. Setup keeps your settings and saves copies of replaced application files in `.clasp-upgrades`.
 3. Open **Models** and select a local model or a hosted provider. You can change automatic update checks under **Settings → Project → Updates**.
+4. For local Qwen4, choose **Clasped** and either register an existing model folder or download one package. The first setup for each engine needs internet access and several GB of working space for libraries, even when reusing local weights. Once ready, select a profile and choose **Load & use**. [Model picker guide](docs/MODEL-MANAGER.md)
 
-**Optional Clasped setup.** Download **Clasped-0.4.0-windows-x64.zip** separately. Install Python 3.12 x64, extract the ZIP to `%LOCALAPPDATA%\Clasped` and run `Setup.cmd`. Choose where your models live. Restart CLASP and select **Models → Clasped → Load & Use**, or run `Clasped.cmd` on its own. [Full setup instructions](clasped/README.md)
+**Standalone server.** If you want to run Clasped independently, download **Clasped-0.4.5-windows-x64.zip** from the same release. Install Python 3.12 x64 with Tk and the Windows launcher, extract the ZIP to `%LOCALAPPDATA%\Clasped`, then run `Setup.cmd` and `Clasped.cmd`. Desktop users can skip the ZIP. [Standalone setup](clasped/README.md)
 
 ### Build from source
 
-On Windows with Node.js 22.3 or later and the [Windows build prerequisites](docs/BUILD-AND-RELEASE.md) installed, run these commands from the repository root.
+Use a Git checkout on Windows x64 with Node.js 22.3 or later, Python 3.12 x64 with the Windows launcher, Visual Studio 2022 C++ Build Tools and the [other prerequisites](docs/BUILD-AND-RELEASE.md). From the repository root, build the native workers before packaging the desktop app.
 
 ```powershell
 npm ci
+$python = py.exe -3.12 -c "import sys; print(sys.executable)"
+powershell.exe -NoProfile -File .\clasped\build\build.ps1 -Python $python -Jobs 4
+if ($LASTEXITCODE -ne 0) { throw 'Clasped worker build failed' }
 npm run dist
 ```
 
-This produces `release/CLASP Setup 0.4.0.exe` and an unpacked app at `release/win-unpacked/CLASP.exe`. The [build guide](docs/BUILD-AND-RELEASE.md) covers the test commands and packaging checks.
+This produces `release/CLASP Setup 0.4.5.exe` and an unpacked app at `release/win-unpacked/CLASP.exe`. The [build guide](docs/BUILD-AND-RELEASE.md) covers existing worker builds, test commands and packaging checks.
 
 ---
 

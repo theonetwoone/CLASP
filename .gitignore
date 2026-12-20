@@ -2,6 +2,7 @@ node_modules/
 dist/
 test-artifacts/
 release/
+build/desktop/
 **/__pycache__/
 clasped/CLASP-Runtime/.venv/
 clasped/CLASP-Runtime/.configured
@@ -16,3 +17,14 @@ clasped/Clasped-Vision/local/
 clasped/Clasped-Vision/rope/*.obj
 clasped/Clasped-Vision/rope/*.exe
 clasped/build/wheels/
+# Private model development belongs outside the desktop repository.
+/*-training-validation/
+/*-dataset/
+/Qwen*-*/
+/Qwen*.zip
+*.safetensors
+*.gguf
+*.ninfer
+*.apk
+**/data/train.jsonl
+**/data/eval.jsonl

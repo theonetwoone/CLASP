@@ -5,6 +5,7 @@ import * as path from "node:path";
 import { homedir } from "node:os";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { createInterface } from "node:readline";
+import { desktopKit, managedHomes, setupBusy, setupStatus } from "./clasped-setup";
 
 type Selection = { id: string; context: number; vision: boolean; session: string; placement?: string; expertCacheMiB?: number };
 type Speed = { output:number; first:number; long:number|null; samples:number; context:number; low:number; high:number;
@@ -15,10 +16,11 @@ type Profile = Omit<Selection,"session"|"placement"> & { label: string; draft: s
 const legacy = path.join(homedir(),"Documents","ChatGPT","Clasp","CLASP-Runtime");
 const local = process.env.LOCALAPPDATA || path.join(homedir(),"AppData","Local");
 const portable = path.join(local,"Clasped","CLASP-Runtime");
-const home = fs.existsSync(path.join(portable,"desktop_bridge.py")) && fs.existsSync(path.join(portable,".configured")) ? portable : legacy;
-const python = home===portable ? path.join(portable,".venv","Scripts","python.exe") :
+function interpreter(home:string) {
+  return home!==legacy ? path.join(home,".venv","Scripts","python.exe") :
     path.join(local, "Programs","Python","Python312","python.exe");
-const script = path.join(home,"desktop_bridge.py");
+}
+let bridgeHome="";
 const validId = /^qwen4-[a-z0-9-]{1,60}$/;
 let chosen: Selection | undefined;
 let proc: ChildProcessWithoutNullStreams | undefined;
@@ -29,7 +31,7 @@ export function desktopRuntime() { return chosen; }
 export function runtimeIsChanging() { return busy; }
 // Optional, content-free benchmark summary. Do not copy prompts, paths,
 // request histories or arbitrary JSON from a local profile into the UI.
-function speedTable(): Record<string,Speed & {depth:number;draft:string}> {
+function speedTable(home:string): Record<string,Speed & {depth:number;draft:string}> {
   try {
     const file=path.join(home,"profile-speeds.json");
     if(fs.statSync(file).size>65536)return {};
@@ -39,7 +41,7 @@ function speedTable(): Record<string,Speed & {depth:number;draft:string}> {
 // Vision is a separate desktop worker using the same checkpoint. Keep the
 // original text worker selectable even during an incomplete vision update.
 const visionId="qwen4-abliterated-vision";
-function hasVisionWorker(): boolean {
+function hasVisionWorker(home:string): boolean {
   const dir=path.resolve(home,"..","Clasped-Vision");
   try {
     return [path.join(home,"clasp_vision.py"),path.join(dir,"encoder","encode.py"),
@@ -47,10 +49,10 @@ function hasVisionWorker(): boolean {
       .every(file=>fs.statSync(file).isFile());
   } catch { return false; }
 }
-function availableProfiles(): Profile[] {
+function availableProfiles(home:string): Profile[] {
   try {
     const raw = JSON.parse(fs.readFileSync(path.join(home,"profiles.json"),"utf8"));
-    const speeds=speedTable();
+    const speeds={...(desktopKit?.speeds as ReturnType<typeof speedTable>),...speedTable(home)};
     // Keep the baseline registrations stable for other applications and
     // comparisons. A desktop limit can only raise a registered window.
     let limits:Record<string,number>={};
@@ -92,7 +94,7 @@ function availableProfiles(): Profile[] {
         ceiling<=204800 && ceiling%256===0 ? ceiling : Number(row.context);
       const base:Profile={id, label:String(row.label || id).slice(0,90), context, vision:row.vision,speed,
                draft:String(row.spec || "none").slice(0,24), depth:Number(row.depth)||1, installed};
-      if (id==="qwen4-abliterated" && !base.vision && hasVisionWorker()) {
+      if (id==="qwen4-abliterated" && !base.vision && hasVisionWorker(home)) {
         // Text throughput is not a measurement of the vision worker.
         const own=measurement(visionId,1,"dflash2");
         return [base,{id:visionId,label:"Abliterated v3 · Clasped Vision",context:204800,
@@ -103,14 +105,42 @@ function availableProfiles(): Profile[] {
   } catch { return []; }
 }
 
+function installations(){
+  const homes=[...managedHomes(),...(fs.existsSync(path.join(portable,".configured"))?[portable]:[]),legacy];
+  const byId=new Map<string,{home:string;profile:Profile}>();
+  let available=false;
+  for(const home of homes){
+    const ready=fs.existsSync(interpreter(home))&&fs.existsSync(path.join(home,"desktop_bridge.py"));
+    if(ready)available=true;
+    for(const profile of availableProfiles(home)){
+      profile.installed=profile.installed&&ready;
+      const current=byId.get(profile.id);
+      if(!current||(!current.profile.installed&&profile.installed))byId.set(profile.id,{home,profile});
+    }
+  }
+  const catalog=(desktopKit?.catalog||[]).map(item=>{
+    for(const id of item.profiles){
+      if(byId.has(id))continue;
+      const speed=desktopKit?.speeds[id] as Speed & {depth:number;draft:string};
+      const text=id==="qwen4-abliterated";
+      const label=item.label+(item.key==="abliterated"?(text?" · Text":" · Clasped Vision"):"");
+      byId.set(id,{home:"",profile:{id,label,installed:false,vision:!text,context:text?65536:item.key==="atomic"?98304:204800,
+        depth:item.key==="heretic"?2:1,draft:item.key==="atomic"?"mtp":"dflash2",speed}});
+    }
+    return {...item,installed:item.profiles.some(id=>byId.get(id)?.profile.installed)};
+  });
+  return {available,byId,catalog};
+}
 export function desktopRuntimeStatus() {
   const external = process.env.CLASP_RUNTIME_SESSION ? process.env.CLASP_RUNTIME_PROFILE : undefined;
-  return { available:fs.existsSync(python) && fs.existsSync(script), profiles:availableProfiles(),
+  const {available,byId,catalog}=installations();
+  return { available,bundled:!!desktopKit,catalog,setup:setupStatus(),profiles:[...byId.values()].map(({profile})=>profile),
            external:!!external, selected:chosen?.id || external || "", placement:chosen?.placement, expertCacheMiB:chosen?.expertCacheMiB,
            disconnected:!!chosen && !proc, busy };
 }
-function startBridge() {
-  const child = spawn(python,["-I","-u",script],{cwd:home,windowsHide:true,stdio:"pipe"});
+function startBridge(home:string) {
+  const child = spawn(interpreter(home),["-I","-u","-B",path.join(home,"desktop_bridge.py")],{cwd:home,windowsHide:true,stdio:"pipe"});
+  bridgeHome=home;
   proc=child;
   const lines=createInterface({input:child.stdout});
   lines.on("line",line=>{
@@ -140,6 +170,7 @@ async function stopBridge() {
 }
 
 export async function changeDesktopRuntime(id:string, apply:()=>void) {
+  if(id&&setupBusy())throw new Error("Wait for Clasped setup or stop it before loading a model.");
   if(busy)throw new Error("Clasped is already changing models.");
   if(process.env.CLASP_RUNTIME_SESSION)throw new Error("Use the Clasped window for this externally launched session.");
   const old=chosen;
@@ -152,10 +183,11 @@ export async function changeDesktopRuntime(id:string, apply:()=>void) {
       await stopBridge();
       return;
     }
-    const status=desktopRuntimeStatus();
-    const profile=status.profiles.find(row=>row.id===id);
-    if(!status.available || !profile?.installed)throw new Error("This Clasped profile or a required file is unavailable.");
-    const child=proc||startBridge();
+    const entry=installations().byId.get(id);
+    if(!entry?.profile.installed)throw new Error("This Clasped profile or a required file is unavailable.");
+    const {profile,home}=entry;
+    if(proc&&bridgeHome!==home)await stopBridge();
+    const child=proc||startBridge(home);
     const next=await new Promise<Selection>((resolve,reject)=>{
       const timer=setTimeout(()=>{ child.kill(); reject(new Error("Clasped model loading timed out.")); },385000);
       waiting=data=>{
@@ -176,7 +208,7 @@ export async function changeDesktopRuntime(id:string, apply:()=>void) {
     apply();
   } catch(e) {
     chosen=old;
-    if(!old && proc)await stopBridge();
+    if(proc&&(!old||installations().byId.get(old.id)?.home!==bridgeHome))await stopBridge();
     throw e;
   } finally { waiting=undefined; busy=false; }
 }

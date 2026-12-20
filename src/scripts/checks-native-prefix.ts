@@ -7,6 +7,7 @@ import type { ChatMessage, ChatUsage, ToolSpec } from "../core/providers/types";
 
 function checkPlan(): void {
   for (const id of ["runtime.current-notebook", "runtime.design-observations", "runtime.capsule-recall",
+                    "runtime.reference-intent", "runtime.output-budget", "host.design-inspiration",
                     "contextPlan", "host.live-view", "host.context-checkpoint"]) {
     assert.equal(isCurrentRunTailSection(id), true, id);
   }

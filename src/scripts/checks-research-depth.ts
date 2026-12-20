@@ -244,6 +244,7 @@ export async function runResearchDepthCheck(check: CheckFn): Promise<void> {
   </body></html>`;
   const searched = await within(
     webSearch(galleryQuery, {
+      visualReferences: true,
       maxResults: 8,
       fetchImpl: (async (input: string | URL) => {
         const url = String(input);
@@ -322,7 +323,7 @@ export async function runResearchDepthCheck(check: CheckFn): Promise<void> {
 
   // ---- 5. THE RESEARCH BRAINS ARE SERVED (no longer orphaned) ---------------
   const designAsk = "redesign this portfolio site with awwwards-level interaction and brutalist typography";
-  const designBlock = renderResearchBlock("eager", { task: designAsk, effort: "standard" });
+  const designBlock = renderResearchBlock("eager", { task: designAsk, taskVisualNeed:"explore", effort: "standard" });
   check(
     "the design research brain reaches the served context",
     designBlock.includes("Frontend / app-design research brain") &&
@@ -511,19 +512,19 @@ export async function runResearchDepthCheck(check: CheckFn): Promise<void> {
   ].join("\n");
   check(
     "a long portfolio brief with distant clone keywords activates design research",
-    needsFrontendDesignResearch(recordedBrief, { attachmentCount: 0 }) === true &&
-      buildDesignResearchPlan(recordedBrief).active === true &&
-      formatDesignResearchPlanForPrompt(buildDesignResearchPlan(recordedBrief)).includes(
+    needsFrontendDesignResearch(recordedBrief, { attachmentCount: 0, taskVisualNeed:"explore" }) === true &&
+      buildDesignResearchPlan(recordedBrief, {taskVisualNeed:"explore"}).active === true &&
+      formatDesignResearchPlanForPrompt(buildDesignResearchPlan(recordedBrief, {taskVisualNeed:"explore"})).includes(
         "Open the strongest relevant examples with browse_page",
       ),
-    `active=${buildDesignResearchPlan(recordedBrief).active} categories=${JSON.stringify(buildDesignResearchPlan(recordedBrief).categories)}`,
+    `active=${buildDesignResearchPlan(recordedBrief, {taskVisualNeed:"explore"}).active} categories=${JSON.stringify(buildDesignResearchPlan(recordedBrief, {taskVisualNeed:"explore"}).categories)}`,
   );
   check(
     "cluster words elsewhere in a brief do not switch the design brain off",
     cloneFromProvidedSource(recordedBrief) === false &&
       cloneFromProvidedSource("recreate this screenshot as a landing page") === true &&
       cloneFromProvidedSource("clone the attached design") === true &&
-      needsFrontendDesignResearch("recreate this screenshot as a landing page", { attachmentCount: 1 }) ===
+      needsFrontendDesignResearch("recreate this screenshot as a landing page", { taskVisualNeed:"explore", attachmentCount: 1 }) ===
         false,
     JSON.stringify({
       brief: cloneFromProvidedSource(recordedBrief),

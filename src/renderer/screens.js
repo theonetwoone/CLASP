@@ -786,7 +786,7 @@ window.Screens = (() => {
       title: "Model owns craft taste, quality gates, and memory re-rank when the judge succeeds",
     },
       el("option", { value: "auto" }, "auto — model judges craft/quality/recall"),
-      el("option", { value: "on" }, "on — always use brain judges"),
+      el("option", { value: "on" }, "on — review + compare open design ideas"),
       el("option", { value: "off" }, "off — keyword / bag-of-words only"));
     const planModeInput = el("input", {
       type: "checkbox",
@@ -1720,9 +1720,11 @@ window.Screens = (() => {
       if (entry.type === "status" && progressKey) {
         node.dataset.progressKey = progressKey;
         node.classList.add("progress-row");
-        const prev = log.querySelector(`[data-progress-key="${progressKey}"]`);
+        const host = progressKey === "clasped-progress" ? runBody : log;
+        const prev = host?.querySelector(`[data-progress-key="${progressKey}"]`);
         if (prev) {
           prev.replaceWith(node);
+          if (progressKey === "clasped-progress" && node !== runBody.firstElementChild) runBody.prepend(node);
           scrollLogIfPinned(log);
           return;
         }
@@ -2703,29 +2705,43 @@ window.Screens = (() => {
     const scope = c.scope || "project";
     const approveBtn = el("button", { class: "btn primary", type: "button", disabled: status === "approved" }, "APPROVE");
     const rejectBtn = el("button", { class: "btn danger", type: "button", disabled: status === "rejected" }, "REJECT");
+    const approvalInfo=el("div",{class:"sub",role:"status","aria-live":"polite",hidden:true,
+      style:"white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.55;padding:8px 10px;border-left:3px solid currentColor"});
     approveBtn.addEventListener("click", async () => {
+      if(approveBtn.disabled)return;
+      approveBtn.disabled=rejectBtn.disabled=editBtn.disabled=deleteBtn.disabled=true;
+      approveBtn.textContent="CHECKING…";
+      approvalInfo.hidden=false;
+      approvalInfo.textContent="Checking the capsule and its evidence. A model review may take a few minutes.";
+      let accepted=false;
       try {
         const res = await rpc("memorySetStatus", { id: c.id, scope, status: "approved" });
         if (!res?.ok) {
-          const detail =
-            (res.qualityIssues || []).slice(0, 3).join(" · ") ||
-            res.probeDetail ||
-            res.error ||
-            "quality gate";
-          throw new Error(detail);
+          throw new Error([res?.error,res?.probeDetail,...(res?.qualityIssues||[])].filter(Boolean).join("\n")||"Approval could not be saved.");
         }
+        accepted=true;
+        approvalInfo.textContent=res.skillNotice||res.probeDetail||"Approval recorded.";
         notify(
-          c.kind === "skill"
+          res.skillNotice|| (res.skillPath
             ? `approved ${c.title} — also written to SKILLS${res.holographyQueued ? " · holographic delta queued" : ""}`
-            : `approved ${c.title}${res.holographyQueued ? " — holographic delta queued" : ""}`,
-          { tone: "ok", title: "Memory" },
+            : `approved ${c.title}${res.holographyQueued ? " — holographic delta queued" : ""}`),
+          { tone: res.skillNotice?"warn":"ok", title: "Memory" },
         );
         onChange();
-      } catch (err) { notify(err.message, { tone: "error", title: "Approve failed" }); }
+      } catch (err) {
+        approvalInfo.textContent=String(err.message||err);
+        notify("See the review on this capsule.", { tone:"error",title:"Approval incomplete" });
+      } finally {
+        approveBtn.disabled=accepted;
+        approveBtn.textContent=accepted?"APPROVED":"RETRY APPROVAL";
+        rejectBtn.disabled=status==="rejected";
+        editBtn.disabled=deleteBtn.disabled=false;
+      }
     });
     rejectBtn.addEventListener("click", async () => {
       try {
-        await rpc("memorySetStatus", { id: c.id, scope, status: "rejected" });
+        const result=await rpc("memorySetStatus", { id: c.id, scope, status: "rejected" });
+        if(!result?.ok)throw Error(result?.error||"Rejection was not saved.");
         notify(`rejected ${c.title}`, { tone: "warn", title: "Memory" });
         onChange();
       } catch (err) { notify(err.message, { tone: "error", title: "Reject failed" }); }
@@ -2830,6 +2846,7 @@ window.Screens = (() => {
       rail,
       el("div", { class: "action-row", style: "margin-top:8px" },
         approveBtn, rejectBtn, editBtn, deleteBtn, toGlobalBtn),
+      approvalInfo,
       editHost,
       reconstructionDisclosure(c.reconstructionReceipt),
       el("details", { class: "capsule-detail" },
@@ -3505,7 +3522,7 @@ window.Screens = (() => {
         for (const { id, scope } of items) {
           try {
             const res = await rpc("memorySetStatus", { id, scope, status: "approved" });
-            if (res?.ok) ok += 1;
+            if (res?.ok) {ok += 1;selectedIds.delete(capsuleSelectKey({id,scope}));}
             else {
               fails.push(
                 `${id}: ${(res.qualityIssues || []).slice(0, 2).join(" · ") || res.probeDetail || res.error || "quality gate"}`,
@@ -3515,11 +3532,10 @@ window.Screens = (() => {
             fails.push(`${id}: ${err.message || err}`);
           }
         }
-        selectedIds.clear();
         await refresh();
         notify(
           fails.length
-            ? `Approved ${ok}/${items.length} — ${fails.length} failed quality`
+            ? `Approved ${ok}/${items.length} — ${fails.length} still selected for review`
             : `Approved ${ok} capsule(s)`,
           { tone: fails.length ? "warn" : "ok", title: "Bulk approve" },
         );
@@ -6405,7 +6421,7 @@ window.Screens = (() => {
       id: "setupBrainJudgment",
     },
       el("option", { value: "auto" }, "auto — model judges craft / quality / recall"),
-      el("option", { value: "on" }, "on — always use brain judges"),
+      el("option", { value: "on" }, "on — review + compare open design ideas"),
       el("option", { value: "off" }, "off — keyword / bag-of-words only"));
     const setupIntentSel = el("select", {
       "aria-label": "Default intent clarify",
@@ -7939,22 +7955,23 @@ window.Screens = (() => {
             const auto = el("input", { type: "checkbox", "aria-label": "Automatically check for updates" });
             const status = el("p", { class: "sub", style: "margin:6px 0 0" }, "Checking update settings…");
             const check = el("button", { class: "btn mini", type: "button", id: "setupUpdateCheck" }, "CHECK NOW");
-            const install = el("button", { class: "btn primary mini", type: "button", id: "setupUpdateInstall", hidden: true }, "INSTALL UPDATE");
+            const install = el("button", { class: "btn primary mini", type: "button", id: "setupUpdateInstall", hidden: true }, "REVIEW UPDATE");
             const release = el("button", { class: "btn mini btn-ghost", type: "button", hidden: true }, "RELEASE NOTES");
             let info = null;
             const paint = (state) => {
               if (!state) return;
               auto.checked = state.autoCheck !== false;
-              status.textContent = state.autoCheck === false
-                ? "Automatic update checks are off. CLASP only checks when you press CHECK NOW."
-                : "CLASP checks GitHub Releases for a newer installer at startup.";
+              status.textContent = "CLASP " + state.currentVersion + (state.autoCheck === false
+                ? " · Automatic checks are off."
+                : " · Checks at startup and every four hours.");
             };
             auto.addEventListener("change", async () => {
               try { paint(await rpc("saveUpdateSettings", { autoCheck: auto.checked })); }
-              catch (error) { notify(error.message || String(error), { tone: "error", title: "UPDATES" }); }
+              catch (error) { auto.checked = !auto.checked; notify(error.message || String(error), { tone: "error", title: "UPDATES" }); }
             });
             check.addEventListener("click", async () => {
               check.disabled = true;
+              install.hidden = release.hidden = true;
               status.textContent = "Checking GitHub Releases…";
               try {
                 info = await rpc("updateCheck", { force: true });
@@ -7963,8 +7980,7 @@ window.Screens = (() => {
                   return;
                 }
                 if (info.available) {
-                  status.textContent = `CLASP ${info.latestVersion} is available (current ${info.currentVersion}). ` +
-                    "The installer updates the existing installation in place and preserves your projects and ~/.clasp data.";
+                  status.textContent = `CLASP ${info.latestVersion} is available. You have ${info.currentVersion}.`;
                   install.hidden = false;
                   release.hidden = !info.releaseUrl;
                 } else {
@@ -7978,10 +7994,8 @@ window.Screens = (() => {
             });
             install.addEventListener("click", async () => {
               install.disabled = true;
-              status.textContent = "Downloading installer… CLASP will close and restart the installer.";
               try {
-                const result = await rpc("updateDownloadAndInstall");
-                if (!result?.ok) status.textContent = result?.message || "Update could not be started.";
+                await window.ClaspUpdates.show(info);
               } catch (error) { status.textContent = error.message || String(error); }
               finally { install.disabled = false; }
             });
@@ -7993,7 +8007,7 @@ window.Screens = (() => {
             });
             return setupMore("App updates",
               el("p", { class: "sub", style: "margin:4px 0 8px" },
-                "GitHub Releases only; no telemetry. Updates use the installer so shortcuts, Start Menu, context menus, PATH and the CLI are repaired automatically."),
+                "Check GitHub Releases for new versions. You choose when to download and open Setup."),
               el("label", { class: "sub", style: "display:flex;gap:8px;align-items:center;margin-bottom:8px" }, auto, "Check for updates automatically"),
               el("div", { class: "action-row" }, check, install, release),
               status);

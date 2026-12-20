@@ -148,6 +148,8 @@ export type StreamEvent =
   | { type: "result"; result: ChatResult };
 
 export interface ChatOpts {
+  /** Local live display only. Never serialize into an inference request. */
+  claspedProgress?: import("./clasped-progress").ClaspedProgress;
   onRequestReceipt?: (receipt: ProviderRequestReceipt) => void;
   /** Local adapter only. Receives digests of the final request per attempt, never the request itself. */
   onNativePrefix?: (snapshot: import("../context/native-prefix").NativePrefixSnapshot | undefined) => void;

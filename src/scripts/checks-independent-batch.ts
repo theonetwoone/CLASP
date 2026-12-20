@@ -85,6 +85,7 @@ import { registerFinishTool } from "../core/agent/finish";
 import { loadConfig } from "../core/config";
 import { Emitter, type EngineEvent } from "../core/events";
 import { MockProvider } from "../core/providers/mock";
+import { CheckpointStore } from "../core/tools/checkpoints";
 import { registerFsTools } from "../core/tools/fs";
 import { Registry } from "../core/tools/registry";
 
@@ -576,6 +577,59 @@ export async function runIndependentBatchCheck(checkFn: CheckFn): Promise<void> 
         JSON.stringify(run.batchResults.map((row) => `${row.tool}:${row.ok ? "ok" : "no"}:${row.deferred ? "deferred" : ""}`))
       }`,
     );
+  }
+
+  // A directory may precede fresh root siblings. The reverse order and
+  // arbitrary mutations retain the original deferral covered by F.
+  const mkdir = (name: string): BatchCall => ({ name: "create_dir", arguments: { path: name } });
+  const siblings = () => [mkdir("css"), mkdir("js"), write("index.html", "test".repeat(2960))];
+  const mixed = await runBatchArm({
+    batchId: "fresh-siblings", revert: false,
+    calls: [...siblings(), { name: "finish", arguments: { summary: "probe" } }],
+  });
+  checkFn("mkdir keeps distinct fresh siblings and answers a deferred finish exactly once",
+    mixed.executedTools.join(",") === "create_dir,create_dir,write_file" &&
+      mixed.batchResults.length === 4 && mixed.deferred.length === 1 && mixed.deferred[0].tool === "finish",
+    JSON.stringify(mixed.deferred));
+  const legacy = await runBatchArm({ batchId: "fresh-siblings-revert", revert: true, calls: siblings() });
+  checkFn("the independent batch revert switch also disables fresh sibling creation",
+    legacy.executedTools.join(",") === "create_dir" && legacy.deferred.length === 2, JSON.stringify(legacy.deferred));
+  const conflicts = await runBatchArm({
+    batchId: "fresh-siblings-conflicts", revert: false,
+    seedFiles: [{ path: "index.html", body: "already here" }],
+    calls: [...siblings(), mkdir("CSS"), mkdir("css/inside"),
+      { name: "write_file", arguments: { path: "replace.txt", mode: "replace", content: "stop" } }],
+  });
+  checkFn("existing targets, case aliases, nested directories and replacements still defer",
+    conflicts.executedTools.join(",") === "create_dir,create_dir" && conflicts.deferred.length === 4,
+    JSON.stringify(conflicts.deferred));
+
+  // A concurrent creator wins between the earlier absence check and open.
+  // The failed exclusive claim must never cause rollback to delete their file.
+  const parent = path.resolve(os.tmpdir());
+  const temp = fs.mkdtempSync(path.join(parent, "clasp-indep-race-"));
+  try {
+    const store = new CheckpointStore(temp);
+    const own = path.join(temp, "ours.txt"), other = path.join(temp, "other.txt");
+    store.createExclusive("race", own, "ours");
+    fs.writeFileSync(other, "theirs");
+    let refused = false;
+    try { store.createExclusive("race", other, "ours"); }
+    catch (e) { refused = (e as NodeJS.ErrnoException).code === "EEXIST"; }
+    const restored = new CheckpointStore(temp).restore("race");
+    checkFn("an exclusive-create collision leaves the other writer's file outside rollback",
+      refused && restored.join(",") === "ours.txt" && !fs.existsSync(own) &&
+      fs.existsSync(other) && fs.readFileSync(other, "utf8") === "theirs", JSON.stringify(restored));
+    fs.mkdirSync(path.join(temp, ".clasp", "checkpoints", "blocked", "journal.json"), { recursive: true });
+    let failed = false;
+    try { store.createExclusive("blocked", own, "not journaled"); }
+    catch { failed = true; }
+    checkFn("a failed journal publication releases the uncommitted reservation",
+      failed && !fs.existsSync(own) && fs.readFileSync(other, "utf8") === "theirs");
+  } finally {
+    if (path.dirname(temp) === parent && path.basename(temp).startsWith("clasp-indep-race-")) {
+      fs.rmSync(temp, { recursive: true, force: true });
+    }
   }
 
   // ── G: a mixed batch — the independent mutation runs AND the later observation runs ──────────

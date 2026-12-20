@@ -18,7 +18,7 @@ import {
   isRemoteSkillSource,
   normalizeSkillImportSource,
 } from "../context/skill-source";
-import { findSkill, forgetSkill, loadSkill, readSkillReference, saveSkill, skillRoots } from "../context/skills";
+import { findSkill, listSkills, renderSkillIndex, forgetSkill, loadSkill, readSkillReference, saveSkill, skillRoots } from "../context/skills";
 import {
   foldDeprecatedContext,
   newCapsuleId,
@@ -63,12 +63,16 @@ export function registerSkillTools(
     parameters: {
       type: "object",
       properties: {
-        name: { type: "string", description: "skill name from the ## SKILLS index" },
+        name: { type: "string", description: "exact skill name, or * to list available procedures" },
         reference: { type: "string", minLength: 1, description: "optional: exact reference path listed by skill_load" },
       },
       required: ["name"],
     },
     handler: async (args, ctx): Promise<ToolResult> => {
+      if (str(args.name) === "*" && args.reference === undefined) {
+        const skills = listSkills(skillRoots(ctx.root));
+        return {ok:true, output:renderSkillIndex(skills) || "No skills available.", data:{count:skills.length}};
+      }
       const summary = findSkill(skillRoots(ctx.root), str(args.name));
       if (!summary) {
         return { ok: false, output: "", error: `no skill named "${str(args.name)}" in project, global, or built-in skills` };

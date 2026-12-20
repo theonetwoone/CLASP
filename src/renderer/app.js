@@ -275,17 +275,44 @@
     if (top) top.title = label;
   }
 
-  function setMeters({ tokens, contextUsed, contextWindow } = {}) {
-    if (tokens) {
-      runTokens = tokens.total ?? runTokens;
-      $("#frun").textContent = fmt(runTokens);
+  // Session totals are settled once, on result. The current request is a
+  // replacement snapshot, so repeated progress messages never accumulate.
+  const tokenCount = n => Number(n).toLocaleString("en-US");
+  function resetRunMeters() {
+    runTokens = 0;
+    $("#frun").textContent = "—";
+    $("#ftokens").textContent = sessionTokens ? tokenCount(sessionTokens) : "—";
+    $("#ftps").textContent = "—";
+    $("#fspeed").title = "Waiting for measured output tokens";
+    $("#fcost").textContent = "—";
+  }
+  function setMeters({ tokens, contextUsed, contextWindow, claspedStats: stats } = {}) {
+    const total = stats?.runTotal ?? tokens?.total;
+    if (Number.isSafeInteger(total) && total >= 0) {
+      runTokens = total;
+      $("#frun").textContent = runTokens ? tokenCount(runTokens) : "—";
+    }
+    if (stats) {
+      const rate = stats.decodeTps;
+      const measured = Number.isFinite(rate) && rate > 0;
+      const delivered = stats.source === "stream";
+      $("#ftps").textContent = measured ? (delivered ? "~" : "") + rate.toFixed(1) : "—";
+      const what = delivered ? "Delivered after first output" : "Worker decode after first token";
+      const timing = Number.isFinite(stats.firstMs) ? " · First output " + (stats.firstMs / 1000).toFixed(2) + "s" : "";
+      $("#fspeed").title = (measured ? (stats.finished ? "Last response · " : "Live · ") + what : stats.phase) +
+        " · " + fmt(stats.prompt || 0) + " in · " + fmt(stats.completion || 0) + " out" + timing +
+        (stats.cached ? " · " + fmt(stats.cached) + " cached" : "") +
+        (stats.draft ? " · Draft acceptance " + Math.round(100 * stats.accepted / stats.draft) + "%" : "");
+      $("#fcost").textContent = "LOCAL";
     }
     if (contextWindow > 0) {
       const pct = Math.min(100, Math.round((contextUsed / contextWindow) * 100));
       $("#fctx").textContent = `${pct}%`;
       paintContextDots(pct, { used: contextUsed, window: contextWindow });
     }
-    $("#ftokens").textContent = fmt(sessionTokens);
+    const session = sessionTokens + runTokens;
+    const value = session ? tokenCount(session) : "—";
+    if ($("#ftokens").textContent !== value) $("#ftokens").textContent = value;
   }
 
   async function openContextCapsule() {
@@ -590,6 +617,19 @@
 
     const pushEntry = (entry) => {
       if (!entry || typeof entry !== "object") return;
+      // The IDE and chat both display one current inference status. Keep just
+      // that entry on replay so a long decode cannot evict useful history.
+      if (entry.type === "status" && entry.progressKey === "clasped-progress") {
+        const previous = entries.findLastIndex(e => e.type === "run" || e.progressKey === entry.progressKey);
+        if (previous >= 0 && entries[previous].progressKey === entry.progressKey) {
+          const old = entries[previous];
+          entry.__payloadChars = entryPayloadCharsOf(entry);
+          entryPayloadChars += entry.__payloadChars - (old.__payloadChars || entryPayloadCharsOf(old));
+          entries[previous] = entry;
+          for (const cb of entrySubs) cb(entry);
+          return;
+        }
+      }
       entry.__payloadChars = entryPayloadCharsOf(entry);
       entries.push(entry);
       entryPayloadChars += entry.__payloadChars;
@@ -643,7 +683,7 @@
       entryPayloadChars = 0;
       delivery = null;
       hydratedFromSession = false;
-      runTokens = 0;
+      resetRunMeters();
       resetReasoning();
       resetStage();
       const msg = hint
@@ -955,8 +995,8 @@
         scoutUi = null;
         runBudgetIters = 0;
         runProgress = { mode: "idle", pct: 0, label: "idle" };
-        runTokens = 0;
         sessionTokens = 0;
+        resetRunMeters();
         resetReasoning();
         // A NEW session starts with an empty ask box: the previous session's draft is not this one's.
         this.clearComposeDraft();
@@ -978,6 +1018,7 @@
         switch (event.type) {
           case "run":
             clearWarmingTimer();
+            resetRunMeters();
             running = true;
             runPhase = "running";
             delivery = null;
@@ -1195,8 +1236,10 @@
               reasoning: d.reasoning,
             });
             const total = (d.usage?.prompt || 0) + (d.usage?.completion || 0);
-            sessionTokens += total;
-            setMeters({});
+            setMeters({ tokens: { total: total || runTokens } });
+            sessionTokens += runTokens;
+            // Keep the last reading on screen until a new run begins.
+            runTokens = 0;
             const okDone = d.stopReason === "finished";
             const degraded = d.stopReason === "budget" || d.stopReason === "incomplete";
             setStage(okDone ? "success" : (degraded ? "degraded" : "error"),
@@ -2165,9 +2208,9 @@
         if (chip) {
           chip.hidden = false;
           chip.textContent = `UPDATE v${info.latestVersion}`;
-          chip.title = `CLASP ${info.latestVersion} is available (current ${info.currentVersion}). Click to download and update.`;
+          chip.title = `Review CLASP ${info.latestVersion}. You have ${info.currentVersion}.`;
         }
-        if (manual || !alreadyShown) notify(`CLASP ${info.latestVersion} is available. Click UPDATE to install it.`, {
+        if (manual || !alreadyShown) notify(`CLASP ${info.latestVersion} is available. Select Update to see what’s new.`, {
           tone: "warn",
           title: "UPDATE AVAILABLE",
           timeout: 9000,
@@ -2193,30 +2236,12 @@
       await refreshUpdateNotice({ manual: true });
       return;
     }
-    const ok = window.confirm(
-      `Download and install CLASP ${updateInfo.latestVersion}?\n\n` +
-      "Save your open work first. CLASP will verify the downloaded installer, close, and open Setup. " +
-      "Setup keeps your projects, settings, and local models.",
-    );
-    if (!ok) return;
     updateBusy = true;
-    const chip = $("#updateChip");
-    if (chip) { chip.disabled = true; chip.textContent = "UPDATING…"; }
-    notify("Downloading the CLASP installer…", { tone: "warn", title: "UPDATES", timeout: 6000 });
     try {
-      const result = await rpc("updateDownloadAndInstall");
-      if (result?.ok) {
-        notify(result.message || "Installer launched", { tone: "ok", title: "UPDATES" });
-        if (chip) chip.textContent = "INSTALLER STARTED";
-      } else {
-        notify(result?.message || "Update could not be started", { tone: "error", title: "UPDATES" });
-      }
+      await window.ClaspUpdates.show(updateInfo);
     } catch (error) {
       notify(error?.message || String(error), { tone: "error", title: "UPDATES" });
-    } finally {
-      updateBusy = false;
-      if (chip) { chip.disabled = false; chip.textContent = `UPDATE v${updateInfo?.latestVersion || ""}`; }
-    }
+    } finally { updateBusy = false; }
   }
 
   window.addEventListener("DOMContentLoaded", () => {

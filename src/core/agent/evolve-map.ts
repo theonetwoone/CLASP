@@ -9,6 +9,7 @@ export function renderEvolveOrientation(opts: {
   workdir: string;
   installRoot: string;
   workdirIsInstall: boolean;
+  sourcePresent?: boolean;
   /** Live tool names exposed on this turn's schema (host-supplied, not a wish list). */
   tools?: string[];
   /** Absolute paths worth knowing without a tool call. */
@@ -23,13 +24,17 @@ export function renderEvolveOrientation(opts: {
     "## EVOLVE MODE (host map — inspect freely; implement only after user approval)",
     `Install / running CLASP: ${install}`,
     `This run's workdir: ${workdir}` +
-      (opts.workdirIsInstall
+      (opts.sourcePresent === false
+        ? " (no desktop source tree found in the install. Distinguish workspace changes and saved skills from changes to the running application.)"
+        : opts.workdirIsInstall
         ? " (same as install — workspace writes to src/core, src/main, src/renderer, and dist are blocked; use self_propose + self_apply + self_build)"
         : " (ordinary workspace tools stay here; harness source is the install tree)"),
     `Project store: ${opts.projectStore || `${workdir}/.clasp`} — runs, evidence, incidents, improvements, plans, this project's skills`,
     `Global store: ${opts.globalStore || "~/.clasp"} — global skills, config, model profiles, integrator state`,
     `Build provenance: ${opts.provenancePath || `${install}/dist/build-provenance.json`} (compile-generated; the parity check for self_validate)`,
-    ...(live.length ? [`Live tools on this turn's schema: ${live.join(", ")}`] : []),
+    ...(opts.sourcePresent === false ? ["Core patching and compilation require a writable source build with the toolchain. Treat the subsystem paths below as source references."] : []),
+    ...(live.length ? [`Initial exposed tools: ${live.join(", ")}`] : []),
+    "Check the current tool schema before calling a tool. This directory also describes tools that can be absent or deferred.",
     "",
     "WHAT EACH TOOL IS FOR (this mode)",
     "- self_inspect(section) — registered facts: summary, build/runtime, capabilities, tools, prompts, integrations, gates, implementation, schemas, rpc, incidents, contributions, subsystems, paths. Facts, not demonstrated ability.",
@@ -58,9 +63,8 @@ export function renderEvolveOrientation(opts: {
     "- Skills: src/core/tools/skills.ts, src/core/context/skills.ts — skill_load / skill_save / skill_import / skill_forget",
     "- MCP: src/core/mcp/register-tools.ts — mcp_list, mcp_resource, mcp_propose, mcp_install (approval), plus any mcp_* server tools on this schema",
     "",
-    "First insertion for DeepSeek-shaped memory (do not invent a second memory stack): retrieval-service.ts already has a cheap lexical pool then semantic fusion with persisted index-pool and serve receipts. Capsule bands B0–E are the latent/exact split. Shared prompt CORE is the always-on expert; ranked capsules are routed. Next honest work is typed routing telemetry and coverage receipts in those files — not a parallel harness.",
-    "",
-    "Skills and MCP: they are on the live schema this turn. Built-in skills ship with the harness, so empty ## SKILLS means no skill root was readable this turn — not that none exist. skill_load when the index matches; skill_save a reusable procedure (global:true for harness-level). mcp_list before calling a server tool. Creating a skill asks the user to approve, so it becomes visible.",
+    "Built-in skills ship with the harness. If the index was requested, empty ## SKILLS means no skill root was readable this turn — not that none exist. Some tasks defer the index.",
+    "Report skill files, pending capsules, approvals and tested reuse separately. A proposal alone cannot establish integration. Confirm an MCP connection independently of registration.",
   ].join("\n");
 }
 

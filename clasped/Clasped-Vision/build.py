@@ -44,7 +44,10 @@ for name in ['indexer','kv_append','qk_norm_rope']:
     found=list((src/'rope').rglob(name+'.cu.obj'))
     if len(found)!=1:raise RuntimeError('No unique patched object for '+name)
     objs.insert(0,found[0])
-if burst_mode:objs.insert(0,out/'state.obj')
+if burst_mode:
+    run('cl',*flags,*['/D'+s for s in defines],*['/I'+str(p) for p in includes],'/I'+str(q/'third_party/cpp-httplib'),'/c','progress_http.cpp')
+    objs.insert(0,out/'state.obj')
+    objs.insert(0,out/'progress_http.obj')
 run('link','/NOLOGO','/DLL','/MACHINE:X64','/INCREMENTAL:NO','/OUT:clasp-vision.dll','engine.obj','runtime.obj','weights.obj',
     *objs,'/LIBPATH:'+str(cu/'lib/x64'),*('cublasLt.lib cudadevrt.lib cudart.lib kernel32.lib user32.lib gdi32.lib '
     'winspool.lib shell32.lib ole32.lib oleaut32.lib uuid.lib comdlg32.lib advapi32.lib').split())

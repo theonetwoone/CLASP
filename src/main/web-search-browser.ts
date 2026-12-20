@@ -1,8 +1,7 @@
-// Local Chromium SERP — navigate DuckDuckGo / Bing in a hidden Electron
-// BrowserWindow and return HTML for parsing. No API keys; real browser
-// fingerprint (far less CAPTCHA than bare fetch).
-
-import { BrowserWindow } from "electron";
+// Public search results and curated listings use isolated Chromium windows.
+import { type Session } from "electron";
+import { researchWindow } from "./research-window";
+import { GALLERY_SOURCES } from "../core/research/gallery-candidates";
 
 export type BrowserSearchEngine = "duckduckgo" | "bing";
 
@@ -22,8 +21,7 @@ function searchUrl(engine: BrowserSearchEngine, query: string): string {
       new URLSearchParams({ q, setLang: "en" }).toString()
     );
   }
-  // html.duckduckgo.com is the scrape-friendly SERP; Chromium still loads it
-  // with a real browser TLS/JA3 fingerprint.
+  // Lightweight HTML search surface.
   return (
     "https://html.duckduckgo.com/html/?" +
     new URLSearchParams({ q }).toString()
@@ -74,23 +72,10 @@ export async function webSearchBrowserElectron(opts: {
   const engine = opts.engine ?? "duckduckgo";
   const loadUrl = searchUrl(engine, q);
 
-  const win = new BrowserWindow({
-    width: 1280,
-    height: 900,
-    show: false,
-    webPreferences: {
-      sandbox: true,
-      contextIsolation: true,
-      nodeIntegration: false,
-    },
-  });
+  const win = researchWindow("search", {width:1280, height:900, show:false}, restrictPermissions);
 
   try {
-    await win.loadURL(loadUrl, {
-      httpReferrer: "https://www.google.com/",
-      userAgent:
-        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/121.0.0.0 Safari/537.36",
-    }).catch((error: unknown) => {
+    await win.loadURL(loadUrl).catch((error: unknown) => {
       // Rethrown with the engine and the failure kind named, so the chain's note is diagnosable.
       throw browserNavigationFailure(engine, loadUrl, error);
     });
@@ -122,3 +107,59 @@ export async function webSearchBrowserElectron(opts: {
     if (!win.isDestroyed()) win.destroy();
   }
 }
+
+// Normal Chromium navigation for curated listing pages. Its session is separate
+// from the user's browser, workspace preview and search results. The gallery
+// reader cannot navigate to a candidate. That still requires a browse tool call.
+function restrictPermissions(guest: Session) {
+  guest.setPermissionRequestHandler((_contents, _permission, answer) => answer(false));
+  guest.setPermissionCheckHandler(() => false);
+  guest.on("will-download", event => event.preventDefault());
+}
+
+function gallerySession(guest: Session) {
+  restrictPermissions(guest);
+  guest.webRequest.onBeforeRequest((request, answer) => {
+    const { resourceType: kind, url } = request;
+    const skip = kind === "mainFrame" ? !GALLERY_SOURCES.some(source => source.url === url) :
+      kind === "subFrame" || kind === "media" || kind === "image" || kind === "font" || !url.startsWith("https://");
+    answer({ cancel: skip });
+  });
+}
+webSearchBrowserElectron.readGallery = async function readGallery(url: string, signal?: AbortSignal): Promise<Response> {
+  if (!GALLERY_SOURCES.some(source => source.url === url)) throw new Error("Unregistered gallery");
+  signal?.throwIfAborted();
+  const win = researchWindow("gallery", {
+    show: false, width: 1280, height: 900, skipTaskbar: true,
+  }, gallerySession);
+  const web = win.webContents;
+  const close = () => { if (!win.isDestroyed()) win.destroy(); };
+  let status = 0;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    web.setWindowOpenHandler(() => ({action: "deny"}));
+    web.on("will-navigate", event => event.preventDefault());
+    web.on("will-redirect", event => event.preventDefault());
+    web.on("did-navigate", (_event, target, code) => { if (target === url) status = code; });
+    signal?.addEventListener("abort", close, {once:true});
+    const read = async () => {
+      await win.loadURL(url);
+      if (web.getURL() !== url || status < 200 || status > 599) throw new Error("Unverified listing");
+      if (status !== 200) return new Response(null, {status});
+      await new Promise(resolve => setTimeout(resolve, 600));
+      signal?.throwIfAborted();
+      if (web.getURL() !== url) throw new Error("Listing moved");
+      const html = await web.executeJavaScriptInIsolatedWorld(421, [{
+        code: "document.documentElement.outerHTML.slice(0, 6000000)",
+      }]);
+      return new Response(String(html));
+    };
+    return await Promise.race([read(), new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error("Gallery load timeout")), 9500);
+    })]);
+  } finally {
+    if (timer) clearTimeout(timer);
+    signal?.removeEventListener("abort", close);
+    close();
+  }
+};

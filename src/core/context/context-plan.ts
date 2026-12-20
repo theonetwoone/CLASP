@@ -106,6 +106,7 @@ export const CONTEXT_BLOCK_KEYS: Record<string, ContextBlockKeySpec> = {
   "runtime.ingest-notebook": { half: "micro", reusable: false },
   /** Capsule bodies peeled for this turn (the fine detail behind the macro index). */
   memoryDetail: { half: "micro", reusable: true },
+  deferredExamples: { half: "micro", reusable: false },
   /** Research capsules peeled for this turn. */
   researchMemory: { half: "micro", reusable: true },
   /** Prior-run pointers and repeat-task history. */
@@ -132,6 +133,7 @@ export const CONTEXT_BLOCK_KEYS: Record<string, ContextBlockKeySpec> = {
   "progress-reflection.core": { half: "micro", reusable: false },
   /** Standing notes the user pinned. */
   stickyNotes: { half: "micro", reusable: false },
+  modelHandoff: { half: "micro", reusable: false },
   /** Delegation/package rules for a delegated child. */
   "delegation.package": { half: "micro", required: true, reusable: true },
   plan: { half: "micro", reusable: true },
@@ -435,6 +437,9 @@ export function planKeyForSectionId(id: string): string {
  */
 export function isCurrentRunTailSection(id: string): boolean {
   return id === "runtime.current-notebook" || id === "runtime.design-observations" || id === "runtime.design-methods" ||
+    id === "runtime.reference-intent" || id === "runtime.output-budget" || id === "host.design-inspiration" ||
+    id === "runtime.discovery-question" || id === "runtime.design-discovery-links" ||
+    id === "runtime.visual-research-gap" || id === "runtime.design-direction" ||
     id === "runtime.capsule-recall" || id === "runtime.visual-comparison" || id === "contextPlan" ||
     id === "runtime.reference-comparison" || id === "host.local-step-budget" ||
     id === "host.live-view" || id === "host.context-checkpoint";

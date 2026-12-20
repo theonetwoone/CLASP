@@ -105,9 +105,9 @@ export async function runCraftVerdictCheck(
             {
               name: "write_file",
               arguments: {
-                path: "src/tide.ts",
+                path: "src/tide.tsx",
                 mode: "create",
-                content: "export const tideFor = (station: string, hour: number): number => hour * 0.5;\n",
+                content: "export const Tide = () => <h1>Station readings</h1>;\n",
               },
             },
           ],
@@ -137,7 +137,8 @@ export async function runCraftVerdictCheck(
     for (const kind of ["pass", "fail", "unavailable", "noop"] as const) {
       const projectRoot = fs.mkdtempSync(path.join(os.tmpdir(), `clasp-craft-${kind}-`));
       try {
-        // The fixture writes `src/tide.ts`, so the directory must exist — a `mode: "create"` write
+        // The fixture writes a UI source file. A plain .ts helper has no visual surface.
+        // The directory must exist — a `mode: "create"` write
         // does not create parents, and a silent write failure here would make every check below
         // measure a missing directory instead of the craft verdict.
         fs.mkdirSync(path.join(projectRoot, "src"), { recursive: true });
@@ -165,7 +166,7 @@ export async function runCraftVerdictCheck(
           task:
             kind === "noop"
               ? "Answer with one sentence; do not change the project."
-              : "Add a small tideFor() helper to src/tide.ts.",
+              : "Add a small Tide component to src/tide.tsx.",
           projectRoot,
           provider,
           registry,

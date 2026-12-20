@@ -371,7 +371,7 @@ export function registerBrowseTools(
             // are the difference between judging a page and judging its top.
             (s.fullPage
               ? ` — full document (measured height ${s.documentHeight ?? s.height}px${s.truncated ? ", capped: the frame stops above the document bottom" : ""})`
-              : " — above the fold only"),
+              : s.note ? ` — ${s.note}` : " — viewport only"),
         );
         const outline = String(page.outline || "").trim();
         const designProbe = String(page.designProbe || "").trim();
