@@ -1,10 +1,11 @@
-# Building and releasing CLASP 0.4.5
+# Building and releasing CLASP 0.4.7
 
 This guide covers the Windows x64 desktop installer and the optional Clasped ZIP. See [installation and upgrade notes](../RELEASE.md) for the user workflow. Publication instructions are for authorized release maintainers under the [project license](../LICENSE).
 
 ## Desktop requirements
 
 - Windows 10 or 11 x64, Windows PowerShell, Git, npm and Node.js 22.3 or later. Use a supported Node release that satisfies the lockfile. The offline blind review script uses the built-in CRC32 implementation.
+- The .NET 10 SDK and Windows x64 runtime packs for CLASP Link. With an empty NuGet cache, run `./phone-link/Publish.ps1 -AllowNuGet` once in PowerShell before building offline.
 - The x64 .NET Framework C# compiler, WPF and UI Automation assemblies. The helper build looks for `%WINDIR%\Microsoft.NET\Framework64\v4.0.30319\csc.exe`. It reports missing prerequisites without installing them.
 - A clean, writable Git checkout with its `.git` metadata. The Clasped packer collects tracked source paths with `git ls-files`. Use a short path outside the installation and personal workspaces. GitHub’s generated source archives omit the metadata.
 - For packaging, Python 3.12 x64 with the Windows launcher (`py.exe -3.12`), pip and venv. The packaged desktop app supplies Python to end users.
@@ -46,7 +47,7 @@ npm run dist
 Get-ChildItem -LiteralPath .\release
 ```
 
-Expect `release\CLASP Setup 0.4.5.exe`, an accompanying blockmap where generated and `release\win-unpacked\CLASP.exe`. Verify that `release\win-unpacked\resources\clasped-runtime.zip` matches the desktop bundle digest. The installer includes this kit. The standalone ZIP below has a different layout and its own launcher.
+Expect `release\CLASP Setup 0.4.7.exe`, an accompanying blockmap where generated and `release\win-unpacked\CLASP.exe`. Verify that `release\win-unpacked\resources\clasped-runtime.zip` matches the desktop bundle digest. The installer includes this kit. The standalone ZIP below has a different layout and its own launcher.
 
 ## Test the tagged inputs
 
@@ -108,7 +109,7 @@ Reuse the same native workers as the desktop installer. From the repository root
 
 ```powershell
 $worker = if ($env:CLASPED_WORKER_ROOT) { $env:CLASPED_WORKER_ROOT } else { (Resolve-Path .\clasped).Path }
-py.exe -3.12 -I -B .\clasped\package_runtime.py $worker .\release\Clasped-0.4.5-windows-x64.zip
+py.exe -3.12 -I -B .\clasped\package_runtime.py $worker .\release\Clasped-0.4.7-windows-x64.zip
 if ($LASTEXITCODE -ne 0) { throw 'Standalone archive failed' }
 ```
 
@@ -120,19 +121,19 @@ Exclude `profiles.json`, the `.configured` marker, virtual environments, compile
 
 ## Publish the GitHub release
 
-Use the repository’s reviewed release commit and the tag **`v0.4.5`**. Confirm that `package.json`, the lockfile, the changelog heading, the installer metadata and the runtime setup agree. Exclude local paths, private prompts, credentials, workspaces, compiled outputs, models and installer binaries from the source commit.
+Use the repository’s reviewed release commit and the tag **`v0.4.7`**. Confirm that `package.json`, the lockfile, the changelog heading, the installer metadata and the runtime setup agree. Exclude local paths, private prompts, credentials, workspaces, compiled outputs, models and installer binaries from the source commit.
 
 Prepare a draft release in [the CLASP repository](https://github.com/theonetwoone/CLASP/releases). Copy the installer under its exact public name and inspect the checksums in a clean release staging directory. In this example the runtime ZIP is already staged under `release` and PowerShell is back at the repository root.
 
 ```powershell
-Copy-Item -LiteralPath '.\release\CLASP Setup 0.4.5.exe' -Destination '.\release\CLASP.Setup.0.4.5.exe'
-$assets = @('.\release\CLASP.Setup.0.4.5.exe', '.\release\Clasped-0.4.5-windows-x64.zip')
+Copy-Item -LiteralPath '.\release\CLASP Setup 0.4.7.exe' -Destination '.\release\CLASP.Setup.0.4.7.exe'
+$assets = @('.\release\CLASP.Setup.0.4.7.exe', '.\release\Clasped-0.4.7-windows-x64.zip')
 Get-FileHash -LiteralPath $assets -Algorithm SHA256 |
   ForEach-Object { $_.Hash.ToLowerInvariant() + '  ' + [IO.Path]::GetFileName($_.Path) } |
   Set-Content -LiteralPath .\release\SHA256SUMS.txt -Encoding ASCII
 ```
 
-Attach both packages and `SHA256SUMS.txt` to the release. Summarize the changes since the prior public tag using [RELEASE.md](../RELEASE.md) and [CHANGELOG.md](../CHANGELOG.md). The updater expects the exact name `CLASP.Setup.0.4.5.exe`, the matching tag in its GitHub download URL, a positive size up to 1 GiB and GitHub’s SHA-256 asset digest. A separate checksum file alone cannot satisfy that check.
+Attach both packages and `SHA256SUMS.txt` to the release. Summarize the changes since the prior public tag using [RELEASE.md](../RELEASE.md) and [CHANGELOG.md](../CHANGELOG.md). The updater expects the exact name `CLASP.Setup.0.4.7.exe`, the matching tag in its GitHub download URL, a positive size up to 1 GiB and GitHub’s SHA-256 asset digest. A separate checksum file alone cannot satisfy that check.
 
 Compare uploaded sizes and digests against the local artifacts. Publish the release as a stable release after the checks pass. Confirm that GitHub exposes it through the latest-release endpoint and test update discovery from an older installed build. Keep the release assets separate from GitHub’s generated source archives.
 

@@ -1,5 +1,57 @@
 /* Shared between the chat header and IDE status bar. The model overlay
    sits below approval dialogs, notifications and file selection prompts. */
+.phone-link {display:inline-flex; align-items:center; justify-content:center; gap:7px; white-space:nowrap}
+.phone-link svg {
+  width:19px; height:19px; fill:none; stroke:currentColor; stroke-width:1.9;
+  stroke-linecap:round; stroke-linejoin:round; overflow:visible;
+}
+.phone-link[aria-busy] {cursor:progress; opacity:.65}
+#topbar .topbar-models {flex:none}
+#topbar .phone-link {flex:none; padding:4px 7px; min-width:36px; min-height:34px}
+#topbar .phone-link:focus-visible {outline:2px solid var(--acid); outline-offset:2px}
+#topbar #provider[data-engine="clasped"] ~ .phone-link:not(:hover) {background:var(--acid)}
+
+/* Preserve the phone and model controls even when a long project name,
+   an available update or the IDE controls compete for space. */
+#topbar:has(.phone-link) {
+  grid-template-columns:auto minmax(205px,1.3fr) minmax(128px,1fr) auto auto auto;
+}
+#topbar .model-cell:has(.phone-link) {
+  container:model-controls / inline-size; gap:5px; padding-inline:10px;
+}
+#topbar .model-cell:has(.phone-link) #provider {flex:1}
+@container model-controls (max-width:450px) {
+  #topbar .phone-link span {display:none}
+}
+@container model-controls (max-width:390px) {
+  #topbar .model-cell .meta-label {display:none}
+}
+@media (max-width:1500px) {
+  #topbar:has(.phone-link) .brand small {display:none}
+}
+@media (max-width:1320px) {
+  #topbar:has(.phone-link) {grid-template-columns:auto minmax(175px,1.3fr) minmax(128px,1fr) auto auto}
+}
+@media (max-width:1060px) {
+  #topbar:has(.phone-link) {grid-template-columns:auto minmax(165px,1.3fr) minmax(84px,1fr) auto auto}
+  #topbar:has(.phone-link) .path-cell .meta-label {display:none}
+  #topbar:has(.phone-link) .stop-cell {padding-inline:6px; gap:4px}
+  #topbar:has(.phone-link) .stop-cell button.btn {padding-inline:6px; margin-inline:0}
+  #topbar:has(.phone-link):has(#updateChip:not([hidden]), #clasp-classic-llama-stop:not([hidden])) .brand {display:none}
+}
+@media (max-width:900px) {
+  #topbar:has(.phone-link) {grid-template-columns:auto minmax(145px,1fr) auto auto}
+  #topbar .model-cell:has(.phone-link) {display:flex}
+}
+@media (max-width:780px) {
+  #topbar:has(.phone-link) .brand {display:none}
+  #topbar:has(.phone-link) .win-btn {width:34px; min-width:34px}
+}
+@media (max-width:670px) {
+  #topbar:has(.phone-link) {grid-template-columns: minmax(48px,1fr) auto auto}
+  #topbar:has(.phone-link) .brand-lockup, #topbar:has(.phone-link) #provider, #topbar:has(.phone-link) .topbar-models {display:none}
+  #topbar .model-cell:has(.phone-link) {padding-inline:5px}
+}
 .mm-overlay {
   position:fixed; inset:0; z-index:850; display:grid; place-items:center;
   padding:clamp(12px,3vw,42px); background:rgb(8 10 8 / .78);

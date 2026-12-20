@@ -2,6 +2,16 @@
 
 All notable changes to CLASP are recorded here.
 
+## [0.4.7] — Windows x64
+
+- **Install & restart** keeps a progress window open while CLASP exits. The updater verifies the download, checks the installed version and waits for the new window. If installation fails, it explains what happened and offers a recovery folder.
+- **Phone pairing** is beside Models in Chat and IDE. [CLASP Link 1.2](docs/PHONE-LINK.md) lets you share a running model or a selected folder. You choose the network and approve the device. Compatible sessions last until you disconnect, stop sharing or close Link. Pairing codes still expire after five minutes.
+- **Clasped** keeps a model available during a paired session. The standalone ZIP includes the same updated connection support.
+
+**Upgrading from an older build?** The update starts with the helper you already have. If CLASP closed without reopening, run the 0.4.7 installer from [Releases](https://github.com/theonetwoone/CLASP/releases/tag/v0.4.7) once, using your existing account and installation folder. Close CLASP and CLASP Link first. The new helper handles subsequent updates.
+
+0.4.6 was an internal Windows build.
+
 ## [0.4.5] — Windows x64
 
 - Windows Setup now includes Clasped, a private Python interpreter and the controller dependencies. Choose a checkpoint in Models to install its engine dependencies and either verify existing files or download that package. Abliterated v3 shares weights across its two input modes.

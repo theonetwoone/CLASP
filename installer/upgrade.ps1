@@ -33,7 +33,7 @@ function Assert-NormalPath([string]$Name) {
 }
 function Assert-PayloadName([string]$Name) {
     # Never use a path from an existing receipt as authority to delete user data.
-    if ($Name -notmatch '^(CLASP\.exe|Uninstall CLASP\.exe|uninstallerIcon\.ico|chrome_(100|200)_percent\.pak|icudtl\.dat|LICENSE\.electron\.txt|LICENSES\.chromium\.html|resources\.pak|snapshot_blob\.bin|v8_context_snapshot\.bin|vk_swiftshader_icd\.json|(d3dcompiler_47|ffmpeg|libEGL|libGLESv2|vk_swiftshader|vulkan-1)\.dll|locales\\[\w-]+\.pak|resources\\(app\.asar|clasped-runtime\.zip|app-update\.yml|clasp(-cli)?\.cmd|elevate\.exe|design-dna\\[\w-]+\.(json|cjs|js)))\z') {
+    if ($Name -notmatch '^(CLASP\.exe|Uninstall CLASP\.exe|uninstallerIcon\.ico|chrome_(100|200)_percent\.pak|icudtl\.dat|LICENSE\.electron\.txt|LICENSES\.chromium\.html|resources\.pak|snapshot_blob\.bin|v8_context_snapshot\.bin|vk_swiftshader_icd\.json|(d3dcompiler_47|ffmpeg|libEGL|libGLESv2|vk_swiftshader|vulkan-1)\.dll|locales\\[\w-]+\.pak|resources\\(app\.asar|clasped-runtime\.zip|CLASP-Link\.exe|CLASP-Link-Notices\.txt|clasp-mobile-link\.py|app-update\.yml|clasp(-cli)?\.cmd|elevate\.exe|design-dna\\[\w-]+\.(json|cjs|js)))\z') {
         throw "Unexpected application file: $Name"
     }
 }
@@ -182,7 +182,7 @@ Assert-NormalPath $sourceDir
 Assert-NormalPath $backup
 if ($sourceDir -eq $root -or $sourceDir.StartsWith("$root\",[StringComparison]::OrdinalIgnoreCase) -or
     $root.StartsWith("$sourceDir\",[StringComparison]::OrdinalIgnoreCase)) { throw 'Overlapping installer paths.' }
-foreach ($name in 'CLASP.exe','resources\app.asar','resources\clasped-runtime.zip','resources\clasp-cli.cmd','Uninstall CLASP.exe') {
+foreach ($name in 'CLASP.exe','resources\app.asar','resources\clasped-runtime.zip','resources\CLASP-Link.exe','resources\CLASP-Link-Notices.txt','resources\clasp-mobile-link.py','resources\clasp-cli.cmd','Uninstall CLASP.exe') {
     $incoming = Join-Path $sourceDir $name
     if (![IO.File]::Exists($incoming) -or !(Get-Item -LiteralPath $incoming).Length) { throw "Incomplete package. Missing $name" }
 }

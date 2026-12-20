@@ -5,6 +5,7 @@
 import { app, BrowserWindow, screen, session, globalShortcut, dialog } from "electron";
 import { cancelSetup } from "../core/integrations/clasped-setup";
 import { connectPreviewReceiver } from "./preview-follow";
+import { connectPhoneLink } from "./phone-link";
 import { bootDesktop } from "./startup";
 import * as os from "os";
 import { stopDesktopSessions } from "../core/integrations/windows-desktop";
@@ -204,6 +205,7 @@ function createWindow(): void {
   bootTrace("window-created");
   const rendererPath = path.join(app.getAppPath(), "src", "renderer", "index.html");
   connectPreviewReceiver(win, rendererPath);
+  connectPhoneLink(win, rendererPath);
   // Chromium fires 'load' even for an iframe's internal error document.
   // Route the actual network failure to the matching local preview only.
   const owner = win.webContents;

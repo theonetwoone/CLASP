@@ -47,6 +47,8 @@ async function click(index) { buttons()[index].click(); await flush(); }
   await click(2); state("fetching");
   await click(1); state("offer"); assert.equal(installs, 0);
   await click(2); pending(true); await flush(); state("ready");
+  assert.equal(buttons()[2].textContent,"Install & restart");
+  assert.match(modal.kids[1].kids[4].textContent,/reopen automatically/);
   await click(2); state("ready"); assert.equal(installs, 0);
   assert.match(modal.kids[1].kids[4].textContent, /unsaved/);
   await click(1); await first; assert.equal(modal, null);

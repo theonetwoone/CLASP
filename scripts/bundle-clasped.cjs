@@ -7,6 +7,8 @@ function bundle(context) {
  if(context.electronPlatformName!=='win32')return;
  const build=path.join(root,'build','desktop');
  fs.mkdirSync(build,{recursive:true});
+ cp.execFileSync('powershell.exe',['-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',
+   path.join(root,'scripts','bundle-phone-link.ps1')],{cwd:root,stdio:'inherit',windowsHide:true});
  const zip=path.join(build,'clasped-runtime.zip'),temp=zip+'.'+process.pid+'.tmp';
  const worker=path.resolve(process.env.CLASPED_WORKER_ROOT||path.join(root,'clasped'));
  if(!fs.existsSync(path.join(worker,'CLASP-Runtime','native','clasp-host.exe')))

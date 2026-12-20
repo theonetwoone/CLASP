@@ -28,7 +28,10 @@ def profile(rt):
     active = rt.shared or physical
     identity = [rt.link_instance, rt.current, active["id"], active["context"], active["vision"]]
     return dict(model=rt.current, contextTokens=active["context"], vision=active["vision"],
+                # Link 1.1 rejects larger values here. Newer clients account for the
+                # prompt and images within the model's actual window on every turn.
                 maxOutputTokens=min(32768, active["context"] // 2),
+                extendedOutputTokens=active["context"] - 1,
                 generation=hashlib.sha256(json.dumps(identity).encode()).hexdigest(),
                 busy=rt.desktop_pending > 0 or rt.lock.locked() or rt.phase != "Ready")
 
@@ -56,12 +59,12 @@ def validate(request, current):
     if request["generation"] != current["generation"] or request["model"] != current["model"]:
         raise LinkError("The loaded model changed. Review the next task to confirm the new model.")
     tokens = request["max_tokens"]
-    if request["stream"] is not True or type(tokens) is not int or not 1 <= tokens <= current["maxOutputTokens"]:
+    if request["stream"] is not True or type(tokens) is not int or not 1 <= tokens <= current.get("extendedOutputTokens", current["maxOutputTokens"]):
         raise LinkError("Invalid output budget.")
     messages = request["messages"]
-    if not isinstance(messages, list) or not 1 <= len(messages) <= 257:
+    if not isinstance(messages, list) or not messages:
         raise LinkError("Check conversation length.")
-    count = text = 0
+    count = 0
     for i, msg in enumerate(messages):
         if not isinstance(msg, dict) or set(msg) != {"role", "content"}:
             raise LinkError("Unsupported message.")
@@ -70,11 +73,11 @@ def validate(request, current):
             raise LinkError("Invalid message role.")
         content = msg["content"]
         if isinstance(content, str):
-            text += len(content)
+            continue
         elif isinstance(content, list) and role == "user" and 1 <= len(content) <= 17:
             for part in content:
                 if set(part) == {"type", "text"} and part["type"] == "text" and isinstance(part["text"], str):
-                    text += len(part["text"])
+                    continue
                 elif (set(part) == {"type", "image_url"} and part["type"] == "image_url"
                       and set(part["image_url"]) == {"url"} and current["vision"]):
                     count += 1
@@ -85,8 +88,6 @@ def validate(request, current):
                     raise LinkError("This model or message does not accept that image.")
         else:
             raise LinkError("Unsupported message content.")
-    if text > 500000:
-        raise LinkError("Shorten the conversation.")
     return dict(messages=messages, max_tokens=tokens, stream=True,
                 reasoning_effort="off" if tokens < 4096 else "high")
 
@@ -105,7 +106,6 @@ async def stream_events(response, writer):
     if response.status != 200:
         raise LinkError("The PC model declined this input. Check images and context size.")
     await send(writer, {"ok": True})
-    total = 0
     async for line in response.content:
         if not line.startswith(b"data:"):
             continue
@@ -124,9 +124,6 @@ async def stream_events(response, writer):
         end = choice.get("finish_reason")
         if not isinstance(text, str) or end not in (None, "stop", "length") or delta.get("tool_calls"):
             raise LinkError("Unsupported model response. No action was run.")
-        total += len(text)
-        if total > 500000:
-            raise LinkError("The response exceeded the phone limit.")
         if text or end:
             await send(writer, {"choices": [{"delta": {"content": text}, "finish_reason": end}]})
         if end:
@@ -137,6 +134,9 @@ async def stream_events(response, writer):
 async def serve(rt, req, writer):
     current = profile(rt)
     if req == {"op": "status"}:
+        # A paired Link periodically checks the current model over this
+        # same-user pipe. It cannot load a worker or change the selection.
+        rt.last = time.monotonic()
         await send(writer, {"ok": True, **current})
         return
     if req.get("op") != "infer":
@@ -183,11 +183,11 @@ async def connection(rt, reader, writer):
                 raise LinkError("Invalid request.")
             work = asyncio.create_task(serve(rt, req, writer))
             gone = asyncio.create_task(reader.read(1))
-            async with asyncio.timeout(900):
-                await asyncio.wait((work, gone), return_when=asyncio.FIRST_COMPLETED)
-                if gone.done():
-                    return
-                await work
+            # A long response can continue until completion or disconnect.
+            await asyncio.wait((work, gone), return_when=asyncio.FIRST_COMPLETED)
+            if gone.done():
+                return
+            await work
         except Exception as exc:
             error = str(exc) if isinstance(exc, LinkError) else "PC inference stopped. Check the loaded model."
             await send(writer, {"ok": False, "error": error})

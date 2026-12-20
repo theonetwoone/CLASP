@@ -3,6 +3,9 @@ dist/
 test-artifacts/
 release/
 build/desktop/
+phone-link/bin/
+phone-link/obj/
+phone-link/*.zip
 **/__pycache__/
 clasped/CLASP-Runtime/.venv/
 clasped/CLASP-Runtime/.configured

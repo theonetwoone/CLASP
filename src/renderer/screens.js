@@ -8007,7 +8007,7 @@ window.Screens = (() => {
             });
             return setupMore("App updates",
               el("p", { class: "sub", style: "margin:4px 0 8px" },
-                "Check GitHub Releases for new versions. You choose when to download and open Setup."),
+                "Check GitHub Releases for new versions. You choose when to download, install and restart."),
               el("label", { class: "sub", style: "display:flex;gap:8px;align-items:center;margin-bottom:8px" }, auto, "Check for updates automatically"),
               el("div", { class: "action-row" }, check, install, release),
               status);

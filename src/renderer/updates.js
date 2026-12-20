@@ -52,11 +52,11 @@ window.ClaspUpdates = (() => {
       const busy = checking || fetching || opening;
       dialog.dataset.state = next;
       title.textContent = checking ? "Checking for updates…" : fetching ? "Downloading CLASP" :
-        ready ? "Ready to install" : opening ? "Opening Setup…" : error ? "Update paused" :
+        ready ? "Ready to install" : opening ? "Starting the update…" : error ? "Update paused" :
         done ? "You’re up to date" : "What’s new";
       status.textContent = message || (fetching ? "CLASP will check the file against the published SHA-256 digest." :
-        ready ? "Download verified. Save your work. CLASP will close and open Setup. Confirm the folder below and select Run CLASP now at the end." :
-        opening ? "Keep the current installation folder in Setup." :
+        ready ? "Download verified. Save your work and close CLASP Link. CLASP will update in the folder below and reopen automatically." :
+        opening ? "Keep the update window open while CLASP restarts." :
         checking ? "Checking the available release…" :
         done ? "You have CLASP " + info.currentVersion + "." :
         "Review the changes before downloading. Setup keeps your projects, settings and local models.");
@@ -66,7 +66,7 @@ window.ClaspUpdates = (() => {
       notes.hidden = busy || ready || done || error || !notes.textContent;
       action.hidden = done;
       action.disabled = busy;
-      action.textContent = ready ? "Close & open Setup" : error ? "Check again" :
+      action.textContent = ready ? "Install & restart" : error ? "Check again" :
         checking ? "Checking…" : fetching ? "Downloading…" : opening ? "Opening…" : "Download";
       cancel.textContent = fetching ? "Cancel download" : done ? "Close" : "Later";
       cancel.disabled = opening;
@@ -127,7 +127,7 @@ window.ClaspUpdates = (() => {
         else if (state === "offer") await download();
         else if (state === "ready") {
           if (window.ClaspIDE?.modules?.editor?.api?.hasUnsavedChanges?.()) {
-            render("ready", "You have unsaved edits. Choose Later and save your files before opening Setup.");
+            render("ready", "You have unsaved edits. Choose Later and save your files before installing.");
             return;
           }
           render("opening");

@@ -369,6 +369,7 @@
     try {
       const state = await rpc("getState");
       $("#provider").textContent = `${state.provider.provider} / ${state.provider.model}`;
+      $("#provider").dataset.engine = state.provider.provider;
       $("#provider").title = state.provider.baseUrl || state.provider.provider;
       if (state.provider.provider === "clasped") {
         const {vision,contextWindow,model} = state.provider;

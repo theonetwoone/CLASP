@@ -582,6 +582,42 @@
     return section;
   }
 
+  // The companion owns pairing, consent and revocation. These shortcuts only
+  // bring its window forward, even while the desktop agent is running.
+  const phoneLinkAvailable = () => window.clasp?.platform === "win32" && typeof window.clasp.openPhoneLink === "function";
+  let openingPhoneLink = false;
+  async function openPhoneLink(event) {
+    if (openingPhoneLink) return;
+    const button = event.currentTarget;
+    openingPhoneLink = true;
+    button.setAttribute("aria-busy","true");
+    try {
+      const reply = await window.clasp.openPhoneLink();
+      if (!reply?.ok) throw new Error(reply?.error || "Could not open CLASP Link.");
+    } catch (error) {
+      UI().notify(error.message || String(error), { title:"Pair phone", tone:"error" });
+    } finally {
+      openingPhoneLink = false;
+      button.removeAttribute("aria-busy");
+    }
+  }
+
+  function phoneLinkButton(compact) {
+    const { el } = UI();
+    const ns = "http://www.w3.org/2000/svg";
+    const icon = document.createElementNS(ns,"svg");
+    icon.setAttribute("viewBox","0 0 24 24");
+    icon.setAttribute("aria-hidden","true");
+    const path = document.createElementNS(ns,"path");
+    path.setAttribute("d","M5 2h9q2 0 2 2v16q0 2-2 2H5q-2 0-2-2V4q0-2 2-2ZM8 5h3M9 19h1M19 8q2 4 0 8M22 5q3 7 0 14");
+    icon.append(path);
+    return el("button", {
+      type:"button", class:compact ? "btn mini phone-link" : "mm-btn phone-link",
+      title:"Pair a phone or manage sharing in CLASP Link", "aria-label":"Pair phone",
+      onClick:openPhoneLink
+    }, icon, el("span", {}, "Pair phone"));
+  }
+
   function claspedCard() {
     const { el, rpc, notify } = UI();
     const data = state.clasped;
@@ -603,6 +639,7 @@
     const heading=el("div",{class:"mm-clasped-head"},
       el("h2", {}, "Clasped"),
       data.bundled?statusPill("INCLUDED","ok"):statusPill("STANDALONE"));
+    if (phoneLinkAvailable()) heading.append(phoneLinkButton(false));
     const card = el("section", { class:"mm-clasped", "aria-label":"Clasped local runtime" },
       heading,el("p", { class:"mm-note" }, data.selected
         ? (data.disconnected ? "Disconnected · " : "In use · ") + (active?.label || data.selected) +
@@ -1219,8 +1256,8 @@
         topbarModels.textContent = "MODELS";
         topbarModels.title = "Choose a model, manage downloads or open provider setup";
         topbarModels.addEventListener("click", open);
-        Object.assign(topbarModels.style, { marginLeft: "8px", flexShrink: "0" });
         modelCell.append(topbarModels);
+        if (phoneLinkAvailable()) modelCell.append(phoneLinkButton(true));
       }
     }
     if (!classicStop) {

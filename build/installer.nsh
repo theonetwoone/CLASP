@@ -105,6 +105,18 @@ FunctionEnd
 ; Called for SHELL_CONTEXT immediately before installApplicationFiles, even
 ; in the elevated inner instance where customCheckAppRunning is skipped.
 !macro customUnInstallCheck
+  ; A verified in-app update must land in the folder shown at consent.
+  ; Compare the resolved target directly, never split a path at spaces.
+  ; Leave interactive and older installers' folder selection intact.
+  ReadEnvStr $R3 "CLASP_UPDATE_TARGET"
+  ${If} $R3 != ""
+  ${AndIf} ${Silent}
+    ${If} $R3 != "$INSTDIR"
+    ${OrIfNot} ${FileExists} "$INSTDIR\${APP_EXECUTABLE_FILENAME}"
+      SetErrorLevel 33
+      Quit
+    ${EndIf}
+  ${EndIf}
   ; The directory-page sanitizer can append the product name to an existing
   ; custom folder. Reuse an existing installation at the selected location.
   ${If} $ClaspInstallMode == "update"

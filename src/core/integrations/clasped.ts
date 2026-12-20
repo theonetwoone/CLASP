@@ -3,6 +3,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { homedir } from "node:os";
+import { createHash } from "node:crypto";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { createInterface } from "node:readline";
 import { desktopKit, managedHomes, setupBusy, setupStatus } from "./clasped-setup";
@@ -138,8 +139,34 @@ export function desktopRuntimeStatus() {
            external:!!external, selected:chosen?.id || external || "", placement:chosen?.placement, expertCacheMiB:chosen?.expertCacheMiB,
            disconnected:!!chosen && !proc, busy };
 }
+// Installed kits are immutable and may contain a private Python environment.
+// Load the current phone transport in memory only for the known 0.4.5 module.
+// Leave newer and user-customized workers and all their model paths alone.
+export function bridgeArguments(home:string,resources=process.resourcesPath):string[] {
+  const args=["-I","-u","-B"];
+  const script=path.join(home,"desktop_bridge.py");
+  if(resources){
+    const transport=path.join(resources,"clasp-mobile-link.py");
+    try {
+      if(fs.existsSync(transport)){
+        const old=fs.readFileSync(path.join(home,"mobile_link.py"),"utf8").replace(/\r\n/g,"\n");
+        if(createHash("sha256").update(old).digest("hex")==="b5470a420b9dce1788611137dd92bbd07951f3de4d8745cd247ef45229233e5a"){
+          return [...args,"-c",[
+            "import importlib.util,runpy,sys",
+            "spec=importlib.util.spec_from_file_location('mobile_link',sys.argv.pop(1))",
+            "module=importlib.util.module_from_spec(spec)",
+            "sys.modules[spec.name]=module",
+            "spec.loader.exec_module(module)",
+            "runpy.run_path(sys.argv[1],run_name='__main__')",
+          ].join("\n"),transport,script];
+        }
+      }
+    }catch{ /* Older installations may predate phone support. */ }
+  }
+  return [...args,script];
+}
 function startBridge(home:string) {
-  const child = spawn(interpreter(home),["-I","-u","-B",path.join(home,"desktop_bridge.py")],{cwd:home,windowsHide:true,stdio:"pipe"});
+  const child = spawn(interpreter(home),bridgeArguments(home),{cwd:home,windowsHide:true,stdio:"pipe"});
   bridgeHome=home;
   proc=child;
   const lines=createInterface({input:child.stdout});

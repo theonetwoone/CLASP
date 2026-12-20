@@ -49,16 +49,48 @@ internal sealed class UpdateWindow : Form {
             var actual = BitConverter.ToString(sha.ComputeHash(stream)).Replace("-", "");
             if (!actual.Equals(sha256, StringComparison.OrdinalIgnoreCase))
                 throw new InvalidDataException("The download changed. Open CLASP and download the update again.");
-            // The regular interactive setup detects the existing installation and
-            // lets the user confirm its location. Do not skip its directory page.
-            return Process.Start(new ProcessStartInfo(file) {
+            // The user approved this folder and this digest in the app.
+            // The installer independently checks the registered target.
+            var start = new ProcessStartInfo(file, "/S --updated /currentuser") {
                 UseShellExecute = false, WorkingDirectory = folder
-            });
+            };
+            start.EnvironmentVariables["CLASP_UPDATE_TARGET"] = Path.GetDirectoryName(args[3]);
+            return Process.Start(start);
+        }
+    }
+
+    private void Stage(string text) {
+        status.Text = text;
+        try {
+            File.AppendAllText(Path.Combine(folder, "update.log"),
+                DateTime.UtcNow.ToString("o") + " " + text + Environment.NewLine);
+        } catch (IOException) {} catch (UnauthorizedAccessException) {}
+    }
+
+    private async Task Reopen(string executable) {
+        Stage("Starting the updated CLASP…");
+        using (var desktop = Process.Start(new ProcessStartInfo(executable, "--updated") {
+            WorkingDirectory = Path.GetDirectoryName(executable), UseShellExecute = true
+        })) {
+            if (desktop == null) throw new IOException("Windows did not return a CLASP process.");
+            var clock = Stopwatch.StartNew();
+            int responsive = 0;
+            while (clock.ElapsedMilliseconds < 60000) {
+                await Task.Delay(250);
+                desktop.Refresh();
+                if (desktop.HasExited)
+                    throw new IOException("CLASP closed during startup (0x" + desktop.ExitCode.ToString("X8") + ").");
+                if (desktop.MainWindowHandle != IntPtr.Zero && desktop.Responding) {
+                    if (++responsive >= 3) return;
+                } else responsive = 0;
+            }
+            throw new TimeoutException("Windows has not confirmed an open CLASP window yet. Check the taskbar.");
         }
     }
 
     private async void Run(object sender, EventArgs e) {
         string setup = null;
+        bool installedOk = false, verified = false;
         try {
             int pid;
             if (args.Length != 4 || !int.TryParse(args[0], out pid) || pid < 1 ||
@@ -72,30 +104,50 @@ internal sealed class UpdateWindow : Form {
             using (var owner = Process.GetProcessById(pid)) {
                 if (!owner.MainModule.FileName.Equals(args[3], StringComparison.OrdinalIgnoreCase))
                     throw new InvalidDataException("The running CLASP installation changed. Please try again.");
-                // Electron stays open until this handshake succeeds.
+                Stage("Waiting for CLASP to close…");
                 using (File.Create(Path.Combine(folder, "ready"))) {}
                 if (!await Task.Run(() => owner.WaitForExit(120000)))
                     throw new TimeoutException("CLASP is still open. Finish your work and try the update again.");
             }
-            if (!File.Exists(Path.Combine(folder, "confirmed"))) return;
-            setup = Path.Combine(folder, "CLASP.Setup." + version + ".exe");
-            status.Text = "Verifying the download before opening Setup…";
-            using (var installer = await Task.Run(() => StartVerifiedSetup(setup, args[2]))) {
-                Hide();
-                await Task.Run(() => installer.WaitForExit());
-                if (installer.ExitCode == 1) return; // User closed the wizard.
-                if (installer.ExitCode != 0)
-                    throw new IOException("Setup stopped (code " + installer.ExitCode + "). Close any other copies of CLASP and try again.");
+            var confirmed = Path.Combine(folder, "confirmed");
+            if (!File.Exists(confirmed) || File.ReadAllText(confirmed) != version) {
+                Stage("Installation cancelled before confirmation."); return;
             }
+            setup = Path.Combine(folder, "CLASP.Setup." + version + ".exe");
+            Stage("Checking the downloaded installer…");
+            using (var installer = await Task.Run(() => StartVerifiedSetup(setup, args[2]))) {
+                verified = true;
+                Stage("Installing CLASP " + version + " in your current folder. Your settings and models stay in place.");
+                await Task.Run(() => installer.WaitForExit());
+                if (installer.ExitCode == 32)
+                    throw new IOException("Files are in use. Close CLASP Link and any other copies of CLASP, then run Setup.");
+                if (installer.ExitCode == 33)
+                    throw new IOException("The registered folder differs from the open copy. Run Setup and confirm the folder.");
+                if (installer.ExitCode != 0)
+                    throw new IOException("Setup stopped (code " + installer.ExitCode + "). Run Setup to review the installation.");
+            }
+            Stage("Checking the installed version…");
             var actual = FileVersionInfo.GetVersionInfo(args[3]);
             var installed = actual.ProductMajorPart + "." + actual.ProductMinorPart + "." + actual.ProductBuildPart;
             if (installed != version)
-                throw new IOException("Setup finished, but this copy is still version " + installed +
-                    ". Check which folder you selected in Setup.\n\n" + args[3]);
+                throw new IOException("This copy is still version " + installed + ". Check the installation folder.\n\n" + args[3]);
+            installedOk = true;
+            await Reopen(args[3]);
+            Stage("CLASP " + version + " is open.");
+            await Task.Delay(700);
         } catch (Exception ex) {
-            MessageBox.Show(ex.Message, "CLASP update incomplete", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            string title = installedOk ? "CLASP updated but could not reopen" : "CLASP update incomplete";
+            Stage(title + ". " + ex.Message);
+            string path = installedOk ? Path.GetDirectoryName(args[3]) : folder;
+            string recovery = installedOk ? "Open the application folder?" :
+                verified ? "Open the folder containing the verified installer?" : "Open the update log folder?";
+            if (MessageBox.Show(this, ex.Message + "\n\n" + recovery + "\n" + path, title,
+                    MessageBoxButtons.YesNo, MessageBoxIcon.Warning) == DialogResult.Yes) {
+                try { Process.Start(new ProcessStartInfo(path) { UseShellExecute = true }); }
+                catch (Exception err) { Stage(err.Message); }
+            }
         } finally {
-            if (setup != null) {
+            if (setup != null && (installedOk || !verified)) {
                 try { File.Delete(setup); } catch (IOException) {} catch (UnauthorizedAccessException) {}
             }
             Close();

@@ -1,10 +1,18 @@
-# CLASP 0.4.5 for Windows x64
+# CLASP 0.4.7 for Windows x64
 
-[Release downloads](https://github.com/theonetwoone/CLASP/releases/tag/v0.4.5) · [Full changelog](CHANGELOG.md) · [Clasped Vision measurements](docs/CLASPED-BENCHMARKS.md) · [Build guide](docs/BUILD-AND-RELEASE.md)
+[Release downloads](https://github.com/theonetwoone/CLASP/releases/tag/v0.4.7) · [Full changelog](CHANGELOG.md) · [Clasped Vision measurements](docs/CLASPED-BENCHMARKS.md) · [Build guide](docs/BUILD-AND-RELEASE.md)
 
 **For Chat and IDE, download the Windows installer.** It includes Clasped, Python and the controller dependencies. You can connect a hosted provider, use another local engine or set up one Qwen4 model from **Models → Clasped**. No weights download by default.
 
-## What changed since 0.4.0
+## Changes in 0.4.7
+
+- **Install & restart** keeps a progress window open while CLASP exits. The updater verifies the download, checks the installed version and waits for the new window. If installation fails, it explains what happened and offers a recovery folder.
+- **Phone pairing** is beside Models in Chat and IDE. [CLASP Link 1.2](docs/PHONE-LINK.md) lets you share a running model or a selected folder. You choose the network and approve the device. Compatible sessions last until you disconnect, stop sharing or close Link. Pairing codes still expire after five minutes.
+- **Clasped** keeps a model available during a paired session. The standalone ZIP includes the same updated connection support.
+
+**Upgrading from an older build?** The update starts with the helper you already have. If CLASP closed without reopening, run the 0.4.7 installer from [Releases](https://github.com/theonetwoone/CLASP/releases/tag/v0.4.7) once, using your existing account and installation folder. Close CLASP and CLASP Link first. The new helper handles subsequent updates.
+
+## Included since 0.4.5
 
 - The shared model picker shows storage, supported inputs, context and the workload behind a speed measurement. It can verify existing files, download one model package or import selected GGUF entries. Open the picker again to check progress or cancel.
 - Chat and IDE show live Clasped activity and token counts. When generation is underway, the decode rate helps distinguish a slow reply from time spent loading a model or processing the prompt.
@@ -19,16 +27,16 @@
 
 | File | When to use it |
 | --- | --- |
-| `CLASP.Setup.0.4.5.exe` | Install or update the Windows desktop app, including Chat, IDE, Image Studio, Live Preview and the Clasped kit. |
-| `Clasped-0.4.5-windows-x64.zip` | Run an independent local server for Qwen4 35B-A3B on an RTX 4090. |
+| `CLASP.Setup.0.4.7.exe` | Install or update the Windows desktop app, including Chat, IDE, Image Studio, Live Preview and the Clasped kit. |
+| `Clasped-0.4.7-windows-x64.zip` | Run an independent local server for Qwen4 35B-A3B on an RTX 4090. |
 | `SHA256SUMS.txt` | Compare the SHA-256 digest of your download with the corresponding filename. |
-| Source archive for `v0.4.5` | Inspect the [desktop](src/) and [runtime](clasped/) sources. Use a Git checkout of this tag for packaging. |
+| Source archive for `v0.4.7` | Inspect the [desktop](src/) and [runtime](clasped/) sources. Use a Git checkout of this tag for packaging. |
 
-You can check a manual installer download with `Get-FileHash -Algorithm SHA256 -LiteralPath '.\CLASP.Setup.0.4.5.exe'` in PowerShell.
+You can check a manual installer download with `Get-FileHash -Algorithm SHA256 -LiteralPath '.\CLASP.Setup.0.4.7.exe'` in PowerShell.
 
 ## Update CLASP
 
-1. Save your work and close CLASP. Back up any changes you made directly to the installed application.
+1. Save your work and close CLASP and CLASP Link. Back up any changes you made directly to the installed application.
 2. Run the installer from this release. For an existing installation, use the same Windows account and directory. You can also search Setup for **Updates** and use the in-app installer when offered.
 3. Reopen CLASP and confirm your project, saved provider and preferred model. For a CLI check, open a fresh terminal and run `clasp --help`.
 
