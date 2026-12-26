@@ -1,38 +1,30 @@
-# CLASP 0.4.7 for Windows x64
+# CLASP 0.4.11 for Windows x64
 
-[Release downloads](https://github.com/theonetwoone/CLASP/releases/tag/v0.4.7) · [Full changelog](CHANGELOG.md) · [Clasped Vision measurements](docs/CLASPED-BENCHMARKS.md) · [Build guide](docs/BUILD-AND-RELEASE.md)
+[Download for Windows](https://github.com/theonetwoone/CLASP/releases/tag/v0.4.11) · [Full changelog](CHANGELOG.md) · [Clasped Vision measurements](docs/CLASPED-BENCHMARKS.md) · [Build guide](docs/BUILD-AND-RELEASE.md)
 
-**For Chat and IDE, download the Windows installer.** It includes Clasped, Python and the controller dependencies. You can connect a hosted provider, use another local engine or set up one Qwen4 model from **Models → Clasped**. No weights download by default.
+**For Chat and IDE, download the Windows installer.** It includes Clasped, Python and the controller dependencies. Choose which model to download, use an existing model folder or connect a hosted provider.
 
-## Changes in 0.4.7
+## What’s new in 0.4.11
 
-- **Install & restart** keeps a progress window open while CLASP exits. The updater verifies the download, checks the installed version and waits for the new window. If installation fails, it explains what happened and offers a recovery folder.
-- **Phone pairing** is beside Models in Chat and IDE. [CLASP Link 1.2](docs/PHONE-LINK.md) lets you share a running model or a selected folder. You choose the network and approve the device. Compatible sessions last until you disconnect, stop sharing or close Link. Pairing codes still expire after five minutes.
-- **Clasped** keeps a model available during a paired session. The standalone ZIP includes the same updated connection support.
+- **Free up GPU memory.** Open **Models → Clasped → Config** to adjust memory, context and sampling per model. The controls explain what can affect speed or quality. **Clear GPU** unloads the local worker. [Tuning guide](docs/CLASPED-TUNING.md)
+- **Use your desktop GPU from a laptop.** Pair both PCs in **Models → Linked PC** over a private LAN or Tailscale. The desktop runs the model. The laptop runs the tools. [Pairing guide](docs/LAPTOP-LINK.md)
+- **Work from a picture.** Tell CLASP which parts you want to keep. It can use the picture as inspiration, reproduce the composition or incorporate the original asset. The new Imprint renderer can turn drawing instructions into editable Canvas and WebGL2 scenes.
+- **Get more useful reviews.** CLASP now distinguishes missing evidence from a visible defect. Testing another control or viewport counts as progress. A new task gets less carryover from previous projects.
+- **Reuse a repository.** Evolve can inspect a trusted repository, preview the skills and MCP tools it declares, and import the parts you approve. [Repository modes](docs/REPO-MODES.md)
+- **Retry an update.** If CLASP Link is still running, close it and choose **Retry install**. The updater can reuse the verified installer.
 
-**Upgrading from an older build?** The update starts with the helper you already have. If CLASP closed without reopening, run the 0.4.7 installer from [Releases](https://github.com/theonetwoone/CLASP/releases/tag/v0.4.7) once, using your existing account and installation folder. Close CLASP and CLASP Link first. The new helper handles subsequent updates.
-
-## Included since 0.4.5
-
-- The shared model picker shows storage, supported inputs, context and the workload behind a speed measurement. It can verify existing files, download one model package or import selected GGUF entries. Open the picker again to check progress or cancel.
-- Chat and IDE show live Clasped activity and token counts. When generation is underway, the decode rate helps distinguish a slow reply from time spent loading a model or processing the prompt.
-- Evolve review keeps failed selections and displays the reason when an approval check fails. The result distinguishes approval of the capsule from saving its skill file.
-- Fresh visual tasks defer prior examples and the local skill catalogue until needed. Pinned guidance remains available.
-- Research can inform a creative decision. Search results and links alone cannot verify a rendered design.
-- The reviewer first sees the request, permitted references and rendered work. Recorded interaction outcomes support separate behavior checks.
-- **Brain → On** lets the same model compare possible directions for an eligible open design. This experimental pass is optional. It can cost one additional request. Auto leaves it off.
-- The optional [report review](docs/DEFENSIVE-REVIEW.md) can check existing assessment notes against quoted evidence and show cached MCP registration information.
+**Coming from an older build?** Your current updater handles the first upgrade. If CLASP closes without reopening, save any other work, close CLASP and CLASP Link, then run [CLASP.Setup.0.4.11.exe](https://github.com/theonetwoone/CLASP/releases/download/v0.4.11/CLASP.Setup.0.4.11.exe) once using the same account and installation folder.
 
 ## Choose a download
 
 | File | When to use it |
 | --- | --- |
-| `CLASP.Setup.0.4.7.exe` | Install or update the Windows desktop app, including Chat, IDE, Image Studio, Live Preview and the Clasped kit. |
-| `Clasped-0.4.7-windows-x64.zip` | Run an independent local server for Qwen4 35B-A3B on an RTX 4090. |
+| `CLASP.Setup.0.4.11.exe` | Install or update the Windows desktop app, including Chat, IDE, Image Studio, Live Preview and the Clasped kit. |
+| `Clasped-0.4.11-windows-x64.zip` | Run an independent local server for Qwen4 35B-A3B on an RTX 4090. |
 | `SHA256SUMS.txt` | Compare the SHA-256 digest of your download with the corresponding filename. |
-| Source archive for `v0.4.7` | Inspect the [desktop](src/) and [runtime](clasped/) sources. Use a Git checkout of this tag for packaging. |
+| Source archive for `v0.4.11` | Inspect the [desktop](src/) and [runtime](clasped/) sources. Use a Git checkout of this tag for packaging. |
 
-You can check a manual installer download with `Get-FileHash -Algorithm SHA256 -LiteralPath '.\CLASP.Setup.0.4.7.exe'` in PowerShell.
+You can check a manual installer download with `Get-FileHash -Algorithm SHA256 -LiteralPath '.\CLASP.Setup.0.4.11.exe'` in PowerShell.
 
 ## Update CLASP
 

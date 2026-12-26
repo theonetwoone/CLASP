@@ -1,5 +1,4 @@
-// Attached image + make/showcase/"in that theme" / site-clone asks.
-// The image is the SUBJECT; baseline/themes are craft language — not a substitute.
+// An attachment can supply a visual language, a subject, geometry or a complete target.
 
 import {
   stageAttachmentsToWorkdir,
@@ -7,18 +6,46 @@ import {
   AttachmentMeta,
 } from "./attachments";
 
-/** Clone / reproduce / match the attached (or linked) reference. */
+/** Only explicit reconstruction requests justify an automatic whole-page fidelity gate.
+ * Positive clauses stay separate from prohibitions and references to individual properties. */
+export function referenceRole(task: string, count: number): "style" | "subject" | "clone" | undefined {
+  if (!count && !/\bhttps?:\/\//i.test(task)) return;
+  const text = task.toLowerCase().replace(/’/g, "'").replace(/https?:\/\/\S+/g,"reference").replace(/[ \t]+/g," ");
+  const clauses = text.replace(/\b(?:rather than|instead of|anything but)\b/g," avoid ")
+    .split(/[,;.!?\n]|\b(?:but|however|instead use)\b/);
+  const scope = /\b(?:art[ -]?style|style|aesthetic|feel|mood|inspir\w*|vibe|tone|palette|colou?rs?|visual (?:language|direction|reference)|materials?|typography|textures?|lighting|layout|spacing|hierarchy|as (?:a )?reference|stil|udtryk)\b/;
+  const negative = /\b(?:don't|dont|never|avoid|without|skip|no|not|ikke|uden|undg[aå])\b/;
+  const action = /\b(?:clone|recreate|reproduce|remake|replicate|mirror|match|copy|duplicate|genskab|kopier)\b/;
+  let subject = false, style = false;
+  for (const part of clauses) {
+    const clause = part.replace(/\b(?:not only|not just)\b/g,"");
+    const denied = clause.search(negative);
+    const positive = denied<0 ? clause : clause.slice(0,denied);
+    if (denied>=0) {
+      const excluded=clause.slice(denied);
+      if (action.test(excluded) || /\b(?:layout|composition|embed|paste)\b/.test(excluded)) style=true;
+    }
+    const at = positive.search(action);
+    if (at>=0) {
+      const target = positive.slice(at).replace(action,"").trim();
+      const whole = /^(?:(?:the|this|our|that|a|attached|provided|reference|original|exact|entire|full|whole|supplied) +)*(?:website|site|page|ui|interface|screen(?:shot)?s?|design|webpage|reference|image|comp|mockup|https?:\/\/)\b/.test(target);
+      const property = /^(?:\w+(?:'s)? ){0,5}(?:style|typography|mood|art[ -]?style|feel|palette|colou?rs?|logo|layout|spacing|textures?|lighting|only the|hierarchy)\b/.test(target);
+      if ((whole && !property) ||
+          /^(?:this|it|that)(?: exactly| pixel.for.pixel)?$/.test(target)) return "clone";
+      if (property || scope.test(target) || /\b(?:layout|spacing|grid|hierarchy)\b/.test(target)) style=true;
+    }
+    if (/\b(?:showcas(?:e|ing)|display|embed|place|present|feature|use)\b.{0,53}\b(?:photo|image|subject|product|picture|asset|this|attachment)\b/.test(positive) &&
+        (!scope.test(positive) || /\b(?:showcas(?:e|ing)|display|embed|feature|as (?:the |a )?(?:hero|image|background|media))\b/.test(positive))) subject=true;
+    if (/\b(?:based on|inspired by|in the spirit of|looks? like|feels? like|similar to)\b.{0,45}\b(?:this|that|reference|image|photo|style|screenshot|picture|attached)\b/.test(positive)) style=true;
+    if (scope.test(positive) && /\b(?:this|that|these|reference|screenshot|visual|image|photo|attached|only|inspired|inspiration|artstyle|match|borrow|use)\b/.test(positive)) style=true;
+  }
+  if (subject) return "subject";
+  if (style) return "style";
+  return undefined;
+}
+
 export function isCloneFromReferenceAsk(task: string, attachmentCount: number): boolean {
-  if (attachmentCount <= 0 && !/\bhttps?:\/\//i.test(task)) return false;
-  const t = String(task || "").toLowerCase().trim();
-  if (!t) return attachmentCount > 0; // image-only → treat as subject compose/clone candidate
-  return (
-    /\b(clone|recreate|reproduce|remake|replicate|mirror|match|copy)\b/.test(t) ||
-    /\b(based on|from)\b[\s\S]{0,40}\b(attached|attachment|screenshot|image|photo|reference)\b/.test(
-      t,
-    ) ||
-    /\b(screenshot|attached image|design comp)\b[\s\S]{0,60}\b(website|site|page|landing)\b/.test(t)
-  );
+  return referenceRole(task,attachmentCount)==="clone";
 }
 
 /**
@@ -30,7 +57,7 @@ export function isCloneFromReferenceAsk(task: string, attachmentCount: number): 
 export function isAttachmentComposeAsk(task: string, attachmentCount: number): boolean {
   if (attachmentCount <= 0) return false;
   const t = String(task || "").toLowerCase().trim();
-  if (!t) return true; // image-only → compose subject
+  if (!t) return false;
   // Pure vision Q&A is not compose.
   if (
     /\b(what do you see|describe (the|this)|who (is|are) (this|that)|tell me what you see)\b/.test(t) &&
@@ -38,27 +65,13 @@ export function isAttachmentComposeAsk(task: string, attachmentCount: number): b
   ) {
     return false;
   }
-  if (isCloneFromReferenceAsk(t, attachmentCount)) return true;
-  const openUi =
-    /\b(showcase|landing\s*page|frontend\s*(dev|skill|craft)|instrument\s*ui)\b/.test(
-      t,
-    ) ||
-    /\b(make|build|design|create)\b[\s\S]{0,80}\b(html|ui|page|interface|dashboard|website|site|webgl)\b/.test(
-      t,
-    ) ||
-    /\b(improve|overhaul|redesign)\b[\s\S]{0,60}\b(design|ui|look|html|page)\b/.test(t);
-  if (openUi) return true;
-  return (
-    /\b(showcase|feature|display|present)\b/.test(t) ||
-    /\b(this|these)\b[\s\S]{0,40}\b(in|with|using)\b[\s\S]{0,40}\b(theme|style|look|aesthetic|vibe)\b/.test(
-      t,
-    ) ||
-    /\b(in|with|using)\b[\s\S]{0,30}\b(that|those|the)\b[\s\S]{0,20}\b(theme|style|look)\b/.test(t) ||
-    /\b(make|build|create|design)\b[\s\S]{0,60}\b(from|with|of|around)\b[\s\S]{0,40}\b(this|image|photo|pic)\b/.test(
-      t,
-    ) ||
-    /\bwebgl\b/.test(t)
-  );
+  const role = referenceRole(t, attachmentCount);
+  if (role === "style") return false;
+  if (role === "clone" || role === "subject") return true;
+  // Only restore an explicit subject request. A generic website + attachment
+  // is ambiguous. Leave that judgment to the task and model.
+  return /\b(?:showcas(?:e|ing)|display|place|present|embed|feature)\b.{0,50}\b(?:this|these|product|object|picture|image|attachment|photo)\b/.test(t) &&
+    !/\b(?:do not|don't|never|avoid|without|skip|no|not)\b/.test(t);
 }
 
 /** @deprecated use stageAttachmentsToWorkdir — kept for call sites / smoke. */

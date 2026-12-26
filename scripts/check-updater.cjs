@@ -20,7 +20,7 @@ fs.writeFileSync(helperPath, helper);
 fs.writeFileSync(path.join(native,"manifest.json"), JSON.stringify({executable:"clasp-update.exe", sha256:sha(helper)}));
 const fakeProcess = {pid:12345, platform:"win32", execPath:path.join(root, "CLASP test & programs", "CLASP.exe")};
 const dirs = () => fs.readdirSync(root).filter(n => n.startsWith("CLASP-update-")).map(n => path.join(root, n));
-let launched = 0, quits = 0, reply, bytes, location, failLaunch = false, config = {autoUpdateCheck:false, custom:"preserve"};
+let launched = 0, quits = 0, reply, bytes, location, failLaunch = false, blocked = false, config = {autoUpdateCheck:false, custom:"preserve"};
 function create() {
   const m = {exports:{}};
   const https = {get(url, options, callback) {
@@ -34,7 +34,8 @@ function create() {
     });
     return req;
   }};
-  const mock = {https,os:{tmpdir:()=>root},electron:{app:{isPackaged:true,getVersion:()=>current,getAppPath:()=>root,on(){},quit(){quits++;}}},
+  const mock = {https,os:{tmpdir:()=>root},electron:{app:{isPackaged:true,getVersion:()=>current,getAppPath:()=>root,
+    getAppMetrics:()=>[{pid:fakeProcess.pid},{pid:222}],on(){},quit(){quits++;}}},
     "../core/config":{loadConfig:()=>config, saveGlobalConfig:change=>Object.assign(config,change)},
     child_process:{spawn(file,args,opts) {
       launched++;
@@ -42,6 +43,7 @@ function create() {
       assert.deepEqual(args, [String(fakeProcess.pid),next,hash,fakeProcess.execPath]);
       assert.equal(opts.cwd, path.dirname(file));
       assert.equal(opts.stdio, "ignore");
+      assert.equal(opts.env.CLASP_UPDATE_OWNED_PIDS,"12345,222");
       assert(!opts.shell);
       assert(fs.readFileSync(file).equals(helper));
       assert(fs.readFileSync(path.join(opts.cwd,release().assets[1].name)).equals(fixture));
@@ -50,7 +52,10 @@ function create() {
       process.nextTick(() => {
         child.emit("spawn");
         assert.equal(quits,0,"a process id does not prove the helper started");
-        if (failLaunch) child.emit("exit",1);
+        if (blocked) {
+          fs.writeFileSync(path.join(opts.cwd,"blocked"),"Close CLASP Link (PID 314) and try again.");
+          child.emit("exit",0);
+        } else if (failLaunch) child.emit("exit",1);
         else fs.writeFileSync(path.join(opts.cwd,"ready"),"");
       });
       return child;
@@ -103,10 +108,22 @@ function create() {
   await download();failLaunch=true;
   await assert.rejects(install(),/could not open/);
   assert.equal(quits,0);assert.deepEqual(dirs(),[]);
-  await download();failLaunch=false;
+  await download();failLaunch=false;blocked=true;
+  await assert.rejects(install(),/CLASP Link \(PID 314\)/);
+  assert.equal(quits,0);
+  assert.equal(api.updateProgress().ready,true);
+  assert.equal(api.updateProgress().installing,false);
+  assert.deepEqual(fs.readdirSync(dirs()[0]),[reply.assets[1].name]);
+  // Retry only from the package revalidated against the published digest.
+  fs.writeFileSync(path.join(dirs()[0],reply.assets[1].name),"tampered");
+  await assert.rejects(install(),/changed/);
+  assert.deepEqual(dirs(),[]);
+  await download();
+  await assert.rejects(install(),/CLASP Link \(PID 314\)/);
+  blocked=false;
   assert.equal((await install()).ok,true);
   await assert.rejects(install(),/in progress/);
-  assert.equal(quits,1);assert.equal(launched,2);
+  assert.equal(quits,1);assert.equal(launched,4);
   assert.equal(fs.readFileSync(path.join(dirs()[0],"confirmed"),"utf8"),next);
   console.log("PASS update discovery, consent, cancellation, digest, busy guard, handoff and failed startup recovery");
 })().finally(()=>fs.rmSync(root,{recursive:true,force:true})).catch(e=>{console.error(e);process.exitCode=1;});

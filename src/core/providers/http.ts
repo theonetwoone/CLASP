@@ -224,12 +224,13 @@ export async function* postSse(
   signal?: AbortSignal,
   timeoutMs: number = DEFAULT_TIMEOUT_MS,
   onDone?: () => void,
+  paired?: (signal:AbortSignal)=>Promise<Response>,
 ): AsyncGenerator<unknown> {
   const linked = linkTimeout(signal, timeoutMs, { idle: true });
   try {
     let res: Response;
     try {
-      res = await fetch(url, withLocalDispatcher(url, {
+      res = paired ? await paired(linked.signal) : await fetch(url, withLocalDispatcher(url, {
         method: "POST",
         headers: { "content-type": "application/json", accept: "text/event-stream", ...headers },
         body: JSON.stringify(body),
@@ -237,6 +238,7 @@ export async function* postSse(
       }));
     } catch (err) {
       if (linked.signal.aborted) throw abortTransportError(linked.signal.reason);
+      if (paired) throw err;
       throw toTransportError(err);
     }
     if (!res.ok || !res.body) {
@@ -283,6 +285,16 @@ export async function* postSse(
           const payload = line.slice(5).trim();
           if (payload === "[DONE]") {
             if (pending) throw broken();
+            if (paired) {
+              // CLASP Link closes each response. Consume the last chunk before
+              // releasing a tool turn, so the very next call cannot race its lock.
+              if (buffer.trim()) throw broken();
+              while (!ended) {
+                const tail=await reader.read();
+                ended=tail.done;
+                if (tail.value && decoder.decode(tail.value).trim()) throw broken();
+              }
+            }
             onDone?.();
             return;
           }

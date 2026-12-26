@@ -6,7 +6,7 @@
 
 A Windows app for working on code with a local or hosted model. Open a project, give the model a task and follow along in Chat or the IDE.
 
-[![Latest release](https://img.shields.io/badge/release-0.4.7-E7FF45?style=for-the-badge&labelColor=0c0d0e)](https://github.com/theonetwoone/CLASP/releases/latest)
+[![Latest release](https://img.shields.io/badge/release-0.4.11-E7FF45?style=for-the-badge&labelColor=0c0d0e)](https://github.com/theonetwoone/CLASP/releases/latest)
 [![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11-E7FF45?style=for-the-badge&labelColor=0c0d0e)](#install)
 [![Local first](https://img.shields.io/badge/local--first-llama.cpp%20%2B%20NInfer%20%2B%20Clasped-E7FF45?style=for-the-badge&labelColor=0c0d0e)](#local-models)
 [![License](https://img.shields.io/badge/license-proprietary%20%C2%B7%20source--available-E7FF45?style=for-the-badge&labelColor=0c0d0e)](LICENSE)
@@ -88,15 +88,18 @@ Switch from a conversation to the editor without starting over. Both views share
 
 ---
 
-## What’s new in 0.4.7
+## What’s new in 0.4.11
 
-- **Install & restart** keeps a progress window open while CLASP exits. The updater verifies the download, checks the installed version and waits for the new window. If installation fails, it explains what happened and offers a recovery folder.
-- **Phone pairing** is beside Models in Chat and IDE. [CLASP Link 1.2](docs/PHONE-LINK.md) lets you share a running model or a selected folder. You choose the network and approve the device. Compatible sessions last until you disconnect, stop sharing or close Link. Pairing codes still expire after five minutes.
-- **Clasped** keeps a model available during a paired session. The standalone ZIP includes the same updated connection support.
+- **Free up GPU memory.** Open **Models → Clasped → Config** to adjust memory, context and sampling per model. The controls explain what can affect speed or quality. **Clear GPU** unloads the local worker. [Tuning guide](docs/CLASPED-TUNING.md)
+- **Use your desktop GPU from a laptop.** Pair both PCs in **Models → Linked PC** over a private LAN or Tailscale. The desktop runs the model. The laptop runs the tools. [Pairing guide](docs/LAPTOP-LINK.md)
+- **Work from a picture.** Tell CLASP which parts you want to keep. It can use the picture as inspiration, reproduce the composition or incorporate the original asset. The new Imprint renderer can turn drawing instructions into editable Canvas and WebGL2 scenes.
+- **Get more useful reviews.** CLASP now distinguishes missing evidence from a visible defect. Testing another control or viewport counts as progress. A new task gets less carryover from previous projects.
+- **Reuse a repository.** Evolve can inspect a trusted repository, preview the skills and MCP tools it declares, and import the parts you approve. [Repository modes](docs/REPO-MODES.md)
+- **Retry an update.** If CLASP Link is still running, close it and choose **Retry install**. The updater can reuse the verified installer.
 
-**Upgrading from an older build?** The update starts with the helper you already have. If CLASP closed without reopening, run the 0.4.7 installer from [Releases](https://github.com/theonetwoone/CLASP/releases/tag/v0.4.7) once, using your existing account and installation folder. Close CLASP and CLASP Link first. The new helper handles subsequent updates.
+**Coming from an older build?** Your current updater handles the first upgrade. If CLASP closes without reopening, save any other work, close CLASP and CLASP Link, then run [CLASP.Setup.0.4.11.exe](https://github.com/theonetwoone/CLASP/releases/download/v0.4.11/CLASP.Setup.0.4.11.exe) once using the same account and installation folder.
 
-### Included since 0.4.5
+### More in the Windows app
 
 **Install one model.** Open **Models → Clasped** in Chat or the IDE. You can compare disk space, image support, context length and measured speed before committing to a download. If you already have the files, choose **Use files**. The Windows installer includes the runtime kit and a copy of Python.
 
@@ -163,12 +166,12 @@ The NInfer runs used a different checkpoint, longer replies and a second pass th
 
 ### Windows 10 or 11, x64
 
-1. Download **CLASP.Setup.0.4.7.exe** from [Releases](https://github.com/theonetwoone/CLASP/releases/tag/v0.4.7). The installer is unsigned, so Windows may show a SmartScreen warning. Compare the download with `SHA256SUMS.txt` on the release page.
+1. Download **CLASP.Setup.0.4.11.exe** from [Releases](https://github.com/theonetwoone/CLASP/releases/tag/v0.4.11). The installer is unsigned, so Windows may show a SmartScreen warning. Compare the download with `SHA256SUMS.txt` on the release page.
 2. Save your work, close CLASP and CLASP Link if open and run Setup. For an upgrade, use the same Windows account and installation folder. Setup keeps your settings and saves copies of replaced application files in `.clasp-upgrades`.
 3. Open **Models** and select a local model or a hosted provider. You can change automatic update checks under **Settings → Project → Updates**.
 4. For local Qwen4, choose **Clasped** and either register an existing model folder or download one package. The first setup for each engine needs internet access and several GB of working space for libraries, even when reusing local weights. Once ready, select a profile and choose **Load & use**. [Model picker guide](docs/MODEL-MANAGER.md)
 
-**Standalone server.** If you want to run Clasped independently, download **Clasped-0.4.7-windows-x64.zip** from the same release. Install Python 3.12 x64 with Tk and the Windows launcher, extract the ZIP to `%LOCALAPPDATA%\Clasped`, then run `Setup.cmd` and `Clasped.cmd`. Desktop users can skip the ZIP. [Standalone setup](clasped/README.md)
+**Standalone server.** If you want to run Clasped independently, download **Clasped-0.4.11-windows-x64.zip** from the same release. Install Python 3.12 x64 with Tk and the Windows launcher, extract the ZIP to `%LOCALAPPDATA%\Clasped`, then run `Setup.cmd` and `Clasped.cmd`. Desktop users can skip the ZIP. [Standalone setup](clasped/README.md)
 
 ### Build from source
 
@@ -183,7 +186,7 @@ if ($LASTEXITCODE -ne 0) { throw 'Clasped worker build failed' }
 npm run dist
 ```
 
-This produces `release/CLASP Setup 0.4.7.exe` and an unpacked app at `release/win-unpacked/CLASP.exe`. The [build guide](docs/BUILD-AND-RELEASE.md) covers existing worker builds, test commands and packaging checks.
+This produces `release/CLASP Setup 0.4.11.exe` and an unpacked app at `release/win-unpacked/CLASP.exe`. The [build guide](docs/BUILD-AND-RELEASE.md) covers existing worker builds, test commands and packaging checks.
 
 ---
 

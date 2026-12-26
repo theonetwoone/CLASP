@@ -8,10 +8,13 @@ namespace ClaspLink;
 
 // No bearer tokens, prompts, model IDs or file permissions persist. The
 // certificate private key stays protected by Windows DPAPI for this user.
-internal sealed class PhoneTrust(string directory) {
+internal sealed class PhoneTrust(string directory,bool laptop=false) {
     internal static PhoneTrust Default {get;}=new(Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"CLASP-Link"));
-    private readonly string file=Path.Combine(directory,"phone.v1");
+    internal static PhoneTrust Laptop {get;}=new(Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"CLASP-Link"),true);
+    internal bool IsLaptop {get;}=laptop;
+    private readonly string file=Path.Combine(directory,laptop?"laptop.v1":"phone.v1");
     private sealed record Stored(string Ip,int Port,byte[] Pfx,string Key);
     internal bool Saved => File.Exists(file);
     internal void Forget()=>File.Delete(file);
@@ -22,17 +25,17 @@ internal sealed class PhoneTrust(string directory) {
             try{
                 var stored=JsonSerializer.Deserialize<Stored>(plain)!;
                 try {
-                    if(stored.Ip!=ip.ToString())throw new UserError("Select the original adapter or forget this phone and pair again.");
+                    if(stored.Ip!=ip.ToString())throw new UserError("Select the original adapter or forget this device and pair again.");
                     var cert=X509CertificateLoader.LoadPkcs12(stored.Pfx,null,X509KeyStorageFlags.UserKeySet);
                     if(cert.NotAfter.ToUniversalTime()<=DateTime.UtcNow){
                         cert.Dispose();
-                        throw new UserError("This sharing certificate expired. Forget the phone and pair again.");
+                        throw new UserError("This sharing certificate expired. Forget the device and pair again.");
                     }
                     return (cert,stored.Port,stored.Key);
                 }finally{CryptographicOperations.ZeroMemory(stored.Pfx);}
             }finally{CryptographicOperations.ZeroMemory(plain);}
         }catch(UserError){throw;}
-        catch{throw new UserError("Could not open this pairing. Forget the phone and pair again.");}
+        catch{throw new UserError("Could not open this pairing. Forget the device and pair again.");}
     }
 
     internal void Save(IPAddress ip,int port,X509Certificate2 cert,string key){

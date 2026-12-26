@@ -594,8 +594,8 @@ export function sessionModeNotice(
       );
     }
     lines.push(
-      `Most recent prior run — ${last.runId}: ${shortenTask(last.task)}`,
-      ...(last.summary ? [`  outcome: ${shortenTask(last.summary, 240)}`] : []),
+      "Most recent prior run — " + last.runId + (mode === "continue" &&
+        (!priorRunInSession || priorRunInSession === last.runId) ? ": " + shortenTask(last.task) : ""),
       ...(last.auditStatus ? [`  audit: ${last.auditStatus}`] : []),
     );
     if (repeats.length) {
@@ -604,7 +604,7 @@ export function sessionModeNotice(
       );
     }
     lines.push(
-      "The workspace already contains whatever those runs produced (including uncommitted changes).",
+      "History can describe files that were changed or deleted. Check the current workspace before relying on any path.",
       "If THIS ask names work that already exists, decide deliberately whether it is a change to that work or a new implementation of it, and say which you chose.",
       /**
        * MEASURED (nordfix - Kopi, 2026-09-23): a genuinely NEW concept prompt in a project whose copied
@@ -613,7 +613,7 @@ export function sessionModeNotice(
        * workspace and this index were not, and "decide whether it is a change" left the existing file
        * as the centre of gravity. Stating the precedence is what stops that.
        */
-      "PRECEDENCE WHEN THE ASK NAMES A NEW DIRECTION: the prior work is EVIDENCE OF WHAT EXISTS, not the brief.",
+      "PRECEDENCE WHEN THE ASK NAMES A NEW DIRECTION: inspect the current files before relying on previous work.",
       "Implement the direction THIS ask gives, in full. Reuse an existing file, component or pattern only where it genuinely serves the new direction;",
       "do NOT narrow the ask to what is easiest to bolt onto the current implementation, and do not treat a prior run's structure as a requirement.",
       "State in one line whether you are extending the prior work or replacing it.",

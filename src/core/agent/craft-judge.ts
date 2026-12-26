@@ -239,6 +239,7 @@ export const VISUAL_DELTA_SYSTEM = [
   "Return ONLY JSON with: pass:boolean, checks:array, regressions:string[], rationale:string.",
   "Each checks item must have criterion, verdict, before, after, remainingDefect strings.",
   "verdict must be improved, preserved, same, worse, or unproven.",
+  "Use unproven for missing observations. Reserve regressions for observed defects. Name the missing state or comparison in remainingDefect.",
   "Extract every visible criterion from the USER TASK. A requested improvement that is only same/preserved/unproven fails.",
   "A regression in navigation, controls, identity, content visibility, clipping, overlap, readability, or responsive layout fails.",
   "Distinguish a viewport edge in a scrollable document from a broken container. Cite evidence of actual obstruction, inaccessible content or an unmet fit requirement before failing visible content that continues below a capture. Distinguish entrance motion from a persistent defect.",
@@ -989,22 +990,33 @@ export function applyCraftTasteGate(
   assessment?: string,
 ): DeliveryGateResult {
   if (craft.visualDelta && !craft.visualDelta.pass) {
+    const missing = craft.visualDelta.checks.filter(item => item.verdict === "unproven");
+    const proof = missing.length
+      ? "Missing evidence for " + missing.map(item => item.criterion +
+          (item.remainingDefect ? " (" + item.remainingDefect + ")" : "")).join(", ").slice(0, 900) + ". " +
+        "Observe the relevant state first. For interaction or motion, capture the control before and after input or compare timed samples. " +
+        "Missing evidence alone does not warrant a code change. "
+      : "";
     const defects = [
       ...craft.visualDelta.checks
-        .filter((item) => item.verdict !== "improved" && item.verdict !== "preserved")
+        .filter((item) => !["improved", "preserved", "unproven"].includes(item.verdict))
         .map((item) => item.remainingDefect || `${item.criterion}: ${item.verdict}`),
       ...craft.visualDelta.regressions,
     ].filter(Boolean);
+    if (missing.length && !defects.length) {
+      return {
+        ok: false,
+        message: "finish not accepted yet: " + proof +
+          "Retry finish with the new evidence. If it cannot be observed, use blocked=true and disclose the limitation.",
+      };
+    }
     return {
       ok: false,
       message:
-        "finish not accepted yet: visual-regression in the labelled BEFORE/AFTER evidence. " +
+        "finish not accepted yet: " + proof + "The labelled BEFORE/AFTER comparison still has outstanding findings. " +
         `Concrete defects: ${defects.slice(0, 6).join("; ") || craft.visualDelta.rationale}. ` +
-        "Treat BEFORE as the preservation contract. For a zero-loss/parity ask, restore the original " +
-        "layout values responsible for an unrelated delta instead of inventing new responsive behavior. " +
-        "Read the current file before editing, make one bounded correction, inspect the relevant artifact when visible evidence is needed, then call finish " +
-        "for a fresh visual verdict. If the regression cannot be corrected, call finish with blocked=true; " +
-        "do not alternate the same CSS property or keep re-shooting.",
+        "Repair confirmed defects at their cause, preserve working behavior and verify the affected state before calling finish. " +
+        "For a zero-loss/parity ask, compare against the original. If blocked, disclose the limitation with blocked=true.",
     };
   }
   if (!craft.pass) {

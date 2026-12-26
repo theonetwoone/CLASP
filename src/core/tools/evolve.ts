@@ -14,6 +14,8 @@ import type { Provider } from "../providers/types";
 import { evolveSubsystemDirectory } from "../agent/evolve-map";
 import { readEvolveFile, searchInstallSource, listEvolveEntries, sameResolvedPath } from "../kernel/evolve-source";
 import { executeCommand } from "./shell";
+import { registerRepoModeTools } from "./repo-modes";
+import type { RepoModeHost } from "../repo-modes";
 
 export interface EvolveToolState {
   kernel: CoreKernel;
@@ -22,6 +24,8 @@ export interface EvolveToolState {
   promptSections: () => PromptSection[];
   provider?: Provider;
   improvementHost?: (ctx: ToolContext) => ImprovementHost;
+  /** EngineSession-owned live MCP connector used by repo_absorb. */
+  repoModeHost?: RepoModeHost;
 }
 
 export function registerEvolveTools(registry: Registry, state: EvolveToolState): () => void {
@@ -36,6 +40,10 @@ export function registerEvolveTools(registry: Registry, state: EvolveToolState):
     projectRoot: state.kernel.projectRoot,
     provider: state.provider,
   });
+  // Repository absorption is an Evolve capability. Its tools are declared by
+  // the same framework-introspection manifest, so enabling Evolve is the only
+  // gate; the resulting @mention mode works in ordinary runs afterwards.
+  disposers.push(registerRepoModeTools(registry, { host: state?.repoModeHost }));
 
   disposers.push(registry.register({
     name: "self_inspect",

@@ -15,6 +15,7 @@ internal sealed class Inference {
     private readonly string suffix;
     internal readonly string Model;
     internal readonly bool Vision;
+    internal readonly bool Laptop;
     internal readonly bool Busy;
     internal readonly string Binding=Guid.NewGuid().ToString("N");
     internal readonly int Context, Output;
@@ -28,6 +29,7 @@ internal sealed class Inference {
         generation=info.GetProperty("generation").GetString()??"";
         Model=info.GetProperty("model").GetString()??"";
         Vision=info.GetProperty("vision").GetBoolean();
+        Laptop=info.TryGetProperty("laptop",out var laptop)&&laptop.ValueKind==JsonValueKind.True;
         Busy=info.GetProperty("busy").GetBoolean();
         Context=info.GetProperty("contextTokens").GetInt32();
         Output=info.TryGetProperty("extendedOutputTokens",out var extended)?extended.GetInt32():info.GetProperty("maxOutputTokens").GetInt32();
@@ -88,25 +90,42 @@ internal sealed class Inference {
         return (current,current.Busy);
     }
 
-    internal async Task Generate(JsonElement input,HttpResponse output,CancellationToken ct){
+    private static readonly HashSet<string> LaptopOptions = new(StringComparer.Ordinal) {
+        "tools","tool_choice","reasoning_effort","stream_options","temperature","top_p","top_k",
+        "min_p","presence_penalty","repeat_penalty"
+    };
+
+    internal async Task Generate(JsonElement input,HttpResponse output,CancellationToken ct,bool laptop=false){
         if(!input.TryGetProperty("binding",out var binding)||binding.GetString()!=Binding)
             throw new UserError("The PC model changed. Pause and review the task again.");
         if(!input.TryGetProperty("model",out var model) || model.GetString()!=Model ||
             !input.TryGetProperty("messages",out var messages) || messages.ValueKind!=JsonValueKind.Array ||
             !input.TryGetProperty("max_tokens",out var max) || !max.TryGetInt32(out int tokens) || tokens<1 || tokens>Output ||
-            !input.TryGetProperty("stream",out var streaming) || streaming.ValueKind!=JsonValueKind.True ||
-            input.EnumerateObject().Count()!=5)
+            !input.TryGetProperty("stream",out var streaming) || streaming.ValueKind!=JsonValueKind.True)
             throw new UserError("Check the selected model and message budget.");
+        if(laptop&&!Laptop)throw new UserError("Restart the updated Clasped controller and load your model again.");
+        var request=new Dictionary<string,object>{
+            ["op"]=laptop?"laptop":"infer",["generation"]=generation,["model"]=Model,
+            ["messages"]=messages,["max_tokens"]=tokens,["stream"]=true};
+        HashSet<string> seen=new(StringComparer.Ordinal);
+        foreach(var field in input.EnumerateObject()){
+            if(!seen.Add(field.Name))throw new UserError("Duplicate request field.");
+            if(field.Name is "binding" or "model" or "messages" or "max_tokens" or "stream")continue;
+            if(!laptop||!LaptopOptions.Contains(field.Name))throw new UserError("Unsupported model option.");
+            request.Add(field.Name,field.Value);
+        }
         using var pipe=await Connect(suffix,ct);
-        await Send(pipe,new {op="infer",generation,model=Model,messages,max_tokens=tokens,stream=true},ct);
+        await Send(pipe,request,ct);
         var first=await Read(pipe,ct);
         if(!first.GetProperty("ok").GetBoolean())throw new UserError("Inference was not accepted.");
         output.ContentType="text/event-stream; charset=utf-8";
         await output.StartAsync(ct);
         while(true){
             var evt=await Read(pipe,ct);
-            var done=evt.GetProperty("choices")[0].GetProperty("finish_reason").ValueKind==JsonValueKind.String;
+            var choices=evt.GetProperty("choices");
+            var done=choices.GetArrayLength()!=0&&choices[0].GetProperty("finish_reason").ValueKind==JsonValueKind.String;
             await output.WriteAsync("data: "+evt.GetRawText()+"\n\n",ct);
+            if(done&&laptop)await output.WriteAsync("data: [DONE]\n\n",ct);
             await output.Body.FlushAsync(ct);
             if(done)return;
         }

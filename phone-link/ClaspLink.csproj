@@ -16,7 +16,7 @@
     <DebugType>none</DebugType>
     <Version>1.2.0</Version>
     <Product>CLASP Link</Product>
-    <Description>Share a workspace or the loaded Clasped model with a paired phone while Link is open</Description>
+    <Description>Share Clasped with a paired phone or laptop while Link is open</Description>
   </PropertyGroup>
   <ItemGroup>
     <FrameworkReference Include="Microsoft.AspNetCore.App" />

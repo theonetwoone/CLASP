@@ -28,7 +28,7 @@ const rpc = async (method, params) => {
     case "updateCancel": pending(false); return true;
     case "updateInstall":
       installs++;
-      if (installs === 1) throw Error("Run in progress");
+      if (installs === 1) throw Error("Close CLASP Link (PID 456).");
       return {ok:true};
     default: throw Error("Unexpected RPC " + method);
   }
@@ -54,8 +54,9 @@ async function click(index) { buttons()[index].click(); await flush(); }
   await click(1); await first; assert.equal(modal, null);
   dirty = false;
   void window.ClaspUpdates.show(info); await flush(); state("ready");
-  await click(2); state("error"); assert.equal(installs, 1);
   await click(2); state("ready"); assert.equal(installs, 1);
+  assert.match(modal.kids[1].kids[4].textContent,/CLASP Link.*456/);
+  assert.equal(buttons()[2].textContent,"Retry install");
   await click(2); state("opening"); assert.equal(installs, 2);
   assert.equal(downloads, 2);
   assert(buttons()[1].disabled && buttons()[2].disabled);

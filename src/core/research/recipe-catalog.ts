@@ -23,7 +23,7 @@ const synonyms: Record<string,string> = {
   nav:"navigation", navbar:"navigation", filtering:"filter",
   animation:"motion", animated:"motion", animate:"motion", animat:"motion", bevaegelse:"motion",
   scrolling:"scroll", cursor:"pointer", hovering:"hover", gesture:"drag", swipe:"drag",
-  minimalism:"minimal", minimalist:"minimal", brutalism:"brutalist",
+  minimalism:"minimal", minimalist:"minimal", brutalism:"brutalist", neobrutalism:"brutalist", neobrutalist:"brutalist",
   storytelling:"story", narrative:"story", cinematic:"cinema", film:"cinema"
 };
 const ignored = new Set(("the a an with for from of and or in to as by how design build create use make using my i need " +
@@ -63,11 +63,15 @@ export function alternatives(raw: string, positive: string, run: string): Recipe
   const quiet = /\b(?:fast|simple|quiet|subtle|lightweight|restrained|low bandwidth|low end|calm|diskret|enkel)\b/.test(positive);
   const bold = /\b(?:immersive|spectacle|bold|dramatic|elaborate|expressive|cinematic)\b/.test(positive);
   const terms = tokens(positive);
+  // A shared positive tag must not re-admit a recipe indexed under an excluded tag.
+  // Compare normalized aliases and leave incidental mentions in body text alone.
+  const excluded = [...tokens(q)].filter(t => frequencies.has(t) && !terms.has(t));
   if (!terms.size) return [];
   const wanted = [...terms].filter(t => families.has(t as Family));
   const result: Array<{item: Recipe; score: number}> = [];
   for (const {item,tags,text} of index) {
     const [slug,,family,level] = item;
+    if (excluded.some(term => tags.has(term))) continue;
     if (still && kinetic.has(family) || noHover && family === "pointer" || no3D && family === "spatial" ||
         (quiet && !bold || still) && level === 2) continue;
     if (still && /\b(?:animated|animation|parallax|kinetic|autoplay|looping)\b/i.test(item[5])) continue;

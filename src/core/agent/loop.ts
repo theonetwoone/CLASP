@@ -5,6 +5,7 @@
 // The loop never throws: internal errors become error + terminal result events.
 
 import { ClaspConfig } from "../config";
+import { desktopRuntime } from "../integrations/clasped";
 import { isPackageInstallCommand } from "../tools/project-env";
 import { PROGRESS_JSON_SCHEMA, reflectionOutputTokens, shouldReviewObservations, replaceProgressRecord, pruneStalledExchanges, LocalStallRecovery, BookkeepingRecovery, diagnosticModelView, readCacheFingerprint } from "./local-flow";
 import { runtimeProfileFor } from "./runtime-profile";
@@ -213,6 +214,7 @@ import {
   DeliveryEvidence,
   freshBuildAskConstraint,
   openUiAskConstraint,
+  independentBrief,
   isFreshBuildAsk,
   isOpenUiAsk,
   isNamedHtmlDeliveryAsk,
@@ -304,7 +306,7 @@ import { approvalRememberKey, requiresExplicitConsent } from "./approval-key";
 import { normalizeBrainJudgment, parseJsonObject } from "./brain-judgment";
 import { recordFinishDenialFailure } from "../memory/failure-from-deny";
 import { promoteRunContextCapsules } from "../memory/run-context-promotion";
-import { ReviewTrail, RepairWindow } from "./review-evidence";
+import { ReviewTrail, RepairWindow, VerificationProgress } from "./review-evidence";
 import { applyCraftTasteGate, craftNotAsked, craftVerdictFor, type CraftJudgeResult, type CraftVerdict } from "./craft-judge";
 import { checkpointObligations } from "./checkpoint-obligations";
 import { hasVisualSurface, visualArtifactRefs } from "./visual-artifact-refs";
@@ -678,6 +680,8 @@ export interface RunAgentOptions {
   /** Guarded runtime introspection and declarative gate authoring. */
   evolveMode?: boolean;
   improvementHost?: (registry: Registry, ctx: ToolContext) => import("../kernel/improvements").ImprovementHost;
+  /** Host-owned live MCP connector for Evolve repository absorption. */
+  repoModeHost?: import("../repo-modes").RepoModeHost;
   windowsDesktop?: boolean;
   fullAccessForRun?: boolean;
   /** Hidden elevated system-control grant, already developer-authorized by the host. */
@@ -1710,6 +1714,20 @@ function isInsideRoot(rootPath: string, targetPath: string): boolean {
   const target = path.resolve(targetPath);
   const relative = path.relative(root, target);
   return relative === "" || (!relative.startsWith("..") && !path.isAbsolute(relative));
+}
+
+/** A planned output path is not a disk observation. Large files can still exist
+ * even when their bodies are deliberately omitted from the prompt. */
+export function existingArtifactPath(root: string, candidate: string): string {
+  if (!candidate) return "";
+  try {
+    const absolute = path.resolve(root, candidate);
+    if (!isInsideRoot(root, absolute)) return "";
+    const real = fs.realpathSync(absolute);
+    return isInsideRoot(fs.realpathSync(root), real) && fs.statSync(real).isFile() ? candidate : "";
+  } catch {
+    return "";
+  }
 }
 
 function normalizedEvidencePath(value: string): string {
@@ -3005,9 +3023,12 @@ export async function runAgent(opts: RunAgentOptions): Promise<AgentResult> {
     ? deliveryHintScope(projectRoot, instructionText(task), taggedWork.sources.filter(item => item.kind === "file").map(item => item.path))
     : () => true;
   const scopedDiskPage = diskPage && inScope(diskPage) ? diskPage : "";
-  const existingUi = scopedDiskPage ? scannedUi : null;
-  const scopedLivePath = opts.currentArtifactPath && inScope(opts.currentArtifactPath) ? opts.currentArtifactPath : "";
-  const scopedPriorPaths = opts.priorArtifactPaths?.filter(inScope);
+  const freshRequest = independentBrief(instructionText(task)) && !opts.allowHistoryImport && !opts.delegatedRole && !opts.goalMode;
+  // Keep the prior file for on-disk comparison only. Do not feed its title into the draft.
+  const existingUi = scopedDiskPage && !freshRequest ? scannedUi : null;
+  const scopedLivePath = !freshRequest && opts.currentArtifactPath && inScope(opts.currentArtifactPath)
+    ? existingArtifactPath(projectRoot, opts.currentArtifactPath) : "";
+  const scopedPriorPaths = freshRequest ? [] : opts.priorArtifactPaths?.filter(item => inScope(item) && existingArtifactPath(projectRoot, item));
   const runClarify = shouldClarifyIntent(intentMode, task, attachments.length);
   let clarified = runClarify
     ? await clarifyIntent({
@@ -3016,7 +3037,7 @@ export async function runAgent(opts: RunAgentOptions): Promise<AgentResult> {
         attachmentCount: attachments.length,
         existingUiHint: existingUi
           ? `yes — ${existingUi.snapshotLine}`
-          : "no substantial HTML delivery in workdir root",
+          : freshRequest ? "independent brief, check for filename conflicts before writing" : "no substantial HTML delivery in workdir root",
         signal,
       })
     : clarifyIntentHeuristic(task, attachments.length);
@@ -3040,7 +3061,7 @@ export async function runAgent(opts: RunAgentOptions): Promise<AgentResult> {
       ? preserveTaskAnchors(instructionText(task), clarified.clarifiedTask.trim())
       : task;
   // Preserve an explicit request for a separate artifact if an intent classifier assumes an edit.
-  if (!requestedIngestAsk && isFreshBuildAsk(workingTask)) {
+  if (!requestedIngestAsk && (freshRequest || isFreshBuildAsk(workingTask))) {
     clarified = {
       ...clarified,
       flags: { ...clarified.flags, freshBuild: true, revision: false },
@@ -3311,7 +3332,7 @@ export async function runAgent(opts: RunAgentOptions): Promise<AgentResult> {
               ? `yes - ${existingUi.snapshotLine}`
               : taggedHtml[0]
                 ? `yes - tagged ${taggedHtml[0]}`
-                : "no substantial HTML delivery in the workdir root",
+                : freshRequest ? "independent brief, existing paths are not implicit targets or references" : "no substantial HTML delivery in the workdir root",
             reasoning: { level: "off", guidance: "" },
             signal,
           })
@@ -3405,7 +3426,7 @@ export async function runAgent(opts: RunAgentOptions): Promise<AgentResult> {
     // the workdir HTML entry are already identified. Follow-up tags like
     // "make it red" still target that file after restart or a cancelled grep
     // — do not rediscover it. A Live probe page is not the product delivery.
-    if (!requestedIngestAsk && (liveArtifact || knownArtifacts.length)) {
+    if (!requestedIngestAsk && !clarified.flags.freshBuild && (liveArtifact || knownArtifacts.length)) {
       const explicitPage = taggedHtml.find(item => !isScratchUiPath(item));
       const preferredBind = preferredDeliveryArtifact([explicitPage]) || preferredDeliveryArtifact([
         diskHtml,
@@ -3636,7 +3657,7 @@ export async function runAgent(opts: RunAgentOptions): Promise<AgentResult> {
     taskContract?.artifactTargets?.some(target => /\.(?:html?|css|tsx|jsx|vue|svelte|svg)(?:$|[?#])/i.test(target)) === true ||
     taskContract?.criteria.some(c => c.origin === "user" && c.acceptableEvidence?.some(k => k === "browser-action" || k === "browser-state")) === true;
   const independentVisual = visualOutcome && intent !== "revision" && !continuedVisual &&
-    (!existingUi || clarified.flags.freshBuild) && !opts.sessionContinuity &&
+    (!existingUi || clarified.flags.freshBuild) && (freshRequest || !opts.sessionContinuity) &&
     !opts.allowHistoryImport && !activeGoal && !opts.delegatedRole;
   let openingVisualNeed = intent === "reference" || intent === "constrained" ? "locked"
     : intent === "nonvisual" ? "unknown" : taskContract?.visualNeed;
@@ -3723,7 +3744,7 @@ export async function runAgent(opts: RunAgentOptions): Promise<AgentResult> {
     taskContract?.criteria.find((criterion) => /^T\d+$/i.test(criterion.id) && criterion.required && criterion.status !== "met")
     || taskContract?.criteria.find((criterion) => criterion.required && criterion.status !== "met")
     || taskContract?.criteria[0];
-  const boundTarget = taskContract?.artifactTargets?.find(item => item && !isScratchUiPath(item));
+  const boundTarget = clarified.flags.freshBuild ? undefined : taskContract?.artifactTargets?.find(item => item && !isScratchUiPath(item));
   const preferredIdentifiedRel = preferredDeliveryArtifact([boundTarget]) || preferredDeliveryArtifact([
     scopedDiskPage,
     ...(scopedPriorPaths || []),
@@ -4247,9 +4268,7 @@ ${renderRunWorkingSet(parsed)}
     cloneFromReference: modelOwnsFlags
       ? clarified.flags.cloneFromReference
       : isCloneFromReferenceAsk(workingTask, attachments.length),
-    freshBuildAsk: modelOwnsFlags
-      ? clarified.flags.freshBuild
-      : isFreshBuildAsk(workingTask),
+    freshBuildAsk: freshRequest || (modelOwnsFlags ? clarified.flags.freshBuild : isFreshBuildAsk(workingTask)),
     openUiAsk: visualOutcome || isNamedHtmlDeliveryAsk(workingTask),
     externalResearchDone: false,
     taskGroundingDone: false,
@@ -4339,7 +4358,8 @@ ${renderRunWorkingSet(parsed)}
     }
     return null;
   };
-  const identifiedArtifactRel = preferredIdentifiedRel;
+  // Keep the intended target in the notebook even when it has yet to be created.
+  const identifiedArtifactRel = existingArtifactPath(projectRoot, preferredIdentifiedRel);
   const identifiedSnapshot =
     identifiedArtifactRel &&
     !requestedIngestAsk &&
@@ -4750,7 +4770,7 @@ ${renderRunWorkingSet(parsed)}
       "user enabled Evolve Mode",
     );
   }
-  if (opts.sessionContinuity?.trim()) {
+  if (!freshRequest && opts.sessionContinuity?.trim()) {
     appendSystemPrompt(
       opts.sessionContinuity.slice(0, 14_000),
       "session.continuity",
@@ -5046,8 +5066,9 @@ ${renderRunWorkingSet(parsed)}
     }
   }
 
-  // Ask already delivered (prior run left rabbits.html etc.) — stop screenshot/git theater.
-  {
+  // Old HTML names are evidence for follow-ups. A separate brief cannot
+  // already be delivered by the presence of files from a previous task.
+  if (!freshRequest) {
     const diskHtml = new Map<string, string>();
     const localHtmlHints: string[] = [];
     try {
@@ -5669,6 +5690,7 @@ ${renderRunWorkingSet(parsed)}
       promptSections: () => promptSections,
       provider,
       improvementHost: opts.improvementHost ? ctx => opts.improvementHost!(registry, ctx) : undefined,
+      repoModeHost: opts.repoModeHost,
     });
   }
   disposeCapabilityTool = registry.register({
@@ -6451,7 +6473,7 @@ ${renderRunWorkingSet(parsed)}
           labelHostEvidence(proposedChoice)
       });
     const discoveryOpening = offerDiscovery && iterations === 1 && provider.name === "clasp-runtime" &&
-      config.provider.model === "qwen4-abliterated-vision" && reasoning.level === "xhigh" &&
+      (config.provider.model === "qwen4-abliterated-vision" || (desktopRuntime()?.id === config.provider.model && desktopRuntime()?.customVision)) && reasoning.level === "xhigh" &&
       !existingUi && !localStreamRecovery && !recoverOutputLimit && !pendingRecallSteer && resolvedIters >= 5 && !researchSeen;
     if (!ingestAsk && !requestedIngestAsk && !opts.delegatedRole &&
         (visualOutcome || designResearchLook || attachments.length && (deliveryEvidence.attachmentComposeAsk || deliveryEvidence.cloneFromReference || deliveryEvidence.uiWrites.length || taskContract?.workspaceDelivery === "required"))) {
@@ -9051,8 +9073,7 @@ ${renderRunWorkingSet(parsed)}
    * answering "edit". Resets only on a successful mutation.
    */
   let consecutiveFailedEdits = 0;
-  /** Verification captures (inspect_artifact/verify_ui/open_preview) since last real mutation. */
-  let verificationCallsSinceMutation = 0;
+  const verificationProgress = new VerificationProgress();
   /** One local-only turn-budget warning per run. */
   let localStepPressureInjected = false;
   /** Bounded automatic post-edit health capture for local runs (see the hook below). */
@@ -13148,7 +13169,6 @@ ${renderRunWorkingSet(parsed)}
             (toolResult.data as { changed?: boolean } | undefined)?.changed === true;
           if (editedSuccessfully) {
             consecutiveFailedEdits = 0;
-            verificationCallsSinceMutation = 0;
           } else if (!toolResult.ok && call.name === "edit_file") {
             consecutiveFailedEdits += 1;
             ledger.append("context.stall-recovery", {
@@ -13180,21 +13200,21 @@ ${renderRunWorkingSet(parsed)}
          * evidence back into a 105k-token prompt; the run spent most of its steps
          * re-verifying and then died on context pressure instead of shipping. Once a
          * local run holds render evidence, repeated captures without a workspace change
-         * become a host instruction and then a resumable checkpoint.
+         * or a newly sampled action become a host instruction and then a resumable checkpoint.
          */
         if (runtimeProfile.loop.verificationBreaker && toolResult.ok &&
             ["inspect_artifact", "verify_ui", "open_preview"].includes(call.name)) {
-          verificationCallsSinceMutation += 1;
-          if (verificationCallsSinceMutation === 3) {
+          const idleCaptures = verificationProgress.observe(workspaceEvidenceRevision, toolResult.data);
+          if (idleCaptures === 3) {
             injectHostInstruction("host.verification-repeat",
-              "You already hold visual evidence from this state. Stop capturing more screenshots: make the next real edit, " +
-              "run the project check, then finish with the current state. Repeated captures without a workspace change are not progress.",
-              "repeated verification without a mutation");
+              "Use the evidence already collected. If a behavior remains unverified, exercise the relevant control and observe its " +
+              "before and after states. Repair confirmed defects only. Otherwise finish and disclose any remaining uncertainty.",
+              "repeated verification without a new action or workspace change");
             progressReflectionPending = "repeated verification; act or finish";
           }
-          if (verificationCallsSinceMutation >= 5) {
+          if (idleCaptures >= 5) {
             return terminal("incomplete",
-              "Resumable checkpoint: five verification captures without a workspace change — the model is re-verifying instead of editing or shipping. " +
+              "Resumable checkpoint: five verification captures without a workspace change or a newly observed interaction. " +
               "Retained evidence and workspace changes remain available.");
           }
         }

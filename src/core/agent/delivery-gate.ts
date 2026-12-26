@@ -2019,6 +2019,13 @@ export function isNamedHtmlDeliveryAsk(task: string): boolean {
 
 // Recognize requests for a separate artifact even with spelling errors. Distinguish a new project
 // from a revision.
+/** A separate output can still explicitly depend on an earlier design. */
+export function independentBrief(task: string): boolean {
+  if (!isFreshBuildAsk(task)) return false;
+  const dependencies = /\b(?:based on|reuse|adapt|version of|copy of|using|derived from|in the style of|like|keep|carry over|same (?:art ?style|design|theme|layout|content|settings) as)\s+(?:the |our |my )?(?:last|previous|current|existing|prior|same|earlier)\b/i;
+  return !dependencies.test(task) && !/\b(?:convert|split|extract|move|save|export|copy|put)\s+(?:(?:the|this|that|my)\s+)?(?:it|this|that|code|previous|existing|current|above|[\w.-]+\.html?)\b/i.test(task);
+}
+
 export function isFreshBuildAsk(task: string): boolean {
   const t = String(task ?? "").toLowerCase().replace(/\s+/g, " ").trim();
   if (!t) return false;

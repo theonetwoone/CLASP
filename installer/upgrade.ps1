@@ -33,21 +33,55 @@ function Assert-NormalPath([string]$Name) {
 }
 function Assert-PayloadName([string]$Name) {
     # Never use a path from an existing receipt as authority to delete user data.
-    if ($Name -notmatch '^(CLASP\.exe|Uninstall CLASP\.exe|uninstallerIcon\.ico|chrome_(100|200)_percent\.pak|icudtl\.dat|LICENSE\.electron\.txt|LICENSES\.chromium\.html|resources\.pak|snapshot_blob\.bin|v8_context_snapshot\.bin|vk_swiftshader_icd\.json|(d3dcompiler_47|ffmpeg|libEGL|libGLESv2|vk_swiftshader|vulkan-1)\.dll|locales\\[\w-]+\.pak|resources\\(app\.asar|clasped-runtime\.zip|CLASP-Link\.exe|CLASP-Link-Notices\.txt|clasp-mobile-link\.py|app-update\.yml|clasp(-cli)?\.cmd|elevate\.exe|design-dna\\[\w-]+\.(json|cjs|js)))\z') {
+    if ($Name -notmatch '^(CLASP\.exe|Uninstall CLASP\.exe|uninstallerIcon\.ico|chrome_(100|200)_percent\.pak|icudtl\.dat|LICENSE\.electron\.txt|LICENSES\.chromium\.html|resources\.pak|snapshot_blob\.bin|v8_context_snapshot\.bin|vk_swiftshader_icd\.json|(d3dcompiler_47|ffmpeg|libEGL|libGLESv2|vk_swiftshader|vulkan-1)\.dll|locales\\[\w-]+\.pak|resources\\(app\.asar|clasped-runtime\.zip|CLASP-Link\.exe|CLASP-Link-Notices\.txt|clasp-mobile-link\.py|clasped-tuning\\desktop_(bridge|tuning)\.py|app-update\.yml|clasp(-cli)?\.cmd|elevate\.exe|design-dna\\[\w-]+\.(json|cjs|js)))\z') {
         throw "Unexpected application file: $Name"
     }
 }
 function Get-Digest([string]$Name) {
     return (Get-FileHash -LiteralPath $Name -Algorithm SHA256).Hash
 }
+# One shared grace period, not a separate timeout per installed file.
+$script:remainingWait = 5000
+function Wait-ForRelease {
+    if ($script:remainingWait -le 0) { return $false }
+    $script:remainingWait -= 250
+    Start-Sleep -Milliseconds 250
+    return $true
+}
+function Get-ActiveApplication {
+    # A previous CLASP session may have left its independent Link window
+    # open. Another installation's process must not block this directory.
+    foreach ($process in Get-Process -Name 'CLASP-Link','CLASP','electron' -ErrorAction SilentlyContinue) {
+        if ($process.Id -eq $PID) { continue }
+        $executable = $process.Path
+        if (!$executable) {
+            # The NSIS host can be 32-bit and the target process 64-bit.
+            $info = Get-CimInstance Win32_Process -Filter "ProcessId=$($process.Id)" -ErrorAction SilentlyContinue
+            if ($info) { $executable = $info.ExecutablePath }
+        }
+        if (!$executable) { continue }
+        if ($executable -eq "$root\resources\CLASP-Link.exe") {
+            return "Close CLASP Link (PID $($process.Id)). It is still using resources\CLASP-Link.exe."
+        }
+        if ($executable -eq "$root\CLASP.exe" -or $executable -eq "$root\electron.exe") {
+            return "Save your work and close CLASP ($($process.ProcessName).exe, PID $($process.Id))."
+        }
+    }
+}
 function Confirm-Available([string]$Name) {
     if ([IO.Directory]::Exists($Name)) { throw "File collides with existing directory: $Name" }
-    if ([IO.File]::Exists($Name)) {
+    while ([IO.File]::Exists($Name)) {
         try {
             $handle = [IO.File]::Open($Name, 'Open', 'Read', 'None')
             $handle.Dispose()
+            return
         } catch [IO.IOException] {
-            Write-Output "File in use: $Name"
+            if (($_.Exception.GetBaseException().HResult -band 65535) -notin 32,33) { throw }
+            if (Wait-ForRelease) { continue }
+            $active = Get-ActiveApplication
+            if ($active) { Write-Output $active }
+            elseif ($Name -eq "$root\resources\CLASP-Link.exe") { Write-Output 'CLASP-Link.exe is in use. Close CLASP Link.' }
+            else { Write-Output "File in use: $Name" }
             exit 32
         }
     }
@@ -134,10 +168,9 @@ if ($Action -in 'Register','Unregister') {
     if ($ReportPathChange -and $script:cliPathChanged) { exit 10 }
     exit 0
 }
-foreach ($process in Get-Process -Name CLASP,electron -ErrorAction SilentlyContinue) {
-    $executable = $process.Path
-    if ($executable -and $executable.StartsWith("$root\",[StringComparison]::OrdinalIgnoreCase)) {
-        Write-Output "Close $executable before updating."
+while ($active = Get-ActiveApplication) {
+    if (!(Wait-ForRelease)) {
+        Write-Output $active
         exit 32
     }
 }
@@ -167,7 +200,7 @@ if ($Action -eq 'Remove') {
     }
     foreach ($file in $remove) { [IO.File]::Delete($file) }
     [IO.File]::Delete($manifest)
-    foreach ($folder in 'resources\design-dna','resources','locales') {
+    foreach ($folder in 'resources\design-dna','resources\clasped-tuning','resources','locales') {
         $dir = Join-Path $root $folder
         Assert-NormalPath $dir
         if ([IO.Directory]::Exists($dir) -and ![IO.Directory]::GetFileSystemEntries($dir).Length) {
@@ -182,7 +215,7 @@ Assert-NormalPath $sourceDir
 Assert-NormalPath $backup
 if ($sourceDir -eq $root -or $sourceDir.StartsWith("$root\",[StringComparison]::OrdinalIgnoreCase) -or
     $root.StartsWith("$sourceDir\",[StringComparison]::OrdinalIgnoreCase)) { throw 'Overlapping installer paths.' }
-foreach ($name in 'CLASP.exe','resources\app.asar','resources\clasped-runtime.zip','resources\CLASP-Link.exe','resources\CLASP-Link-Notices.txt','resources\clasp-mobile-link.py','resources\clasp-cli.cmd','Uninstall CLASP.exe') {
+foreach ($name in 'CLASP.exe','resources\app.asar','resources\clasped-runtime.zip','resources\CLASP-Link.exe','resources\CLASP-Link-Notices.txt','resources\clasp-mobile-link.py','resources\clasped-tuning\desktop_bridge.py','resources\clasped-tuning\desktop_tuning.py','resources\clasp-cli.cmd','Uninstall CLASP.exe') {
     $incoming = Join-Path $sourceDir $name
     if (![IO.File]::Exists($incoming) -or !(Get-Item -LiteralPath $incoming).Length) { throw "Incomplete package. Missing $name" }
 }

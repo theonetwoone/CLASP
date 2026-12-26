@@ -3,6 +3,7 @@
 // tool calling when possible, text-mode (prompt-rendered tools + lenient
 // parse) otherwise, with auto fallback on tool-related 4xx.
 
+import { applySampling, localSamplingDefaults, type Tuning } from "../integrations/clasped-tuning";
 import { ProviderConfig } from "../config";
 import { captureNativePrefix, type NativePrefixSnapshot } from "../context/native-prefix";
 import { chatCompletionContent, openAIContent } from "./content";
@@ -230,6 +231,9 @@ export class OpenAIProvider implements Provider {
     runtimeName = "openai",
     private readonly llamaProfile?: LlamaRequestProfile,
     localLike?: boolean,
+    private readonly pairedInfer?: (body:Record<string,unknown>, signal?:AbortSignal)=>Promise<Response>,
+    private readonly tuning?: Tuning,
+    private readonly customVision = false,
   ) {
     this.name = runtimeName;
     this.localLike = localLike ?? runtimeName === "llamacpp";
@@ -268,7 +272,7 @@ export class OpenAIProvider implements Provider {
   // switchable or user-registered worker may expose only a thinking toggle.
   private nativeQwenEffort(): boolean {
     return this.name === "clasp-runtime" &&
-      (this.config.model === "qwen4-abliterated" || this.config.model === "qwen4-abliterated-vision");
+      (this.config.model === "qwen4-abliterated" || this.config.model === "qwen4-abliterated-vision" || this.customVision);
   }
 
   capabilities(): ProviderCapabilities {
@@ -284,7 +288,8 @@ export class OpenAIProvider implements Provider {
       // it needs the explicit toggle.
       vision: local ? !!this.config.vision : this.config.vision !== false,
       contextWindow,
-      maxOutputTokens: local ? Math.max(8_192, Math.floor(contextWindow * 0.25)) : 128_000,
+      maxOutputTokens: local ? ((this.name==="clasp-runtime" && !this.pairedInfer ? this.tuning?.maxOutputTokens : undefined)
+        ?? Math.max(8_192, Math.floor(contextWindow * 0.25))) : 128_000,
       reasoning: local && !this.nativeQwenEffort() ? "guidance-only" : "native",
       samplingWhileThinking: local,
     };
@@ -392,6 +397,11 @@ export class OpenAIProvider implements Provider {
     } else if (opts?.maxTokens != null) {
       out.max_tokens = opts.maxTokens;
     }
+    if (this.name === "clasp-runtime" && !this.pairedInfer) {
+      const defaults=opts?.temperature == null ? localSamplingDefaults(this.config.model,this.customVision) : {};
+      if ((this.tuning?.temperature ?? defaults.temperature) === 0) delete defaults.presencePenalty;
+      applySampling(out,{...defaults,...this.tuning},opts?.temperature);
+    }
     return out;
   }
 
@@ -422,7 +432,7 @@ export class OpenAIProvider implements Provider {
       // compaction. Never resurrect a removed tool batch from raw metadata.
       delete out.tool_calls;
       if (compatible && m.role === "assistant" && m.reasoningText) {
-        const project = this.name === "clasp-runtime" && this.config.model === "qwen4-abliterated-vision" &&
+        const project = this.name === "clasp-runtime" && (this.config.model === "qwen4-abliterated-vision" || this.customVision) &&
           this.config.chatTemplateKwargs?.preserve_thinking !== true && m.reasoningMeta == null &&
           !opaque.signature && !opaque.thoughtSignature && !!m.toolCalls?.length &&
           m.toolCalls.every(call => !call.argumentError && !call.meta?.thoughtSignature);
@@ -712,6 +722,13 @@ export class OpenAIProvider implements Provider {
   }
 
   async chat(messages: ChatMessage[], tools: ToolSpec[], opts?: ChatOpts): Promise<ChatResult> {
+    if (this.pairedInfer) {
+      // Helper and recovery calls must never fall back to an unpaired HTTP endpoint.
+      for await (const event of this.streamChat(messages,tools,opts)) {
+        if (event.type==="result") return event.result;
+      }
+      throw new GenerationResponseError("The linked PC returned no answer.",false);
+    }
     const attempt = async (): Promise<ChatResult> => {
       // At most two compatibility changes. Keep them inside one transport
       // retry policy, so rejecting both controls cannot multiply retries.
@@ -812,11 +829,12 @@ export class OpenAIProvider implements Provider {
     try {
       for await (const chunk of postSse(
         `${this.baseUrl}/chat/completions`,
-        progress?.headers(this.baseUrl, this.headers()) ?? this.headers(),
+        this.pairedInfer ? {} : progress?.headers(this.baseUrl, this.headers()) ?? this.headers(),
         body,
         streamSignal,
         opts?.timeoutMs,
         () => { done = true; },
+        this.pairedInfer ? signal=>this.pairedInfer!(body,signal) : undefined,
       )) {
         const data = chunk as Record<string, unknown>;
         if (data.prompt_progress) progress?.prefill(data.prompt_progress);
@@ -948,7 +966,7 @@ export class OpenAIProvider implements Provider {
     if (embeddedThinking) {
       yield* emitContentSegments(embeddedThinking.finish());
     }
-    if (!done && !finishReason) {
+    if (this.pairedInfer ? (!done || !finishReason) : (!done && !finishReason)) {
       throw Object.assign(new GenerationResponseError("Stream ended before the terminal tool or answer event. No calls were dispatched.",true),
         { code: "CLASP_INCOMPLETE_STREAM" });
     }

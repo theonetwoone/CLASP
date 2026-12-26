@@ -118,6 +118,7 @@
     releaseRunState?.();
     releaseMeter=releaseRunState=undefined;
     selectedClasped="";
+    tuningDraft=null;
     document.removeEventListener("keydown", onModelKey);
     if (overlay) overlay.remove();
     overlay = null;
@@ -158,6 +159,7 @@
     }
     if (!panel) { if(!next)state=null; return; }
     lockActions(next);
+    syncGpuButtons();
     paintProgress();
     if (!next && errorMessage) render();
   }
@@ -267,6 +269,53 @@
     } finally {
       setBusy(false, "", failure);
     }
+  }
+
+  function localWorker(data) {
+    return !!data?.selected && !data.remote && !data.external && !data.disconnected;
+  }
+  function canRelease(data) {
+    return localWorker(data) && !data.running && !data.busy && data.setup?.phase!=="running";
+  }
+  function syncGpuButtons() {
+    const data=state?.clasped;
+    panel?.querySelectorAll('[data-mm-action="clear-gpu"],[data-mm-action="clasped-clear-gpu"]').forEach(button=>{
+      button.hidden=!localWorker(data);
+      button.disabled=busy || !canRelease(data);
+    });
+  }
+
+  /** Release the local Clasped worker from anywhere in Models, including CONFIG. */
+  async function releaseGpu() {
+    if (busy || !canRelease(state?.clasped)) return;
+    const selected=state.clasped.selected;
+    await runUiAction("Releasing Clasped…", "Clasped", async () => {
+      // Another window can switch to a linked PC while the picker is open.
+      // The generic release RPC would disconnect that PC instead.
+      const current=await UI().rpc("claspedStatus");
+      if (!canRelease(state?.clasped) || !canRelease(current) || current.selected!==selected) {
+        if(state)state.clasped=current;
+        render();
+        return;
+      }
+      let next;
+      try { next = await UI().rpc("claspedRelease", {}); }
+      catch (error) {
+        const latest = await UI().rpc("claspedStatus").catch(() => null);
+        if (state && latest) state.clasped = latest;
+        throw error;
+      }
+      tuningDraft = null;
+      if (state) {
+        state.clasped = next;
+        state.provider = (await UI().rpc("getState").catch(() => null))?.provider;
+      }
+      selectedClasped = "";
+      await window.ClaspApp?.refreshChrome?.();
+      window.dispatchEvent(new CustomEvent("clasped-selection", { detail: { id: "", usage: next?.usage } }));
+      if (state) render(); else await load(false);
+      if (next && !next.selected) UI().notify?.("Local Clasped model unloaded", { title: "Clasped", tone: "ok" });
+    });
   }
 
   /** Refresh without changing the operation lock. */
@@ -618,6 +667,241 @@
     }, icon, el("span", {}, "Pair phone"));
   }
 
+  let laptopPending=false;
+  const laptopAvailable=()=>window.clasp?.platform==="win32" && typeof window.clasp.openLaptopLink==="function";
+  function laptopCard() {
+    const {el,rpc,notify}=UI();
+    const data=state.clasped;
+    const pc=data?.laptop;
+    if(!pc)return el("p",{class:"mm-note"},state.claspedError || "Refresh Models to check PC linking.");
+    const locked=!!(data.running || data.busy || setupRunning());
+    const local=!!(data.external || (data.selected && !data.remote));
+    const button=(label,action,primary=false,disabled=locked)=>{
+      const btn=el("button",{class:"mm-btn"+(primary?" primary":""),type:"button",
+        "data-mm-action":"linked-pc",onClick:action},label);
+      btn.disabled=disabled;
+      return btn;
+    };
+    const note=text=>el("p",{class:"mm-note"},text);
+    const client=el("section",{class:"mm-card"},
+      el("div",{class:"mm-row"},el("h3",{},"Use another PC’s model"),
+        statusPill(data.remote ? (data.disconnected?"DISCONNECTED":"LINKED") : (pc.remembered?"SAVED":"PAIR"),pc.connected?"ok":"")));
+    const actions=el("div",{class:"mm-actions-row"});
+    const progress=el("div",{class:"mm-actions-row",role:"status"},
+      note("Connecting… Approve pairing on the sharing PC if prompted."),
+      el("button",{type:"button",class:"mm-btn",onClick:()=>void rpc("claspedLaptop",{action:"cancel"}).catch(()=>{})},"Cancel"));
+    progress.hidden=!laptopPending;
+    function change(action,options={}) {
+      return runUiAction(action==="pair"?"Waiting for PC approval…":"Updating link…","Linked PC",async()=>{
+        laptopPending=["pair","reconnect","refresh"].includes(action);
+        progress.hidden=!laptopPending;
+        try {
+          const next=await rpc("claspedLaptop",{action,...options});
+          if(!next.cancelled) {
+            if(state) {
+              state.clasped=next;
+              state.provider=(await rpc("getState").catch(()=>null))?.provider;
+            }
+            selectedClasped="";
+            await window.ClaspApp?.refreshChrome?.();
+            window.dispatchEvent(new CustomEvent("clasped-selection",{detail:{id:next.selected,usage:next.usage}}));
+            notify?.(next.remote?"Using "+next.selected+" on "+next.laptop.name:
+              (action==="forget"?"Pairing removed from this PC":"Saved provider restored"),{title:"Linked PC",tone:"ok"});
+          }
+        } catch(error) {
+          const latest=await rpc("claspedStatus").catch(()=>null);
+          if(state && latest)state.clasped=latest;
+          throw error;
+        } finally {
+          laptopPending=false;
+          progress.hidden=true;
+          if(panel)render();
+        }
+      });
+    }
+    if(local) {
+      client.append(note("Release the local model in Clasped before connecting. You can still share this model below."));
+    } else {
+      if(locked)client.append(note("Finish the current run or setup before changing the connection."));
+      if(data.remote || pc.remembered) {
+        client.append(el("div",{class:"mm-name"},[pc.name,pc.address].filter(Boolean).join(" · ") || "Saved PC"));
+        if(data.remote) {
+          const active=data.active;
+          client.append(note(data.selected+" · "+(active?.vision?"Text + images":"Text only")+" · "+
+            Number(active?.context || pc.contextTokens).toLocaleString("en-US")+" context tokens"),
+            note("Requests go to this PC. Files and commands remain under your laptop’s control. Check the model after switching it on the host."));
+          if(pc.connected)actions.append(button("Check model",()=>change("refresh"),true));
+          actions.append(button("Disconnect",()=>change("disconnect")));
+        } else {
+          client.append(note("Enable sharing on the other PC and keep it awake."));
+          actions.append(button("Reconnect & use",()=>change("reconnect"),true));
+        }
+        if(pc.remembered)actions.append(button("Forget",()=>change("forget")));
+      } else {
+        const input=el("input",{class:"mm-input",type:"password",autocomplete:"off",spellcheck:"false",
+          "aria-label":"One-time laptop pairing code",placeholder:"Paste a one-time laptop code","data-mm-action":"pc-code"});
+        const remember=el("input",{type:"checkbox","data-mm-action":"pc-remember"});
+        remember.checked=true;
+        const pair=button("Pair & use",()=>{
+          const code=input.value.trim();
+          if(!code){input.focus();return;}
+          input.value="";
+          void change("pair",{code,remember:remember.checked});
+        },true);
+        input.addEventListener("keydown",event=>{if(event.key==="Enter"){event.preventDefault();event.stopPropagation();pair.click();}});
+        client.append(note("On your desktop, load a Clasped model and select Share this PC. Copy its laptop code here and approve on the desktop."),
+          el("div",{class:"mm-token-row"},input,pair),
+          el("label",{class:"mm-check"},remember,"Remember this PC for reconnect"));
+      }
+    }
+    client.append(actions,progress);
+    const share=button("Share this PC",()=>void runUiAction("Opening CLASP Link…","CLASP Link",async()=>{
+      const result=await window.clasp.openLaptopLink();
+      if(!result?.ok)throw Error(result?.error || "Could not open CLASP Link.");
+    }),false,!!data.remote || !local || data.disconnected);
+    const host=el("section",{class:"mm-card"},el("h3",{},"Share this PC’s model"),
+      note(data.remote?"Disconnect before hosting a local model.":local?"Keep CLASP and CLASP Link open while sharing. The laptop gets model access only.":
+        "Load a local model in Clasped to enable sharing."),share);
+    return [el("h2",{},"Linked PC"),client,host,
+      note("Away from home? Connect both PCs to the same private Tailscale network and choose the Tailscale address in CLASP Link before pairing. No router port forwarding is needed.")];
+  }
+
+  // A draft is private to the open card. Only Apply changes the main process.
+  let tuningDraft=null;
+  function showModelCard(focus) {
+    render();
+    const content=panel?.querySelector(".mm-content");
+    if(content)content.scrollTop=0;
+    content?.querySelector(focus)?.focus({preventScroll:true});
+  }
+  function tuningCard(row,data,apply) {
+    const {el}=UI();
+    const values=tuningDraft.values;
+    const initial=row.tuning||{};
+    const fields=new Map();
+    const labels={
+      context:["Context · tokens","Memory / Speed","Larger windows keep more history. Long prompts take more memory and time to read."],
+      expertCacheMiB:["GPU expert cache · MiB","Memory / Speed","Lower frees VRAM for other apps. Fetching weights from RAM can slow generation."],
+      cpuMoe:["CPU expert layers","Memory / Speed","Higher moves more work to system RAM and CPU, freeing VRAM at the cost of speed."],
+      temperature:["Temperature","Quality","Lower favors predictable answers. Higher adds variety but can make tool calls less reliable."],
+      topP:["Top P","Quality","Lower narrows the likely choices. Higher allows more unexpected wording."],
+      topK:["Top K","Quality","Lower limits each step to fewer choices. Higher keeps more candidates in play."],
+      minP:["Min P","Quality","Higher filters out unlikely choices relative to the strongest one. Zero disables this filter."],
+      presencePenalty:["Presence penalty","Quality","Positive reduces repetition but can disrupt code names. Negative favors reuse."],
+      maxOutputTokens:["Max reply · tokens","Speed / Quality","Lower can cut off code, reasoning or tools. Actual replies may be shorter."],
+    };
+    const closeConfig=()=>{
+      if(busy)return;
+      tuningDraft=null;
+      showModelCard("[data-mm-action=clasped-config]");
+      panel?.querySelector("[data-mm-action=clasped-config]")?.scrollIntoView({block:"nearest"});
+    };
+    const changed=k=>values[k]!==initial[k];
+    const restore=el("button",{type:"button",class:"mm-btn","data-mm-action":"tuning-defaults",
+      onClick:()=>{for(const key of Object.keys(values))delete values[key];refresh();}},"Restore defaults");
+    const save=el("button",{type:"button",class:"mm-btn primary","data-mm-action":"tuning-apply",onClick:()=>{
+      if(busy||launchBlocked())return;
+      for(const field of fields.values())if(!field.input.reportValidity())return;
+      void apply({...values});
+    }});
+    const note=el("div",{class:"mm-note",role:"status"});
+    const grid=el("fieldset",{class:"mm-tune-grid","data-mm-action":"tuning-fields","aria-label":"Model settings"});
+    const form=el("section",{class:"mm-clasped mm-tuner","aria-label":"Configure "+row.label},
+      el("div",{class:"mm-tune-top"},el("button",{type:"button",class:"mm-btn","data-mm-action":"tuning-back",onClick:closeConfig},"← Models"),
+        el("div",{},el("h2",{},row.label),el("div",{class:"mm-note"},"Clasped · "+inputs(row)+" · This app session")),restore),
+      grid);
+    const ctx=()=>values.context??row.context;
+    function refresh(editing) {
+      const bound=Math.min(32768,Math.floor(ctx()/1024)*256);
+      if(values.maxOutputTokens>bound)values.maxOutputTokens=bound;
+      for(const [key,f] of fields) {
+        const {slider,input,reset,badge,hint,spec}=f;
+        const max=key==="maxOutputTokens"?bound:spec.max;
+        const value=values[key]??(key==="maxOutputTokens"?max:
+          key==="presencePenalty"&&values.temperature===0?0:spec.initial);
+        slider.max=input.max=String(max);
+        slider.value=String(value);
+        slider.setAttribute("aria-valuetext",number(value)+(key==="expertCacheMiB"?" MiB":""));
+        const automatic=(key==="cpuMoe"||key==="expertCacheMiB")&&values[key]===undefined;
+        input.required=!automatic;
+        input.placeholder=automatic?"Auto":"";
+        if(input!==editing)input.value=automatic?"":String(value);
+        slider.style.setProperty("--filled",100*(value-spec.min)/Math.max(1,max-spec.min)+"%");
+        const auto=values[key]===undefined;
+        const placement=key==="cpuMoe"||key==="expertCacheMiB";
+        badge.textContent=spec.locked?"Fixed":auto?(placement?"Auto":key==="maxOutputTokens"?"Auto limit":"Default"):"Custom";
+        reset.disabled=auto || !!spec.locked;
+        f.line.classList.toggle("custom",!auto);
+        hint.textContent=labels[key][2];
+        if(key==="temperature" && value===0)hint.textContent="Greedy decoding favors the most likely token. Top P, Top K and Min P have little or no effect.";
+        if(key==="expertCacheMiB" && !auto)
+          hint.textContent="Up to "+number(value)+" MiB for experts. Lower caps save VRAM but can slow generation.";
+        if(key==="cpuMoe" && !auto)
+          hint.textContent="At least "+value+" layers use CPU experts. Higher saves VRAM but usually runs slower.";
+        if(key==="presencePenalty" && value===0)hint.textContent="Off. Positive discourages repetition. Negative makes repeated terms more likely.";
+        if(key==="context" && !auto)hint.textContent="Shorter windows can save memory. Earlier context may need to be summarized sooner.";
+        if(key==="maxOutputTokens" && !auto)hint.textContent="Up to "+number(value)+" tokens including reasoning. Short limits risk unfinished tools.";
+        if(key==="context" && Number.isFinite(data.usage?.used) && data.usage.used>=value)
+          hint.textContent="Current input exceeds this window. CLASP will need to compact history.";
+        if(key==="context" && spec.locked)
+          hint.textContent="Clasped Vision requires its full registered context window. This setting is fixed.";
+      }
+      const dirty=row.controls.some(c=>changed(c.key));
+      const reload=["context","cpuMoe","expertCacheMiB"].some(changed);
+      const active=data.selected===row.id&&!data.disconnected;
+      restore.disabled=!Object.keys(values).length;
+      save.disabled=!!launchBlocked() || (active&&!dirty);
+      save.textContent=active?(reload?"APPLY & RELOAD":"APPLY SETTINGS"):"APPLY & LOAD";
+      note.textContent=data.running?"Finish the current run to apply changes.":
+        number(ctx())+" CTX · "+(active && reload?"Changes require a worker reload.":active && dirty?"Sampling changes take effect on the next request.":active?"Settings in use.":"Applies to Chat and IDE.");
+    }
+    for(const spec of row.controls) {
+      const {key,min,max,step}=spec;
+      const [label,impact]=labels[key];
+      const attrs={min,max,step,"aria-label":label,"aria-describedby":"mm-hint-"+key};
+      const slider=el("input",{...attrs,type:"range","data-tune":key});
+      const input=el("input",{...attrs,type:"number",required:"","aria-label":label+" exact value","data-exact":key});
+      if(spec.locked){slider.disabled=true;input.disabled=true;}
+      const reset=el("button",{type:"button",class:"mm-tune-reset","data-reset":key,title:"Use default for "+label,"aria-label":"Reset "+label,
+        onClick:()=>{delete values[key];refresh();slider.focus();}},"↺");
+      const badge=el("span",{class:"mm-tune-state"});
+      const hint=el("div",{id:"mm-hint-"+key,class:"mm-tune-hint"});
+      const line=el("div",{class:"mm-tune-line"},
+        el("div",{class:"mm-tune-title"},el("strong",{},label),badge),
+        el("div",{class:"mm-tune-control"},slider,input,reset),
+        el("div",{class:"mm-tune-impact"},el("span",{},impact+" · "),hint));
+      const set=event=>{
+        const target=event.currentTarget;
+        if(!target.validity.valid||!Number.isFinite(target.valueAsNumber))return;
+        values[key]=target.valueAsNumber;
+        refresh(target);
+      };
+      slider.addEventListener("input",set);
+      input.addEventListener("input",set);
+      input.addEventListener("blur",()=>{if(!input.validity.valid)input.reportValidity();});
+      input.addEventListener("keydown",event=>{if(event.key==="Enter"){event.preventDefault();if(input.reportValidity())input.blur();}});
+      fields.set(key,{spec,line,slider,input,reset,badge,hint});
+      grid.append(line);
+    }
+    let placement="";
+    if(row.placementControls===false)placement="This controller supports sampling only. Update the Clasped kit to change placement.";
+    else if(row.backend==="qwengine"){
+      const fixedContext=row.controls.find(c=>c.key==="context")?.locked===true;
+      placement=(row.vision?(fixedContext?"Clasped Vision requires its full window. ":"Clasped Vision accepts 65,536-204,800 context; lower windows free VRAM. "):"")+"This worker manages GPU placement automatically.";
+    }
+    else if(row.backend==="ninfer"){
+      placement="Only the expert cache is capped. CLASP may use less. ";
+      if(data.selected===row.id&&data.expertCacheMiB)placement+="Loaded cache "+number(data.expertCacheMiB)+" MiB. ";
+      const w=row.speed?.warm;
+      if(w?.compact && w?.compactCache)placement+="RTX 4090 warm JS at "+number(w.context)+" CTX measured "+number(w.output)+" tok/s with "+number(w.cache)+" MiB and "+number(w.compact)+" tok/s with "+number(w.compactCache)+" MiB.";
+    }else if(row.backend==="llama")placement="Sets a minimum. Automatic placement can keep additional experts on CPU."+
+      (data.selected===row.id&&data.cpuMoe?" Loaded on CPU · "+data.cpuMoe+" layers.":"");
+    if(placement)form.append(el("p",{class:"mm-note mm-tune-placement"},placement));
+    form.append(el("div",{class:"mm-tune-bottom"},note,save));
+    refresh();
+    return form;
+  }
+
   function claspedCard() {
     const { el, rpc, notify } = UI();
     const data = state.clasped;
@@ -625,6 +909,12 @@
       return el("div",{class:"mm-card mm-note"},state.claspedError ?
         "Cannot read Clasped status. "+state.claspedError : "Clasped isn't available in this installation. Use a Windows build with Clasped included, or configure the standalone runtime and refresh.");
     }
+    const linkedButton=laptopAvailable()?el("button",{type:"button",class:"mm-btn",onClick:()=>{
+      activeSection="linked";render();
+    }},"Linked PC →"):null;
+    if(data.remote)return el("section",{class:"mm-card"},
+      el("h2",{},"Linked PC · "+data.selected),
+      el("p",{class:"mm-note"},"Disconnect in Linked PC to load a model locally."),linkedButton);
     const rows = [...(data.profiles || [])].filter(p=>p.installed || !data.bundled).sort((a,b)=>Number(b.installed)-Number(a.installed)||
       warmRate(b)-warmRate(a)||(b.speed?.output||0)-(a.speed?.output||0)||b.context-a.context);
     // Keep both ways of using the same checkpoint together without sharing benchmarks.
@@ -640,6 +930,7 @@
       el("h2", {}, "Clasped"),
       data.bundled?statusPill("INCLUDED","ok"):statusPill("STANDALONE"));
     if (phoneLinkAvailable()) heading.append(phoneLinkButton(false));
+    if (linkedButton)heading.append(linkedButton);
     const card = el("section", { class:"mm-clasped", "aria-label":"Clasped local runtime" },
       heading,el("p", { class:"mm-note" }, data.selected
         ? (data.disconnected ? "Disconnected · " : "In use · ") + (active?.label || data.selected) +
@@ -665,7 +956,15 @@
     const info=el("div",{class:"mm-meta","aria-live":"polite"});
     const status=el("div",{class:"mm-note",role:"status"});
     const apply = el("button",{class:"mm-btn primary",type:"button","data-mm-action":"clasped-use"},"LOAD & USE");
+    const config=el("button",{class:"mm-btn",type:"button","data-mm-action":"clasped-config",onClick:()=>{
+      if(busy||!candidate?.controls?.length)return;
+      tuningDraft={id:candidate.id,values:{...candidate.tuning}};
+      showModelCard("[data-mm-action=tuning-back]");
+    }},"CONFIG");
     const restore = el("button",{class:"mm-btn",type:"button","data-mm-action":"clasped-release"},"RESTORE SAVED PROVIDER");
+    const clearGpu = el("button",{class:"mm-btn",type:"button","data-mm-action":"clasped-clear-gpu",
+      title:"Stop the local Clasped worker and free its VRAM. Restores the saved provider.",
+      onClick:()=>void releaseGpu()},"CLEAR GPU");
     const options=new Map();
     const measured=rows.filter(r=>r.installed&&r.speed);
     const comparable=measured.filter(r=>warmRate(r)>0);
@@ -679,10 +978,15 @@
     const sync=()=>{
       const row=candidate;
       for(const [id,button] of options) button.setAttribute("aria-pressed",String(id===row?.id));
+      config.hidden=!row?.controls?.length;
+      config.disabled=!row?.installed||!!data.busy||setupRunning();
+      config.textContent=Object.keys(row?.tuning||{}).length?"CONFIG · CUSTOM":"CONFIG";
       apply.disabled = !row?.installed || !!launchBlocked();
       restore.disabled = !!launchBlocked();
+      clearGpu.hidden = !localWorker(data);
+      clearGpu.disabled = !canRelease(data);
       apply.textContent = row && row.id===data.selected ? (data.disconnected ? "RECONNECT" : "RELOAD IF IDLE") : data.selected ? "SWITCH MODEL" : "LOAD & USE";
-      info.textContent = row ? [row.label,inputs(row),number(row.context)+" tokens",String(row.draft||"").toUpperCase(),"T"+row.depth].join(" · ") : "No model files available";
+      info.textContent = row ? [row.label,inputs(row),number(row.tuning?.context??row.context)+" tokens",String(row.draft||"").toUpperCase(),"T"+row.depth].join(" · ") : "No model files available";
       if(row && row.id===data.selected && !data.disconnected && data.expertCacheMiB) {
         info.textContent+=" · Expert cache at load "+number(data.expertCacheMiB)+" MiB";
       }
@@ -690,22 +994,24 @@
         : setupRunning() ? "Wait for model setup to finish before switching."
         : data.placement==="disk" ? "Disk experts active. Free system memory, then restore and reload for speed."
         : state.ninfer?.running ? "Stop standalone NInfer before loading Clasped to free GPU memory."
-        : row && used>=row.context ? "This context may require compaction. Choose a larger window to keep more history."
+        : row && used>=(row.tuning?.context??row.context) ? "This context may require compaction. Choose a larger window to keep more history."
         : row && !row.vision ? "Text only. Choose an image profile for screenshot review."+(row.context<98304?" Best for shorter tasks.":"")
         : "Applies to Chat and IDE for this session. Your saved provider stays unchanged.";
     };
     for(const row of rows) {
-      const remaining=row.context-used;
+      const windowSize=row.tuning?.context??row.context;
+      const remaining=windowSize-used;
       const recommended=row===preferred;
       const tag=!row.installed?"FILES MISSING":row.id===data.selected&&!data.disconnected?"ACTIVE":recommended?"RECOMMENDED":"";
       const cap=el("span",{class:"mm-cap"+(row.vision?" images":"")},inputs(row).toUpperCase());
       const estimate=hasUsage ? (remaining<0 ? "≈ "+number(-remaining)+" over" : "≈ "+number(remaining)+" left") : "Usage unknown";
       const s=row.speed;
       const badge=leader.includes(row)?(leader.length===1?"FASTEST WARM JS":"TOP WARM JS"):"";
+      const custom=Object.keys(row.tuning||{}).length>0;
       const rate=s?el("span",{class:"mm-profile-speed"},
         el("b",{},"≈ "+number(warmRate(row)||s.output)+" tok/s"),
-        el("span",{class:badge?"mm-speed-win":""},badge || (warmRate(row)?"Warm JS":"Mixed")),
-        row.context!==s.context?el("span",{},"tested at "+number(s.context)+" CTX"):"")
+        el("span",{class:badge?"mm-speed-win":""},custom?"Default benchmark":badge || (warmRate(row)?"Warm JS":"Mixed")),
+        windowSize!==s.context?el("span",{},"tested at "+number(s.context)+" CTX"):"")
         :el("span",{class:"mm-profile-speed"},"Speed unmeasured");
       if(s)details.append(el("div",{class:"mm-note"},
         el("b",{},row.label),
@@ -718,16 +1024,25 @@
         el("span",{class:"mm-model"},el("b",{},row.label),el("span",{class:"mm-flags"},cap,
           tag?el("span",{class:"mm-badge "+(!row.installed?"warn":tag==="ACTIVE"?"ok":"hot")},tag):"")),
         el("span",{class:"mm-ctx"+(remaining<=0?" over":"")},
-          el("span",{},number(row.context)+" CTX"),el("span",{},estimate),
+          el("span",{},number(windowSize)+" CTX"),el("span",{},estimate),
           hasUsage?el("span",{class:"mm-ctx-track","aria-hidden":"true"},
-            el("span",{style:"width:"+Math.min(100,used*100/row.context)+"%"})):""),
+            el("span",{style:"width:"+Math.min(100,used*100/windowSize)+"%"})):""),
         rate);
       button.addEventListener("click",()=>{if(!busy){selectedClasped=row.id;candidate=row;sync();}});
       options.set(row.id,button);
       grid.append(button);
     }
-    const change=async id=>runUiAction(id?"Loading Clasped…":"Releasing Clasped…","Clasped",async()=>{
-      const next=await rpc(id?"claspedSelect":"claspedRelease",id?{id}:{});
+    const change=async (id,tuning)=>runUiAction(id?"Loading Clasped…":"Releasing Clasped…","Clasped",async()=>{
+      const payload=id?{id}:{};
+      if(id&&tuning&&Object.keys(tuning).length)payload.tuning=tuning;
+      let next;
+      try{next=await rpc(id?"claspedSelect":"claspedRelease",payload);}
+      catch(error){
+        const latest=await rpc("claspedStatus").catch(()=>null);
+        if(state&&latest)state.clasped=latest;
+        throw error;
+      }
+      tuningDraft=null;
       if(state){
         state.clasped=next;
         if(!id)state.provider=(await rpc("getState").catch(()=>null))?.provider;
@@ -738,11 +1053,13 @@
       render();
       notify?.(id?"Clasped is ready · "+id:"Restored the saved provider",{title:"Clasped",tone:"ok"});
     });
-    apply.addEventListener("click",()=>{if(candidate)void change(candidate.id);});
+    if(tuningDraft && candidate?.controls?.length && tuningDraft.id===candidate.id)
+      return tuningCard(candidate,data,values=>change(candidate.id,values));
+    apply.addEventListener("click",()=>{if(candidate)void change(candidate.id,candidate.tuning);});
     restore.addEventListener("click",()=>void change(""));
     sync();
     card.append(grid,el("div",{class:"mm-confirm"},el("div",{},info,status),
-      el("div",{class:"mm-actions-row"},data.selected?restore:"",apply)),
+      el("div",{class:"mm-actions-row"},data.selected?restore:"",data.selected?clearGpu:"",config,apply)),
       leaderNote?el("div",{class:"mm-note"},leaderNote):"",measured.length?details:"",catalog);
     return card;
   }
@@ -938,6 +1255,7 @@
 
   function render() {
     if (!panel) return;
+    syncGpuButtons();
     const {el}=UI();
     const body=panel.querySelector(".mm-body");
     if (!state) {
@@ -946,16 +1264,17 @@
     }
     const nav=el("nav",{class:"mm-nav","aria-label":"Model groups"});
     const available=state.clasped?.bundled||state.clasped?.available||state.clasped?.selected;
-    if (!activeSection) activeSection=available?"clasped":"gguf";
+    if (!activeSection) activeSection=state.clasped?.remote?"linked":available?"clasped":"gguf";
     const content=el("div",{class:"mm-content","data-section":activeSection,role:"region"});
     const provider=state.provider || {};
     const current=state.clasped?.selected;
-    const visible=current ? "Clasped / "+current.replace(/^qwen4-/,"") : [provider.provider,provider.model].filter(Boolean).join(" / ");
+    const visible=current ? (state.clasped?.remote?"Linked PC / ":"Clasped / ")+current.replace(/^qwen4-/,"") : [provider.provider,provider.model].filter(Boolean).join(" / ");
     const now=panel.querySelector(".mm-sub");
     now.textContent=visible?(state.clasped?.disconnected?"Disconnected · ":"Current · ")+visible:"Choose a provider or a local model";
     now.title=now.textContent;
     const groups=[
       ["clasped","Clasped","Qwen4 35B-A3B",claspedCard],
+      ...(laptopAvailable()?[["linked","Linked PC",state.clasped?.remote?"Connected":"Pair or share",laptopCard]]:[]),
       ["gguf","GGUF library","llama.cpp",ggufCard],
       ["ninfer","NInfer","Standalone",()=>[el("h2",{},"NInfer"),ninferCard(),ninferDownloads()]],
       ["embedding","Embeddings","Search and memory",()=>[el("h2",{},"Embeddings"),
@@ -1187,9 +1506,11 @@
     const { el } = UI();
     panel = el("div", { class:"mm-panel", role:"dialog", "aria-modal":"true", "aria-label":"CLASP model manager" });
     const closeButton=el("button",{class:"mm-close",type:"button",title:"Close model manager · Esc",onClick:close},"Close ×");
+    const clearGpuButton=el("button",{class:"mm-btn",type:"button","data-mm-action":"clear-gpu",title:"Stop the local Clasped worker and free its VRAM. Restores the saved provider.",onClick:()=>void releaseGpu()},"CLEAR GPU");
     panel.append(
       el("div",{class:"mm-head"},
         el("div",{},el("div",{class:"mm-title"},"Models"),el("div",{class:"mm-sub"},"Reading provider…")),
+        clearGpuButton,
         el("button",{class:"mm-btn",type:"button","data-mm-action":"refresh",onClick:()=>void load(true)},"Refresh"),
         closeButton),
       ...(setupLaunch?[el("div",{class:"mm-start"},"Choose a model or open Provider setup for cloud access. Nothing downloads automatically.")]:[]),
@@ -1224,12 +1545,13 @@
       const c=state?.clasped;
       if(!c || !Number.isFinite(usage?.used) || (c.usage?.used===usage.used && c.usage?.source===usage.source))return;
       c.usage=usage;
-      updateComparison();
+      if(!panel?.querySelector(".mm-tuner"))updateComparison();
     });
     releaseRunState=window.ClaspApp?.run?.onState?.(({running})=>{
       if(!state?.clasped || state.clasped.running===running || typeof running!=="boolean")return;
       state.clasped.running=running;
-      if(["gguf","ninfer"].includes(activeSection)&&!busy)render();
+      syncGpuButtons();
+      if(["gguf","ninfer","linked"].includes(activeSection)&&!busy)render();
       else updateComparison();
     });
     render();

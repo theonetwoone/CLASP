@@ -2,6 +2,38 @@
 
 All notable changes to CLASP are recorded here.
 
+## [0.4.11] — Windows x64
+
+This release brings the changes since 0.4.7 together in one installer.
+
+### Using a local model
+
+- Open **Models → Clasped → Config** in Chat or IDE. Set context, reply length, temperature, top P, top K, min P and presence penalty with sliders or exact values. Each control explains the tradeoff. Reset one value or restore all defaults. Overrides last until you quit CLASP.
+- Limit the NInfer expert cache or move more GGUF expert layers to the CPU when another program needs GPU memory. The picker reports the placement the worker actually accepted. Sampling changes alone keep the model loaded. Fixed settings are marked on the card. [Tuning guide and measurements](docs/CLASPED-TUNING.md)
+- **Clear GPU** releases the local Clasped worker and restores the saved provider. A connected laptop has its own disconnect action.
+- Setup still includes the runtime kit and Python. Choose which model to download or point CLASP to your files. No weights are bundled.
+
+### Reference images, projects and review
+
+- CLASP distinguishes borrowing a visual style from reconstructing a layout or placing the supplied image directly. A fresh task in a reused workspace gets less unrelated project history. The agent refreshes its view of the files on disk.
+- **Imprint** lets the model generate a standalone HTML scene or JavaScript module with editable drawing instructions. It supports layered 2D artwork and WebGL2 surfaces. A scene that cannot initialize shows an error instead of a blank canvas.
+- A planned file no longer counts as an existing file. An inspection that demonstrates a new control or viewport counts as progress. Repeat checks of the same state still count toward the loop guard.
+- Missing animation evidence prompts another observation. The reviewer asks for a repair when it can identify a defect. This helps avoid edits made just to satisfy the review loop.
+
+### Working across computers
+
+- **Models → Linked PC** pairs a Windows laptop with a desktop running Clasped on a private LAN or Tailscale. The laptop runs the tools and owns the project. Model requests, including relevant prompts, tool results and images, go to the desktop. [Pairing and privacy](docs/LAPTOP-LINK.md)
+- The laptop shows the shared model’s context and image support. Refresh after changing the desktop model. Disconnect to restore the saved provider or forget the pairing.
+
+### Evolve
+
+- Inspect a trusted local repository, review the proposed skill files and MCP registration, then approve import. Use a connected server’s @mention in Chat or IDE. Repeating an import can repair missing skills and reuse a verified registration. [Repository modes](docs/REPO-MODES.md)
+
+### Windows installation and updates
+
+- The updater checks for a running CLASP Link before closing the app. **Retry install** reuses the verified download once the blockage clears. Setup waits for short-lived locks and distinguishes the updating process from other running copies.
+- Setup tracks both tuning modules in its installation receipt. Existing projects and settings stay separate from the installed application. The standalone runtime ZIP includes the matching bridge and pairing changes.
+
 ## [0.4.7] — Windows x64
 
 - **Install & restart** keeps a progress window open while CLASP exits. The updater verifies the download, checks the installed version and waits for the new window. If installation fails, it explains what happened and offers a recovery folder.

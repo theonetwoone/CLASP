@@ -51,7 +51,7 @@ function makeRawProvider(
           throw new Error("The runtime model and endpoint must match the active CLASP Runtime session.");
         }
         return new OpenAIProvider({ ...clean, apiKey: key },
-          "clasp-runtime", undefined, true);
+          "clasp-runtime", undefined, true, desktopRuntime()?.laptop, desktopRuntime()?.tuning, desktopRuntime()?.customVision);
       }
       return new OpenAIProvider(clean);
     case "gemini":

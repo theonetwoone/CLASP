@@ -49,7 +49,7 @@ def desktop(z,tmp):
         write(z,'wheels/'+path.name,data,True)
     if wanted:raise ValueError(f'Missing {len(wanted)} pinned Windows wheels')
 tracked=subprocess.check_output(['git','ls-files','-z','--','.'],cwd=src).decode().split('\0')
-files={s:src/s for s in tracked if s and s not in ('CLASP-Runtime/profiles.json','.gitattributes','test_setup.py')}
+files={s:src/s for s in tracked if s and s not in ('CLASP-Runtime/profiles.json','.gitattributes','test_setup.py','test_tuning.py')}
 files['LICENSE']=repo/'LICENSE'
 for s in ('CLASP-Runtime/mobile_link.py','build/wheels.lock.txt','build/vision.lock.txt','build/licenses/safetensors.LICENSE'):
     files[s]=src/s

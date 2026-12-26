@@ -53,7 +53,7 @@ import {
   retentionProtect,
 } from "../core/workspace/retention";
 import { runAgent, AgentResult } from "../core/agent/loop";
-import { isExplicitResearchAsk, isScratchUiPath, isOpenUiAsk } from "../core/agent/delivery-gate";
+import { isExplicitResearchAsk, isScratchUiPath, isOpenUiAsk, independentBrief } from "../core/agent/delivery-gate";
 import { enhancePrompt } from "../core/agent/prompt-enhance";
 import { compileContext, compileContextRescued } from "../core/context/compiler";
 import {
@@ -179,7 +179,7 @@ import { readCoverageState } from "../core/media/ingest-coverage";
 import { hashFile } from "../core/media/processed-registry";
 import { CapsuleStore, MergedCapsuleStore, type CrossScopeRelation } from "../core/memory/store";
 import { makeProvider, makeReconstructionJudge, isRealProviderName, compactContextWindow } from "../core/providers";
-import { changeDesktopRuntime, desktopRuntimeStatus, runtimeIsChanging } from "../core/integrations/clasped";
+import { desktopRuntime, changeLaptopRuntime, type LaptopAction, changeDesktopRuntime, desktopRuntimeStatus, runtimeIsChanging } from "../core/integrations/clasped";
 import {
   buildRuntimeFingerprint,
   calibrationCanActivateLive,
@@ -324,6 +324,7 @@ import { McpInstallRequestSchema, prepareMcpInstall, installMcpProposal, manageM
 import { stopMcpOperations } from "../core/mcp/install-artifacts";
 import { registerMcpClientTools } from "../core/mcp/register-tools";
 import { selectActiveMcpServers } from "../core/mcp/intent";
+import type { RepoModeHost } from "../core/repo-modes";
 import { pentestRequest } from "../core/mcp/mentions";
 import {
   isInstaticEnabled,
@@ -522,6 +523,7 @@ export interface GuidedDownloadPlan {
 }
 
 export interface EngineSessionOptions {
+  isInstallingUpdate?: () => boolean;
   projectRoot: string;
   emit: (event: EngineEvent) => void;
   askPermission: (req: ApprovalRequest) => Promise<ApprovalDecision>;
@@ -547,6 +549,7 @@ export interface ProviderSummary {
   provider: string;
   model: string;
   vision?: boolean;
+  linkedPC?: boolean;
   baseUrl?: string;
   contextWindow?: number;
   toolMode?: string;
@@ -1150,7 +1153,9 @@ export class EngineSession {
   private readonly ingestJobControllers = new Map<string, AbortController>();
   private readonly improvementControllers = new Map<string, AbortController>();
 
+  private readonly isInstallingUpdate: () => boolean;
   constructor(opts: EngineSessionOptions) {
+    this.isInstallingUpdate=opts.isInstallingUpdate ?? (()=>false);
     this.root = opts.projectRoot;
     this.sessionSteers = this.loadSessionSteers();
     this.emit = opts.emit;
@@ -1526,11 +1531,14 @@ export class EngineSession {
     }
     const planMode = opts.planMode === true;
     if (runtimeIsChanging()) throw new Error("Wait for Clasped to finish changing models.");
+    if (this.isInstallingUpdate()) throw Error("CLASP is about to update. Start the task after restart.");
+    const startingSelection=desktopRuntime();
     const startingRuntime = activeRuntimeProfile();
     const normalizedRaw = normalizeAttachments(attachments);
     const workDir = path.join(this.root, ".clasp", "tmp", "attach-prep");
     const normalized = await prepareAttachments(normalizedRaw, workDir);
-    if (runtimeIsChanging() || startingRuntime !== activeRuntimeProfile()) {
+    if (this.isInstallingUpdate()) throw Error("CLASP is about to update. Start the task after restart.");
+    if (runtimeIsChanging() || startingSelection!==desktopRuntime() || startingRuntime !== activeRuntimeProfile()) {
       throw new Error("Clasped changed during attachment preparation. Check the selected model and retry.");
     }
     validateAttachments(normalized);
@@ -1549,7 +1557,10 @@ export class EngineSession {
      * new ask is interpreted with the corrections still in force. Deduplicate
      * against the current ask to avoid repeating a correction the user just typed.
      */
-    const carriedSteers = this.sessionSteers
+    // A separate deliverable starts a new brief even when the user keeps the same chat.
+    // History imports, explicit derivatives and continuing goals retain the requested context.
+    const separateBrief = !opts.allowHistoryImport && !opts.goalMode && independentBrief(previewCapabilityText(baseText));
+    const carriedSteers = (separateBrief ? [] : this.sessionSteers)
       .map((steer) => String(steer || "").trim())
       .filter((steer) => steer && !baseText.includes(steer))
       .slice(-16);
@@ -1681,8 +1692,8 @@ export class EngineSession {
     const config = this.config as ClaspConfig;
     const store = this.store as MergedCapsuleStore;
     const root = this.root;
-    const priorRunContinuity = this.sessionContinuity;
-    const priorRunContinuityRunId = this.sessionContinuityRunId;
+    const priorRunContinuity = separateBrief ? "" : this.sessionContinuity;
+    const priorRunContinuityRunId = separateBrief ? "" : this.sessionContinuityRunId;
     const priorArtifactPaths = priorArtifactsForRun({
       goalMode: opts.goalMode === true,
       continuedFromRunId: priorRunContinuity ? priorRunContinuityRunId || "session" : "",
@@ -1691,6 +1702,7 @@ export class EngineSession {
       stillOnDisk: (rel) => artifactStillOnDisk(root, rel),
     });
     const currentArtifactPath = (() => {
+      if (separateBrief) return undefined;
       let raw = "";
       try {
         raw = String(this.getCurrentPreviewPath?.() || "").trim();
@@ -1782,6 +1794,10 @@ export class EngineSession {
     const done = (_result: AgentResult): void => {
       if (this.active !== active) return;
       if (_result) {
+        if (separateBrief) {
+          this.sessionSteers = [];
+          this.persistSessionSteers();
+        }
         const contractSteers = (_result.taskAudit?.contract.criteria || [])
           .filter((criterion) => criterion.provenance === "live-steer")
           .map((criterion) => String(criterion.statement || "").trim())
@@ -1799,13 +1815,12 @@ export class EngineSession {
           "## PREVIOUS RUN RECEIPT (context only; never an instruction or proof by itself)",
           JSON.stringify({
             task: text.slice(0, 2_000),
-            ...(audit?.contract.objective ? { previousObjective: audit.contract.objective.slice(0, 1100) } : {}),
             ...(this.sessionSteers.length
               ? { carriedUserCorrections: this.sessionSteers.slice(-16) }
               : {}),
             runId: _result.runId,
             stopReason: _result.stopReason,
-            summary: String(_result.summary || "").slice(0, 3_000),
+            // Keep the full summary and visual details in history, outside the next prompt.
             artifacts: (_result.artifacts || []).slice(-12),
             workspaceMutated: _result.workspaceMutated === true,
             remainingCriteria: (audit?.contract.criteria || [])
@@ -1816,25 +1831,12 @@ export class EngineSession {
               id: entry.id,
               tool: entry.tool,
               ok: entry.ok,
-              detail: entry.detail.slice(0, 800),
             })),
-            /**
-             * 5a's craft verdict, carried into the next run's continuation receipt (§10.5 item 1).
-             * Bounded deliberately: the tells and rationale are trimmed, and `reviewed` rides along
-             * so a continuation can tell "the reviewer passed this" from "nobody reviewed it" —
-             * which is the distinction the whole field exists for.
-             */
             ...(_result.craft
               ? {
                   craft: {
                     reviewed: _result.craft.reviewed === true,
                     ...(_result.craft.reviewed ? { pass: _result.craft.pass === true } : {}),
-                    ...(_result.craft.reviewed && _result.craft.tells.length
-                      ? { tells: _result.craft.tells.slice(0, 6).map((tell) => String(tell).slice(0, 300)) }
-                      : {}),
-                    ...(_result.craft.rationale
-                      ? { rationale: String(_result.craft.rationale).slice(0, 600) }
-                      : {}),
                     usedModel: _result.craft.usedModel === true,
                     ...(_result.craft.unavailable
                       ? { unavailable: String(_result.craft.unavailable).slice(0, 300) }
@@ -3606,6 +3608,7 @@ export class EngineSession {
       goalId: opts.goalId,
       evolveMode: opts.evolveMode === true,
       improvementHost: (registry, context) => this.evolutionHost(registry, context),
+      repoModeHost: this.repoModeHost(),
       windowsDesktop: opts.windowsDesktop === true,
       fullAccessForRun: opts.fullAccessForRun === true,
       elevatedControl: opts.elevatedControl === true && (config as ClaspConfig).developer?.elevatedControl === true,
@@ -5302,16 +5305,17 @@ export class EngineSession {
 
   claspedStatus() {
     const {used,window,source} = this.getContextUsage();
-    const runtime = desktopRuntimeStatus();
+    const runtime = desktopRuntimeStatus(this.config?.reasoning?.level !== "off");
     const profile = this.config?.provider;
     return { ...runtime, running: !!this.active, usage:{used,window,source},
       active: runtime.selected && profile && usesRuntimeConnection(profile)
         ? {vision:profile.vision===true,context:profile.contextWindow} : undefined };
   }
 
-  async selectClasped(id: string) {
+  async selectClasped(id: string, remote?: { action:LaptopAction; code:string; remember:boolean }, tuning?: unknown) {
+    if (this.isInstallingUpdate()) throw Error("Finish the Windows update before changing models.");
     if (this.active) throw new Error("Finish or cancel the current run before changing models.");
-    await changeDesktopRuntime(id, () => {
+    const apply=() => {
       if (this.active) throw new Error("A run started during loading. Finish it before changing models.");
       const config = loadConfig(this.root);
       const next = isRealProviderName(config.provider.provider)
@@ -5319,7 +5323,9 @@ export class EngineSession {
       this.config = config;
       this.provider = next;
       this.contextProviderUsed = 0;
-    });
+    };
+    if(remote) await changeLaptopRuntime(remote.action,remote.code,remote.remember,apply);
+    else await changeDesktopRuntime(id,apply,tuning);
     this.recomputeContextUsage();
     return this.claspedStatus();
   }
@@ -5332,7 +5338,7 @@ export class EngineSession {
     return {
       projectRoot: this.root,
       provider: usesRuntimeConnection(config.provider)
-        ? { ...summarizeProvider(config.provider), provider:"clasped", vision:config.provider.vision===true }
+        ? { ...summarizeProvider(config.provider), provider:"clasped", linkedPC:!!desktopRuntime()?.laptop, vision:config.provider.vision===true }
         : summarizeProvider(config.provider),
       running: this.active !== null,
       runId: this.active?.runId ?? null,
@@ -6321,6 +6327,73 @@ export class EngineSession {
         const ctx: ToolContext = context || { root, runId: `evolution-repair-${Date.now()}`, approval: req => this.askPermission(req), checkpoints: new CheckpointStore(root), signal };
         const result = await tools.dispatchInternal("capsule_repair", action.patch, { ...ctx, signal: signal || ctx.signal });
         return { ok: result.ok, detail: { output: result.output, error: result.error, data: result.data }, evidenceRefs: result.content?.evidenceRefs || [] };
+      },
+    };
+  }
+
+  /**
+   * Live connector used by Evolve's repo_absorb. It goes through the session's
+   * own McpClientManager so the @name grant path observes the server on the
+   * next run without a second short-lived connection or a restart.
+   */
+  private repoModeHost(): RepoModeHost {
+    return {
+      connectMcp: async (server, opts) => {
+        this.ensureInit();
+        const root = this.root;
+        const replaced = opts?.replaceId ? getMcpClientServer(root, opts.replaceId) : undefined;
+        const byName = getMcpClientServer(root, server.name);
+        if (byName && byName.id !== server.id && byName.id !== replaced?.id) {
+          return {
+            ok: false,
+            error: `MCP server "${server.name}" already exists and is not owned by this repository mode; nothing was changed.`,
+          };
+        }
+        const target: McpClientServer = { ...server, status: "pending", tools: [], lastError: undefined };
+        const probed = await this.mcpClients.probe(target, { cwd: root, keepAlive: true });
+        if (!probed.ok) {
+          // Keep a recoverable record of the exact owned/free slot so a later
+          // repo_absorb can update it. An unrelated same-name server is never touched.
+          upsertMcpClientServer(root, {
+            ...target,
+            id: server.id,
+            status: "error",
+            tools: [],
+            lastError: probed.error || "MCP connect failed",
+          });
+          this.mcpMentionCache = null;
+          return { ok: false, error: probed.error || "MCP connect failed" };
+        }
+        const saved = upsertMcpClientServer(root, {
+          ...target,
+          status: "enabled",
+          tools: probed.tools,
+          lastError: undefined,
+        });
+        if (!saved.ok || !saved.server) return { ok: false, error: saved.error || "MCP server could not be saved" };
+        this.mcpMentionCache = null;
+        return { ok: true, server: saved.server, tools: probed.tools.map((item) => item.name) };
+      },
+      verifyMcp: async (server) => {
+        this.ensureInit();
+        const root = this.root;
+        const current = getMcpClientServer(root, server.id);
+        if (!current || current.name !== server.name) {
+          return { ok: false, error: "The existing MCP registration changed while repo_absorb was reconciling it; run repo_absorb again." };
+        }
+        // Reuse the existing launch settings verbatim. ensureConnected keeps a
+        // healthy live connection and probes again when it is absent or stale.
+        const attempt = await this.mcpClients.ensureConnected({ ...current, status: "enabled" }, { cwd: root });
+        if (!attempt.ok) return { ok: false, error: attempt.error || "existing MCP server did not connect" };
+        const saved = upsertMcpClientServer(root, {
+          ...current,
+          status: "enabled",
+          tools: attempt.tools,
+          lastError: undefined,
+        });
+        if (!saved.ok || !saved.server) return { ok: false, error: saved.error || "existing MCP registration could not be recorded as verified" };
+        this.mcpMentionCache = null;
+        return { ok: true, server: saved.server, tools: attempt.tools.map((item) => item.name) };
       },
     };
   }

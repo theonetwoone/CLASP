@@ -187,6 +187,7 @@ export function designMethodHints(task: string, help: "index" | "open" | "none" 
 export function lookupDesignMethods(query: string, runId = ""): string {
   const raw = String(query || "").slice(0,512).trim();
   const text = normalized(raw);
+  if (text === "imprint") return require("../tools/imprint").imprintGuide;
   if (text === "transfer") return transferGuide;
   if (/^adapt(?: |$)/.test(text)) {
     const notes = adaptToMedium(positive(text));
@@ -200,7 +201,7 @@ export function lookupDesignMethods(query: string, runId = ""): string {
     return catalog.lookupIdeas(q, positive(q), runId);
   }
   if (!text || text==="index") return [
-    "Optional tool_help · use design:transfer for judgment, design:adapt plus a medium, or design:ideas plus keywords for alternatives. Put the whole phrase in name. Skip if settled.",
+    "Optional tool_help · use design:imprint for custom coded artwork, design:transfer for judgment, design:adapt plus a medium, or design:ideas plus keywords for alternatives. Put the whole phrase in name. Skip if settled.",
     ...methods.map(m=>m.id+" · "+m.title),
   ].join("\n");
   const exact = methods.find(m=>m.id===text);

@@ -131,7 +131,17 @@ window.ClaspUpdates = (() => {
             return;
           }
           render("opening");
-          await rpc("updateInstall", request(info));
+          try {
+            await rpc("updateInstall", request(info));
+          } catch (error) {
+            const saved = await current().catch(()=>null);
+            if (saved?.ready && saved.version===info.latestVersion && saved.sha256===info.sha256) {
+              render("ready",(error?.message || String(error))+" Your download is ready. Resolve the issue, then retry here.");
+              action.textContent="Retry install";
+              return;
+            }
+            throw error;
+          }
         }
       } catch (error) { fail(error); }
     });

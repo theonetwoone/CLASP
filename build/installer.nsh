@@ -10,8 +10,12 @@
 !macro ClaspRunHelper ACTION
   InitPluginsDir
   File /oname=$PLUGINSDIR\clasp-upgrade.ps1 "${PROJECT_DIR}\installer\upgrade.ps1"
-  nsExec::ExecToLog '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoLogo -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File "$PLUGINSDIR\clasp-upgrade.ps1" -Action ${ACTION} -Target "$INSTDIR" -Stage "$PLUGINSDIR\clasp-stage" -ReportPathChange'
+  nsExec::ExecToStack '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoLogo -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File "$PLUGINSDIR\clasp-upgrade.ps1" -Action ${ACTION} -Target "$INSTDIR" -Stage "$PLUGINSDIR\clasp-stage" -ReportPathChange'
   Pop $R8
+  Pop $R9
+  ${If} $R9 != ""
+    DetailPrint "$R9"
+  ${EndIf}
   ${If} $R8 == 10
     !if "${ACTION}" == "Register"
       !insertmacro ClaspBroadcastEnvironment
@@ -23,7 +27,7 @@
     !endif
   ${ElseIf} $R8 == 32
     SetErrorLevel 32
-    MessageBox MB_OK|MB_ICONEXCLAMATION "CLASP or one of its files is in use. Save your work, close CLASP and its local tools, then run setup again. No process has been stopped." /SD IDOK
+    MessageBox MB_OK|MB_ICONEXCLAMATION "$R9$\r$\nSave any work, close the application using this file, then run Setup again. CLASP Link can stay open after CLASP closes." /SD IDOK
     Quit
   ${ElseIf} $R8 != 0
     SetErrorLevel 2

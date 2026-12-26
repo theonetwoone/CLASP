@@ -2,9 +2,11 @@
 // agent engine (EngineHost) in this process; the renderer is a thin protocol
 // client that talks over clasp:rpc / clasp:event and never touches Node.
 
-import { app, BrowserWindow, screen, session, globalShortcut, dialog } from "electron";
+import { app, BrowserWindow, screen, session, globalShortcut, dialog, safeStorage } from "electron";
 import { cancelSetup } from "../core/integrations/clasped-setup";
 import { connectPreviewReceiver } from "./preview-follow";
+import { configureLaptopLink, shutdownDesktopRuntime } from "../core/integrations/clasped";
+import { LaptopLink } from "../core/integrations/laptop-link";
 import { connectPhoneLink } from "./phone-link";
 import { bootDesktop } from "./startup";
 import * as os from "os";
@@ -250,6 +252,11 @@ function reportStartupError(error: unknown, fatal: boolean): void {
 }
 
 app.whenReady().then(async () => {
+  if(process.platform==="win32") configureLaptopLink(new LaptopLink({
+    path:path.join(app.getPath("userData"),"laptop-link.v1"),
+    encode:plain=>safeStorage.encryptString(plain),
+    decode:encrypted=>safeStorage.decryptString(encrypted),
+  }));
   bootTrace("app-ready");
   if (!gotTheLock) return;
   await bootDesktop({
@@ -341,6 +348,6 @@ app.on("before-quit", (event) => {
   try { stopLlama(); } catch { /* not managed */ }
   const finish = () => { if (!ownedShutdownComplete) { ownedShutdownComplete = true; app.quit(); } };
   const deadline = setTimeout(finish, 6_000);
-  void Promise.allSettled([host?.shutdownMcp(), stopDesktopSessions(), integrationManager.shutdownAll(), shutdownLocalEmbeddingRuntimes()])
+  void Promise.allSettled([shutdownDesktopRuntime(), host?.shutdownMcp(), stopDesktopSessions(), integrationManager.shutdownAll(), shutdownLocalEmbeddingRuntimes()])
     .finally(() => { clearTimeout(deadline); finish(); });
 });

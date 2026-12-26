@@ -16,6 +16,7 @@ const ideListeners = new Map<EventCallback, (e: IpcRendererEvent, event: unknown
 try {
   contextBridge.exposeInMainWorld("clasp", {
     platform: process.platform,
+    openLaptopLink: (): Promise<{ok:boolean;error?:string}> => ipcRenderer.invoke("clasp:open-phone-link","laptop"),
     openPhoneLink: (): Promise<{ok:boolean;error?:string}> => ipcRenderer.invoke("clasp:open-phone-link"),
     versions: {
       app: "0.1.0",

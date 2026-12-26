@@ -7,6 +7,7 @@ function walk(dir) {
   if (!fs.existsSync(dir)) return;
   for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
     if (entry.isSymbolicLink()) continue;
+    if (entry.isDirectory() && ["bin","obj"].includes(entry.name) && dir===path.join(root,"scripts","laptop-fixture")) continue;
     const full = path.join(dir, entry.name);
     if (entry.isDirectory()) walk(full);
     // `cjs`/`mjs` matter here: the verification instruments (`prototype/*.cjs`,

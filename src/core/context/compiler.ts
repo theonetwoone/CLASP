@@ -597,7 +597,7 @@ export function compileContext(opts: CompileContextOptions): CompiledContext {
    * new-session action is what actually decides whether this run carries the previous one; the ask's
    * wording is only the fallback, and the block discloses which source it used.
    */
-  const sessionMode = opts.workspaceDelivery !== "not_needed"
+  const sessionMode = !independent && opts.workspaceDelivery !== "not_needed"
     ? sessionModeNotice(root, task, {
         ...(opts.runId ? { excludeRunId: opts.runId } : {}),
         ...(opts.sessionMode ? { hostMode: opts.sessionMode } : {}),

@@ -1,5 +1,5 @@
 /** Select visual evidence from the task contract. Search intent is supplied separately by the tool. */
-import { isAttachmentComposeAsk, isCloneFromReferenceAsk } from "../agent/attachment-compose-intent";
+import { isAttachmentComposeAsk, isCloneFromReferenceAsk, referenceRole } from "../agent/attachment-compose-intent";
 import { hasLocalSourceLimit, hasResearchCap, type VisualResearchNeed } from "./research-intent";
 import {
   type DesignResearchCategory, allCuratedDesignHosts, getDesignResearchDomains,
@@ -45,7 +45,7 @@ export function cloneFromProvidedSource(task: string, window = 140): boolean {
   for (const match of t.matchAll(CLONE_VERB_RE)) {
     const at = match.index ?? 0;
     const nearby = t.slice(Math.max(0, at - window), Math.min(t.length, at + match[0].length + window));
-    if (CLONE_SOURCE_RE.test(nearby)) return true;
+    if (CLONE_SOURCE_RE.test(nearby) && referenceRole(nearby,1)==="clone") return true;
   }
   return false;
 }

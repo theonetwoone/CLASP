@@ -7,6 +7,7 @@ import { ChatImageAttachment, ChatMessage, Provider } from "../providers/types";
 import {
   isAttachmentComposeAsk,
   isCloneFromReferenceAsk,
+  referenceRole,
 } from "./attachment-compose-intent";
 import { isFreshBuildAsk, isNamedHtmlDeliveryAsk, isOpenUiAsk, isRevisionAsk } from "./delivery-gate";
 import { isIngestAsk } from "./ingest-intent";
@@ -113,7 +114,7 @@ const CLARIFY_SYSTEM = [
   "  For ingest: openUi=false, freshBuild=false, revision=false.",
   "  Keep the exact source path so tools can call ingest(path=...) without searching.",
   "  Do NOT classify ingest as open_ui even if the source folder also contains HTML.",
-  "- Attached image + make/showcase/webgl/website → attachmentCompose=true, openUi=true.",
+  "- Read the requested role of each image. A style, mood or partial reference alone sets neither attachmentCompose nor cloneFromReference. A request to visibly use the image as a subject sets attachmentCompose.",
   "- Attached image + clone/reproduce/match/remake website/page → attachmentCompose=true,",
   "  cloneFromReference=true, openUi=true, kind=compose. Do NOT return open_ui alone.",
   "- \"new file\" / \"nothing continued from existing\" → freshBuild=true.",
@@ -296,8 +297,7 @@ function normalizeFlagConsistency(flags: IntentFlags): IntentFlags {
 }
 
 /**
- * Structural honesty: model cannot drop compose/clone when attachments + clone/UI ask.
- * Brain owns taste later — not whether the subject gate applies.
+ * Preserve an explicit reference role without treating every attached image as a page target.
  * Force from the USER raw brief only — not the model's restated clarifiedTask
  * (which may say "build with the image?" while asking a follow-up).
  */
@@ -314,6 +314,17 @@ export function enforceStructuralComposeHonesty(
     next.answerOnly = false;
     next.visionQa = false;
     next.previewOnly = false;
+  }
+  const role=referenceRole(brief,attachmentCount);
+  if (role==="style" || role==="subject") {
+    next.cloneFromReference = false;
+    next.attachmentCompose = role==="subject" && attachmentCount>0;
+    if (isOpenUiAsk(brief) || hasWorkspaceMutationIntent(brief)) next.openUi = true;
+    return normalizeFlagConsistency(next);
+  }
+  if (role==="clone" && !attachmentCount) {
+    next.openUi=true;
+    next.cloneFromReference=true;
   }
   if (attachmentCount <= 0) return normalizeFlagConsistency(next);
   const clone = isCloneFromReferenceAsk(brief, attachmentCount);
@@ -402,6 +413,7 @@ export async function clarifyIntent(opts: {
       }
     }
     if (flags.attachmentCompose && kind === "open_ui") kind = "compose";
+    if (!flags.attachmentCompose && kind === "compose") kind = flags.openUi ? "open_ui" : "other";
     // Model-resolved intent must not be overridden by source keywords. An explicit imperative
     // ingest/capsule ask is not a source keyword: it is the instruction span itself, and the
     // capsule-creation phrasing ("make a high quality global capsule of this …") belongs on the

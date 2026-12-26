@@ -7,7 +7,7 @@
  * ════════════════════════════════════════════════════════════════════════════════════════════════════
  *
  * `resolveTier` was `BUILTIN_TOOL_TIERS[name] ?? "workspace"` — a name map with a default. MEASURED:
- * the shipped catalogue is 102 tools, the map names 80 of them, and of the 22 it does not name, six
+ * the shipped catalogue is 105 tools (including the three Evolve repository-mode tools), the map names 83 of them, and of the 22 it does not name, six
  * declared authority that implies a NARROWER tier than the `workspace` they silently got:
  *
  *     name                     declared authority        before       after     access level
@@ -40,8 +40,8 @@
  * WHAT THE DERIVATION MAY NOT DO (the additive doctrine, asserted per row)
  * ════════════════════════════════════════════════════════════════════════════════════════════════════
  *
- *  · A tool the map NAMES keeps its exact tier, byte for byte — asserted for all 80 named rows, and
- *    the map itself is fingerprinted (91 entries, sha256) so an edit to it is visible here.
+ *  · A tool the map NAMES keeps its exact tier, byte for byte — asserted for all 83 named rows, and
+ *    the map itself is fingerprinted (94 entries, sha256) so an edit to it is visible here.
  *  · A tool whose declaration would require MORE access than the default (`capsule_ingest`:
  *    `read+network+persistent-memory`) is listed and NOT moved — the clamp. It is the only such row.
  *  · No row anywhere resolves to a broader tier than it did before: asserted for all 102 rows by the
@@ -250,7 +250,7 @@ export async function runToolTiersCheck(checkFn: CheckFn): Promise<void> {
     checkFn(
       "(b) the table covers the whole registered catalogue, and every NAMED tool keeps its map tier byte for byte",
       rows.length >= 100 &&
-        named.length === 80 &&
+        named.length === 83 &&
         unnamed.length === rows.length - named.length &&
         live.skipped.length === 0 &&
         named.every((row) => row.tier === BUILTIN_TOOL_TIERS[row.name]) &&
@@ -303,8 +303,8 @@ export async function runToolTiersCheck(checkFn: CheckFn): Promise<void> {
       }),
     );
     checkFn(
-      "(b) the derivation is composition-independent: the 72-tool shipped table agrees row by row",
-      live.narrowRows.length === 72 &&
+      "(b) the derivation is composition-independent: the 75-tool shipped table agrees row by row",
+      live.narrowRows.length === 75 &&
         live.narrowRows.every((row) => {
           const wideRow = rows.find((entry) => entry.name === row.name);
           return !!wideRow && wideRow.tier === row.tier;
@@ -328,9 +328,9 @@ export async function runToolTiersCheck(checkFn: CheckFn): Promise<void> {
       .update(JSON.stringify(Object.entries(BUILTIN_TOOL_TIERS)))
       .digest("hex");
     checkFn(
-      "(b) the explicit map is untouched: 91 entries, fingerprint unchanged",
-      Object.keys(BUILTIN_TOOL_TIERS).length === 91 &&
-        mapFingerprint === "05539572277ae9c80ae0db0600293daf454f7b48d181986d47cc395ed924c5db",
+      "(b) the explicit map is untouched: 94 entries, fingerprint unchanged",
+      Object.keys(BUILTIN_TOOL_TIERS).length === 94 &&
+        mapFingerprint === "1e471e02c63fb7b3eacee75c40fc6e8c50b62e4c4756bdc907dce5953f8164c7",
       JSON.stringify({ entries: Object.keys(BUILTIN_TOOL_TIERS).length, sha256: mapFingerprint }),
     );
     checkFn(
@@ -950,7 +950,7 @@ export async function runToolTiersCheck(checkFn: CheckFn): Promise<void> {
       return { registry, skipped };
     }
 
-    /** The 20-group table the previous round's audit used: a 72-tool cross-check, not a second truth. */
+    /** The 20-group table the previous round's audit used: a 75-tool cross-check, not a second truth. */
     async function buildShippedRegistry(): Promise<InstanceType<typeof Registry>> {
       const { TodoStore } = await import("../core/tools/todo");
       const registry = new Registry();

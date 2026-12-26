@@ -1,7 +1,7 @@
 """Local-only CLASP Link transport. No management commands or runtime key cross this pipe.
 
 Single paired client, one length-prefixed UTF-8 request and a stream of frames per
-connection. The Windows companion owns TLS, opt-in and phone session expiry.
+connection. The Windows companion owns TLS, consent and device session lifetime.
 """
 import asyncio
 import base64
@@ -9,6 +9,8 @@ import contextlib
 import hashlib
 import io
 import json
+import math
+import re
 import struct
 import time
 
@@ -27,7 +29,7 @@ def profile(rt):
     physical = rt.catalog[rt.current]
     active = rt.shared or physical
     identity = [rt.link_instance, rt.current, active["id"], active["context"], active["vision"]]
-    return dict(model=rt.current, contextTokens=active["context"], vision=active["vision"],
+    return dict(model=rt.current, contextTokens=active["context"], vision=active["vision"], laptop=True,
                 # Link 1.1 rejects larger values here. Newer clients account for the
                 # prompt and images within the model's actual window on every turn.
                 maxOutputTokens=min(32768, active["context"] // 2),
@@ -37,7 +39,6 @@ def profile(rt):
 
 
 def image(data):
-    from PIL import Image
     if not isinstance(data, str) or len(data) > 12_000_000:
         raise LinkError("Choose a smaller image.")
     kind, _, payload = data.partition(",")
@@ -45,16 +46,96 @@ def image(data):
                "data:image/webp;base64": "WEBP"}
     if kind not in formats:
         raise LinkError("Use inline JPEG, PNG or WebP images.")
+    from PIL import Image
     with Image.open(io.BytesIO(base64.b64decode(payload, validate=True)), formats=[formats[kind]]) as img:
         if max(img.size) > 4096 or img.width * img.height > 1_000_000 or getattr(img, "is_animated", False):
             raise LinkError("Use a still image up to one megapixel.")
         img.verify()
 
 
+def check(ok):
+    if not ok:
+        raise LinkError("Unsupported laptop request or model output.")
+
+
+def valid_name(value):
+    return isinstance(value, str) and re.fullmatch(r"[a-zA-Z0-9_-]+", value)
+
+
+def schema(value):
+    # Tool schemas are prompt data. Never forward a remote or filesystem reference.
+    if isinstance(value, dict):
+        for key, child in value.items():
+            if key in ("$ref", "$dynamicRef", "$recursiveRef"):
+                check(isinstance(child, str) and child.startswith("#"))
+            schema(child)
+    elif isinstance(value, list):
+        for child in value:
+            schema(child)
+    elif type(value) is float:
+        check(math.isfinite(value))
+
+
+def options(request):
+    out = {}
+    for key, value in request.items():
+        if key in ("op", "generation", "model", "messages", "max_tokens", "stream"):
+            continue
+        if key == "tools":
+            check(isinstance(value, list))
+            for entry in value:
+                check(isinstance(entry, dict) and set(entry) == {"type", "function"} and entry["type"] == "function")
+                fn = entry["function"]
+                check(isinstance(fn, dict) and set(fn) <= {"name", "description", "parameters", "strict"})
+                check(valid_name(fn.get("name")) and isinstance(fn.get("description", ""), str))
+                check(isinstance(fn.get("strict", False), bool) and isinstance(fn.get("parameters", {}), dict))
+                schema(fn.get("parameters", {}))
+        elif key == "tool_choice":
+            check(value in ("auto", "none", "required"))
+        elif key == "stream_options":
+            check(isinstance(value, dict) and set(value) == {"include_usage"} and type(value["include_usage"]) is bool)
+        elif key == "reasoning_effort":
+            check(value in ("off", "low", "high", "xhigh"))
+        elif key == "top_k":
+            check(type(value) is int and 0 <= value <= 1048576)
+        else:
+            limits = {"temperature": (0, 2), "top_p": (0, 1), "min_p": (0, 1),
+                      "presence_penalty": (-2, 2), "repeat_penalty": (0, 2)}
+            check(key in limits and type(value) in (int, float))
+            lo, hi = limits[key]
+            check(lo <= value <= hi)
+        out[key] = value
+    return out
+
+
+def laptop_message(msg):
+    check(isinstance(msg, dict))
+    role = msg.get("role")
+    keys = {"role", "content"}
+    if role == "assistant":
+        keys.update(("tool_calls", "reasoning_content"))
+        check(isinstance(msg.get("reasoning_content", ""), str))
+        calls = msg.get("tool_calls", [])
+        check(isinstance(calls, list))
+        for call in calls:
+            check(isinstance(call, dict) and set(call) == {"type", "id", "function"})
+            check(call["type"] == "function" and isinstance(call["id"], str) and call["id"])
+            fn = call["function"]
+            check(isinstance(fn, dict) and set(fn) == {"name", "arguments"})
+            check(valid_name(fn["name"]) and isinstance(fn["arguments"], str))
+    elif role == "tool":
+        keys.update(("tool_call_id", "name"))
+        check(isinstance(msg.get("tool_call_id"), str) and msg["tool_call_id"])
+        check("name" not in msg or valid_name(msg["name"]))
+    check(set(msg) <= keys and "content" in msg)
+
+
 def validate(request, current):
     # Rebuild the worker request. Never accept device-selected model paths,
     # worker options, raw templates, URLs, external tools or custom headers.
-    if set(request) != {"op", "generation", "model", "messages", "max_tokens", "stream"}:
+    laptop = request.get("op") == "laptop"
+    required = {"op", "generation", "model", "messages", "max_tokens", "stream"}
+    if not required <= set(request) or (not laptop and set(request) != required):
         raise LinkError("Unexpected inference parameters.")
     if request["generation"] != current["generation"] or request["model"] != current["model"]:
         raise LinkError("The loaded model changed. Review the next task to confirm the new model.")
@@ -66,20 +147,23 @@ def validate(request, current):
         raise LinkError("Check conversation length.")
     count = 0
     for i, msg in enumerate(messages):
-        if not isinstance(msg, dict) or set(msg) != {"role", "content"}:
+        if laptop:
+            laptop_message(msg)
+        elif not isinstance(msg, dict) or set(msg) != {"role", "content"}:
             raise LinkError("Unsupported message.")
         role = msg["role"]
-        if role not in ("user", "assistant") and not (i == 0 and role == "system"):
+        if role not in ("user", "assistant") and not (i == 0 and role == "system") and not (laptop and role in ("tool","system")):
             raise LinkError("Invalid message role.")
         content = msg["content"]
-        if isinstance(content, str):
+        if isinstance(content, str) or (laptop and role == "assistant" and content is None and msg.get("tool_calls")):
             continue
         elif isinstance(content, list) and role == "user" and 1 <= len(content) <= 17:
             for part in content:
+                check(isinstance(part, dict))
                 if set(part) == {"type", "text"} and part["type"] == "text" and isinstance(part["text"], str):
                     continue
                 elif (set(part) == {"type", "image_url"} and part["type"] == "image_url"
-                      and set(part["image_url"]) == {"url"} and current["vision"]):
+                      and isinstance(part["image_url"], dict) and set(part["image_url"]) == {"url"} and current["vision"]):
                     count += 1
                     if count > 16:
                         raise LinkError("Send fewer images.")
@@ -88,6 +172,8 @@ def validate(request, current):
                     raise LinkError("This model or message does not accept that image.")
         else:
             raise LinkError("Unsupported message content.")
+    if laptop:
+        return dict(messages=messages, max_tokens=tokens, stream=True, **options(request))
     return dict(messages=messages, max_tokens=tokens, stream=True,
                 reasoning_effort="off" if tokens < 4096 else "high")
 
@@ -100,12 +186,59 @@ async def send(writer, value):
     await writer.drain()
 
 
-async def stream_events(response, writer):
-    # Only public output and a completion marker may reach the phone. Never
-    # relay native error bodies, private reasoning or backend diagnostics.
+def laptop_delta(delta):
+    check(isinstance(delta, dict))
+    out = {}
+    if delta.get("role") == "assistant":
+        out["role"] = "assistant"
+    for field in ("content", "reasoning_content", "reasoning"):
+        value = delta.get(field)
+        if value is not None:
+            check(isinstance(value, str))
+            out.setdefault("reasoning_content" if field == "reasoning" else field, value)
+    if delta.get("tool_calls") is not None:
+        calls = delta["tool_calls"]
+        check(isinstance(calls, list))
+        for call in calls:
+            check(isinstance(call, dict))
+            piece = {}
+            if "index" in call:
+                check(type(call["index"]) is int and 0 <= call["index"] <= 2147483647)
+                piece["index"] = call["index"]
+            if call.get("id") is not None:
+                check(isinstance(call["id"], str))
+                piece["id"] = call["id"]
+            if call.get("type") is not None:
+                check(call["type"] == "function")
+                piece["type"] = "function"
+            fn = call.get("function", {})
+            check(isinstance(fn, dict))
+            cleaned = {k: fn[k] for k in ("name", "arguments") if fn.get(k) is not None}
+            check(all(isinstance(v, str) for v in cleaned.values()))
+            piece["function"] = cleaned
+            out.setdefault("tool_calls", []).append(piece)
+    return out
+
+
+def usage_fields(usage):
+    if not isinstance(usage, dict):
+        return {}
+    def counts(row, names):
+        return {key: row[key] for key in names if type(row.get(key)) is int and 0 <= row[key] <= 2**53-1}
+    out = counts(usage, ("prompt_tokens", "completion_tokens", "total_tokens"))
+    for field, names in (("prompt_tokens_details", ("cached_tokens",)), ("completion_tokens_details", ("reasoning_tokens",))):
+        if isinstance(usage.get(field), dict):
+            out[field] = counts(usage[field], names)
+    return out
+
+
+async def stream_events(response, writer, laptop=False):
+    # Phone mode receives only final text. Laptop mode also receives model
+    # reasoning deltas, tool requests and usage. Neither gets native errors.
     if response.status != 200:
         raise LinkError("The PC model declined this input. Check images and context size.")
     await send(writer, {"ok": True})
+    terminal = None
     async for line in response.content:
         if not line.startswith(b"data:"):
             continue
@@ -114,8 +247,28 @@ async def stream_events(response, writer):
             break
         item = json.loads(data)
         if "error" in item:
-            break
+            raise LinkError("Model generation failed.")
         choices = item.get("choices")
+        if laptop:
+            # Some workers send usage in its own final event. Forward it before
+            # the terminal marker so a detached client cannot commit a partial call.
+            usage = usage_fields(item.get("usage"))
+            if usage:
+                await send(writer, {"choices": [], "usage": usage})
+            if not choices:
+                continue
+            check(isinstance(choices, list) and len(choices) == 1 and terminal is None)
+            choice = choices[0]
+            check(isinstance(choice, dict) and choice.get("index", 0) == 0)
+            delta = laptop_delta(choice.get("delta", {}))
+            end = choice.get("finish_reason")
+            check(end in (None, "stop", "length", "tool_calls"))
+            event = {"choices": [{"index": 0, "delta": delta, "finish_reason": end}]}
+            if end:
+                terminal = event
+            elif delta:
+                await send(writer, event)
+            continue
         if not choices:
             continue
         choice = choices[0]
@@ -128,6 +281,9 @@ async def stream_events(response, writer):
             await send(writer, {"choices": [{"delta": {"content": text}, "finish_reason": end}]})
         if end:
             return
+    if terminal:
+        await send(writer, terminal)
+        return
     raise LinkError("The model stopped before confirming completion.")
 
 
@@ -139,7 +295,7 @@ async def serve(rt, req, writer):
         rt.last = time.monotonic()
         await send(writer, {"ok": True, **current})
         return
-    if req.get("op") != "infer":
+    if req.get("op") not in ("infer", "laptop"):
         raise LinkError("Unknown request.")
     if current["busy"]:
         raise LinkError("The PC model is busy. Wait until it is idle.")
@@ -162,7 +318,7 @@ async def serve(rt, req, writer):
             rt.phase = "Generating"
             async with rt.client.post(rt.base + "/v1/chat/completions", json=body,
                                       headers=rt.headers, allow_redirects=False) as response:
-                await stream_events(response, writer)
+                await stream_events(response, writer, req["op"] == "laptop")
         finally:
             rt.last = time.monotonic()
             rt.phase = "Ready" if rt.alive else "Stopped"

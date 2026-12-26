@@ -8,7 +8,26 @@ The executable includes the .NET runtime. There is no service, installer, startu
 trusted certificate or automatic firewall rule. This build is unsigned. Verify its
 SHA-256 against the digest supplied with your release.
 
-Use a loaded Clasped model
+Pair a laptop for inference
+---------------------------
+
+1. Load a Clasped model on the Windows host. Choose Laptop in Link. Only the model
+   is shared. Your laptop runs its tools and retains its own project permissions.
+2. Select your trusted private IPv4 network or the Tailscale tunnel address. Both
+   devices must already be connected. Keep firewall and tailnet policy enabled.
+   Never forward a port. A carrier-grade NAT address alone does not qualify.
+3. Select Start pairing. Transfer the one-time code securely to CLASP on your
+   laptop. Confirm its address and model here. Leave Remember checked only on
+   a computer you trust. The laptop has a separate saved key from the phone.
+4. Prompts, selected images, tool definitions and results travel to this PC.
+   The model's answer, exposed reasoning, usage and tool requests return to the
+   laptop. No Windows host file operations are available in this mode.
+5. To switch between phone and laptop, stop sharing first. Disconnect ends the
+   current grant. A remembered laptop can reconnect while its sharing is active.
+   Use Stop sharing or close Link to end the listener, or Forget laptop to remove
+   its saved trust. Never share a pairing code in chat.
+
+Use a loaded Clasped model on a phone
 --------------------------
 
 1. Use the same trusted private network on both devices. Load a model in the

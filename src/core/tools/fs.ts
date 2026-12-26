@@ -1438,7 +1438,7 @@ async function writeFile(
   assertVisible(ctx.root, abs, ctx.hiddenPaths);
   assertMutable(ctx.root, abs, ctx.readOnlyPaths);
   const ref = args.contentRef as { segmentId: string; sha256: string } | undefined;
-  const content = ref ? readTaskInputSegment(ctx.root, ctx.runId, ref.segmentId, ref.sha256) : String(args.content ?? "");
+  let content = ref ? readTaskInputSegment(ctx.root, ctx.runId, ref.segmentId, ref.sha256) : String(args.content ?? "");
   const modeRaw = String(args.mode ?? "replace").trim().toLowerCase();
   if (!new Set(["replace", "create", "append"]).has(modeRaw)) {
     return {
@@ -1449,6 +1449,17 @@ async function writeFile(
   }
   const mode: "replace" | "create" | "append" =
     modeRaw === "create" || modeRaw === "append" ? modeRaw : "replace";
+  if (args.format !== undefined && args.format !== "text") {
+    if (args.format !== "imprint" || ref || mode === "append") {
+      return {ok:false, output:"", error:"Use format=imprint only with scene JSON content and mode create or replace. Omit format for literal writes."};
+    }
+    try {
+      const {compileImprint}: typeof import("./imprint") = require("./imprint");
+      content = compileImprint(content, abs);
+    } catch (e) {
+      return {ok:false, output:"", error:"Imprint wrote nothing. " + (e as Error).message + ". See tool_help design:imprint."};
+    }
+  }
   // Refuse existing names before reading any contents, including links.
   const existed = mode === "create" ? !!fs.lstatSync(abs, { throwIfNoEntry: false }) : fs.existsSync(abs);
   if (mode === "create" && existed) {
@@ -2453,12 +2464,13 @@ export function registerFsTools(registry: Registry): void {
     name: "write_file",
     description:
       "Write one path with content or contentRef. Large complete writes are supported. To build a file in sections, create the first section, " +
-      "then append only new content using expectedSha256 and expectedBytes from the latest receipt. Use edit_file for focused changes. Returns a diff and new hash.",
+      "then append only new content using expectedSha256 and expectedBytes from the latest receipt. Use edit_file for focused changes. Returns a diff and new hash. Optional custom graphics compiler via tool_help design:imprint.",
     parameters: {
       type: "object",
       properties: {
         path: STR("project-relative file path"),
         content: STR("complete replacement/create content, or intentional appended content"),
+        format: { type:"string", enum:["text","imprint"], description:"Optional scene JSON compiler for custom canvas artwork. See tool_help design:imprint. Omit for literal writes." },
         contentRef: { type: "object", properties: {
           segmentId: { type: "string", pattern: "^input-[0-9]+$" },
           sha256: { type: "string", pattern: "^[a-f0-9]{64}$" },

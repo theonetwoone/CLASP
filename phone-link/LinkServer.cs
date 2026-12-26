@@ -1,4 +1,5 @@
 using System.Net;
+using System.Net.NetworkInformation;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
@@ -17,6 +18,8 @@ internal delegate Task<bool> Confirmation(string title, string body, Cancellatio
 
 internal sealed class LinkServer : IAsyncDisposable {
     private readonly IPAddress address;
+    private readonly bool laptop;
+    private readonly bool tailnet;
     private readonly SharedFolder? folder;
     private Inference? inference;
     private readonly PhoneTrust? trust;
@@ -48,6 +51,25 @@ internal sealed class LinkServer : IAsyncDisposable {
         return b.Length==4 && (b[0]==10 || b[0]==192&&b[1]==168 || b[0]==172&&b[1]>=16&&b[1]<=31);
     }
 
+    internal static bool TailnetRange(IPAddress ip){
+        var b=ip.GetAddressBytes();
+        return b.Length==4&&b[0]==100&&(b[1]&0xc0)==0x40;
+    }
+
+    // IP range alone is insufficient. Windows also uses this range for carrier
+    // NAT. Match the tunnel device description, never an editable adapter alias.
+    internal static bool Tailscale(NetworkInterface nic,IPAddress ip){
+        if(!TailnetRange(ip)||nic.OperationalStatus!=OperationalStatus.Up||
+           !System.Text.RegularExpressions.Regex.IsMatch(nic.Description,@"\ATailscale Tunnel(?: #\d+)?\z",System.Text.RegularExpressions.RegexOptions.IgnoreCase))return false;
+        using var service=Microsoft.Win32.Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Services\Tailscale");
+        return service?.GetValue("ImagePath") is string handler&&
+            handler.Contains(@"\tailscaled.exe",StringComparison.OrdinalIgnoreCase)&&
+            nic.GetIPProperties().UnicastAddresses.Any(entry=>ip.Equals(entry.Address));
+    }
+
+    private bool PeerAllowed(IPAddress from) =>
+        address.Equals(IPAddress.Loopback)?from.Equals(IPAddress.Loopback):tailnet?TailnetRange(from):Private(from);
+
     private static string B64(byte[] bytes)=>Convert.ToBase64String(bytes).TrimEnd('=').Replace('+','-').Replace('/','_');
     private static string Secret()=>B64(RandomNumberGenerator.GetBytes(32));
     private static bool Valid(HttpRequest r,string? secret){
@@ -56,8 +78,13 @@ internal sealed class LinkServer : IAsyncDisposable {
             && CryptographicOperations.FixedTimeEquals(Encoding.ASCII.GetBytes(v[7..]),Encoding.ASCII.GetBytes(secret));
     }
 
-    internal LinkServer(IPAddress address, SharedFolder? folder,Confirmation ask,Action<string> note,Action<bool> changed,Inference? inference=null,PhoneTrust? trust=null){
-        if(!Private(address)&&!address.Equals(IPAddress.Loopback))throw new UserError("Choose a private IPv4 address.");
+    internal LinkServer(IPAddress address, SharedFolder? folder,Confirmation ask,Action<string> note,Action<bool> changed,Inference? inference=null,PhoneTrust? trust=null,bool laptop=false){
+        this.laptop=laptop;
+        if(laptop&&(folder!=null||inference==null))throw new UserError("Laptop pairing shares only a loaded model.");
+        if(laptop&&!inference!.Laptop)throw new UserError("Open the updated Clasped controller and reload the model for laptop sharing.");
+        if(trust!=null&&trust.IsLaptop!=laptop)throw new UserError("Choose the matching device type.");
+        tailnet=laptop&&TailnetRange(address)&&NetworkInterface.GetAllNetworkInterfaces().Any(nic=>Tailscale(nic,address));
+        if(!Private(address)&&!address.Equals(IPAddress.Loopback)&&!tailnet)throw new UserError("Choose a private network or a connected Tailscale adapter.");
         if((folder==null)==(inference==null))throw new UserError("Choose a folder or the loaded model.");
         this.inference=inference;
         this.trust=inference==null?null:trust;
@@ -110,7 +137,7 @@ internal sealed class LinkServer : IAsyncDisposable {
         Port=new Uri(app.Urls.Single()).Port;
         if(!Remembered){
             pass=Secret();
-            PairingCode=$"{(trust==null?"CLASP1":"CLASP2")}|{address}|{Port}|{pin}|{pass}";
+            PairingCode=$"{(trust==null&&!laptop?"CLASP1":"CLASP2")}|{address}|{Port}|{pin}|{pass}";
             Deadline(TimeSpan.FromMinutes(5));
         }
         stop.Token.Register(()=>{token=null;pass=null;PairingCode=null;changed(false);});
@@ -140,7 +167,7 @@ internal sealed class LinkServer : IAsyncDisposable {
         activeGrant=new CancellationTokenSource(duration);
         pass=null;PairingCode=null;peer=from;Deadline(duration);token=Secret();
         note("Paired with "+from);changed(true);
-        await res.WriteAsJsonAsync(new{ok=true,name=Environment.MachineName,
+        await res.WriteAsJsonAsync(new{ok=true,name=Environment.MachineName,laptop,remembered=Remembered,
             workspace=folder==null?"Model only":Path.GetFileName(folder.Root),
             tools=folder==null?Array.Empty<string>():folder.Tools.ToArray(),
             inference=inference?.Capabilities(untilStopped),token,untilStopped,
@@ -150,7 +177,7 @@ internal sealed class LinkServer : IAsyncDisposable {
         if(!Remembered){stop.Cancel();return;}
         token=null;peer=null;
         activeGrant?.Cancel();
-        note("Phone disconnected. Model sharing remains enabled.");
+        note((laptop?"Laptop":"Phone")+" disconnected. Model sharing remains enabled.");
         changed(true);
     }
 
@@ -167,7 +194,7 @@ internal sealed class LinkServer : IAsyncDisposable {
         bool challengeRequest=Remembered&&path=="/v1/challenge";
         bool reconnect=Remembered&&path=="/v1/reconnect";
         if(!req.IsHttps || from==null || from.Equals(IPAddress.None) ||
-            !(Private(from)||from.Equals(IPAddress.Loopback)) || req.Method!="POST" || !req.HasJsonContentType() ||
+            !PeerAllowed(from) || req.Method!="POST" || !req.HasJsonContentType() ||
             req.Headers.ContainsKey("Origin") || req.QueryString.HasValue || req.ContentLength is null or <1 ||
             req.ContentLength>(generating?Inference.Limit:64000)){
             res.StatusCode=400;return;
@@ -195,9 +222,13 @@ internal sealed class LinkServer : IAsyncDisposable {
                 var limits=ctx.Features.Get<Microsoft.AspNetCore.Http.Features.IHttpMaxRequestBodySizeFeature>();
                 if(limits!=null&&!limits.IsReadOnly)limits.MaxRequestBodySize=Inference.Limit;
             }
-            using var doc=await JsonDocument.ParseAsync(req.Body,new JsonDocumentOptions{MaxDepth=generating?9:5},ct);
+            using var doc=await JsonDocument.ParseAsync(req.Body,new JsonDocumentOptions{MaxDepth=generating?(laptop?48:9):5},ct);
             if(doc.RootElement.ValueKind!=JsonValueKind.Object)throw new UserError("Expected a JSON object.");
             bool continuous=doc.RootElement.TryGetProperty("untilStopped",out var lifetime)&&lifetime.ValueKind==JsonValueKind.True;
+            if(pairing||reconnect){
+                bool laptopRequest=doc.RootElement.TryGetProperty("laptop",out var device)&&device.ValueKind==JsonValueKind.True;
+                if(laptopRequest!=laptop||(laptop&&!continuous)){res.StatusCode=401;return;}
+            }
             if(challengeRequest){
                 challenge=Secret();challenger=from;challengeUntil=Environment.TickCount64+30000;
                 await res.WriteAsJsonAsync(new{ok=true,challenge},ct);
@@ -218,26 +249,34 @@ internal sealed class LinkServer : IAsyncDisposable {
                 if(!Valid(req,pass)){res.StatusCode=401;return;}
                 if(!continuous)tokenSource.CancelAfter(TimeSpan.FromSeconds(50));
                 string? publicKey=null;
-                if(trust!=null){
+                if(trust!=null||laptop){
                     publicKey=SharedFolder.Field(doc.RootElement,"key",256);
                     if(!PhoneTrust.Verify(publicKey,"pair",pin,pass!,SharedFolder.Field(doc.RootElement,"proof",128))){
                         res.StatusCode=401;return;
                     }
                 }
                 string duration=continuous?"Access lasts until you disconnect, stop sharing or close Link.":"This phone requests 15 minutes of access.";
+                string deviceName=laptop?"laptop":"phone";
+                // A one-time laptop key is discarded after this session. Saving
+                // it on the PC would lock future pairings behind a stale key.
+                // Phones use the existing CLASP2 host-controlled trust contract.
+                var saveTrust=trust!=null&&(!laptop||
+                    (doc.RootElement.TryGetProperty("remember",out var remember)&&remember.ValueKind==JsonValueKind.True));
                 var grant=inference!=null
                     ? $"Use this PC's loaded model?\r\n{inference.Summary}\r\n\r\nInference uses your GPU. No PC files or tools will be shared. New tasks follow the loaded model."+
-                        (trust!=null?"\r\n\r\nThis phone can reconnect whenever you enable sharing. You can forget it at any time.":"")
+                        (saveTrust?$"\r\n\r\nThis {deviceName} can reconnect whenever you enable sharing. You can forget it at any time.":"")
                     : $"Share {folder!.Root}?\r\n\r\nTools  •  {string.Join(", ",folder.Tools)}";
+                if(laptop)grant+="\r\nThe laptop sends prompts, tool definitions and results to this PC. Tools run on the laptop. The PC streams output back.";
                 grant+="\r\n\r\n"+duration;
-                if(!await ask(trust!=null?"Remember this phone?":"Pair this phone?", $"A device at {from} entered your pairing code.\r\n\r\n{grant}\r\n\r\nOnly approve the device you are pairing right now.",ct)){
+                string title=(saveTrust?"Remember this ":"Pair this ")+(laptop?"laptop?":"phone?");
+                if(!await ask(title, $"A device at {from} entered your pairing code.\r\n\r\n{grant}\r\n\r\nOnly approve the device you are pairing right now.",ct)){
                     disconnect=true;
                     throw new UserError("Pairing declined or timed out on the PC. Start a new session.");
                 }
                 if(inference!=null)await inference.Refresh(ct,false);
                 ct.ThrowIfCancellationRequested();
-                if(trust!=null){
-                    trust.Save(address,Port,cert!,publicKey!);
+                if(saveTrust){
+                    trust!.Save(address,Port,cert!,publicKey!);
                     trustedKey=publicKey;
                 }
                 await Grant(from,res,continuous,ct);
@@ -251,12 +290,12 @@ internal sealed class LinkServer : IAsyncDisposable {
             if(inference!=null){
                 if(generating){
                     note("Generating • "+inference.Model);
-                    await inference.Generate(doc.RootElement,res,ct);
+                    await inference.Generate(doc.RootElement,res,ct,laptop);
                     note("Completed • "+inference.Model);
                 }else{
                     bool busy;
                     (inference,busy)=await inference.Refresh(ct,true);
-                    await res.WriteAsJsonAsync(new{ok=true,inference=inference.Capabilities(UntilStopped),busy},ct);
+                    await res.WriteAsJsonAsync(new{ok=true,laptop,remembered=Remembered,inference=inference.Capabilities(UntilStopped),busy},ct);
                 }
                 return;
             }
@@ -279,8 +318,8 @@ internal sealed class LinkServer : IAsyncDisposable {
             note("Action stopped • "+msg);
             await res.WriteAsJsonAsync(new {ok=false,error=msg},ctx.RequestAborted);
         } finally{
-            Interlocked.Exchange(ref inUse,0);
-            if(disconnect)Disconnect();
+            try {if(disconnect)Disconnect();}
+            finally {Interlocked.Exchange(ref inUse,0);}
         }
     }
 

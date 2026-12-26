@@ -310,34 +310,56 @@ export async function installUpdate(version: unknown, digest: unknown, busy: () 
   if (busy()) throw Error("Wait for the current run to finish, then try again.");
   installing = true;
   const { dir, info } = prepared;
+  let canRetry = false;
   try {
     const sha = createHash("sha256");
     for await (const chunk of fs.createReadStream(path.join(dir, info.assetName))) sha.update(chunk);
     if (sha.digest("hex") !== info.sha256) throw Error("The installer changed. Download it again.");
     const helper = copyHelper(dir);
+    const ready = path.join(dir, "ready"), confirmed = path.join(dir, "confirmed"), blocked = path.join(dir, "blocked");
+    if ([ready, confirmed, blocked].some(file => fs.existsSync(file))) throw Error("Stale update state. Download the update again.");
+    // The preflight must not confuse Electron's renderer, utility or GPU
+    // processes with a second instance. These exceptions end at owner exit.
+    const owned = app.getAppMetrics().map(item => item.pid).join(",");
     // The GUI handoff waits for this process and checks the installer again
     // under a read lock. Never quit on a spawn event alone.
     const child = spawn(helper, [String(process.pid), info.latestVersion, String(info.sha256), process.execPath], {
       detached: true, stdio: "ignore", cwd: dir, windowsHide: false,
+      env: { ...process.env, CLASP_UPDATE_OWNED_PIDS: owned },
     });
     await new Promise<void>((resolve, reject) => {
       const stop = () => { clearInterval(poll); clearTimeout(timeout); };
       const failed = () => { stop(); reject(Error("The Windows update window could not open. Try again or use the release page.")); };
       const timeout = setTimeout(failed, 15_000);
       const poll = setInterval(() => {
-        if (fs.existsSync(path.join(dir, "ready"))) { stop(); resolve(); }
+        if (fs.existsSync(ready)) { stop(); resolve(); }
       }, 100);
       child.once("error", failed);
-      child.once("exit", failed);
+      child.once("exit", () => {
+        stop();
+        // Only a helper which declined the handoff before creating ready can
+        // leave this download available. Recheck both digests on each retry.
+        try {
+          if (!fs.existsSync(ready) && !fs.existsSync(confirmed) && fs.existsSync(blocked)) {
+            const reason = fs.readFileSync(blocked, "utf8").trim().slice(0, 400);
+            fs.unlinkSync(helper);
+            fs.unlinkSync(blocked);
+            canRetry = true;
+            reject(Error(reason || "The installation is busy. Close CLASP Link and try again."));
+            return;
+          }
+        } catch { /* Leave a damaged handoff for normal cleanup. */ }
+        failed();
+      });
     });
     child.unref();
     if (busy()) throw Error("Another run started. Wait for it to finish before installing.");
-    fs.writeFileSync(path.join(dir, "confirmed"), info.latestVersion, { flag: "wx" });
+    fs.writeFileSync(confirmed, info.latestVersion, { flag: "wx" });
     setTimeout(() => app.quit(), 350);
     return { ok: true };
   } catch (error) {
     installing = false;
-    discardPrepared();
+    if (!canRetry) discardPrepared();
     throw error;
   }
 }

@@ -8,6 +8,44 @@ const row = (v: unknown): Row => v && typeof v === "object" ? v as Row : {};
 const list = (v: unknown): Row[] => Array.isArray(v) ? v.slice(0, 40).map(row) : [];
 const count = (v: unknown): number => Number.isSafeInteger(v) && Number(v) >= 0 ? Math.min(Number(v), 10000) : 0;
 const label = (v: unknown): string => typeof v === "string" ? v.replace(/[\x00-\x1f]/g," ").slice(0,100) : "";
+
+function sampledAction(item: Row): boolean {
+  const state = row(item.state);
+  return item.type !== "waitFor" && item.ok === true && state.actionSubmitted === true &&
+    !!state.before && !!state.after && (state.observation === "changed" || state.observation === "unchanged");
+}
+
+/** Repeated screenshots cost context. A newly sampled control is real progress
+ * even if its observed state stayed the same. It does not by itself prove success. */
+export class VerificationProgress {
+  private revision?: number;
+  private idle = 0;
+  private readonly sampled = new Set<string>();
+
+  observe(revision: number, value: unknown): number {
+    if (revision !== this.revision) {
+      this.revision = revision;
+      this.idle = 0;
+      this.sampled.clear();
+    }
+    const data = row(value);
+    if (data.renderCaptured === false || data.designPending) return ++this.idle;
+    let fresh = false;
+    for (const item of list(data.actionTrace)) {
+      if (!sampledAction(item) || !item.type) continue;
+      const state = row(item.state);
+      // Ignore the question, timestamps, output filenames and moving pixels.
+      // Reshooting the same input cannot keep the loop alive.
+      const key = JSON.stringify([data.path, item.type, item.selector, state.viewport, state.key].map(label));
+      if (!this.sampled.has(key)) {
+        this.sampled.add(key);
+        fresh = true;
+      }
+    }
+    this.idle = fresh ? 0 : this.idle + 1;
+    return this.idle;
+  }
+}
 type Observation = {
   ref: string; target?: string; frames: string[]; requested: number; submitted: number; problems: number;
   changes: number; sampled?: boolean; steps: { action: string; selector?: string; observed: string; viewport: string; fields: string[] }[];
@@ -70,11 +108,7 @@ export class ReviewTrail {
           !count(facts.failed) ? 1 : 0);
     // A user may deliberately want an unchanged state. Require the actual
     // observation, not a match to a prescribed effect or a minimum pixel delta.
-    const sampled=trace.some(item=>{
-      const state=row(item.state);
-      return item.type!=="waitFor" && item.ok===true && state.actionSubmitted===true &&
-        !!state.before && !!state.after && (state.observation==="changed" || state.observation==="unchanged");
-    });
+    const sampled=trace.some(sampledAction);
     if (!requested && !submitted && !problems && !shots.length) return;
     this.version++;
     this.records.push({ref:label(evidenceId),...(label(data.path) ? {target:label(data.path)} : {}),frames:shots.slice(0,8).map(p=>label(path.basename(p))),

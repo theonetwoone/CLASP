@@ -559,6 +559,7 @@ const CONTRACT_SYSTEM = [
   "Preserve names existing behavior/data/identity that must not be lost; empty for greenfield work.",
   "Constraints preserve explicit prohibitions and authority boundaries (do not/never/without). Never omit them.",
   "Unknowns are missing facts that could prevent delivery. Omit creative choices left to the author and never supply sample answers.",
+  "Identify the specific role of each visual reference. Transfer only the requested attributes. Physical material, composition, typography, content and interactions can have different sources. An image used for inspiration need not appear in the work. An existing file or old brief supplies no style requirements unless the user refers to it.",
   "Judge visualIntent from the meaning of the whole user request, independently of research permission. Use open for original visual work with creative freedom, reference for fidelity to supplied material, revision for changes to an existing visual artifact, constrained for a prescribed new design, nonvisual for tasks without a visual deliverable, unknown if uncertain. General requests for quality say nothing about medium, style, domain or structure. An offline design can be open.",
   "Verification names evidence that would prove the outcome.",
   "Research questions are only gaps that external sources could answer; do not force web research for local facts.",

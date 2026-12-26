@@ -1,6 +1,6 @@
 {
   "name": "clasp",
-  "version": "0.4.7",
+  "version": "0.4.11",
   "private": true,
   "license": "SEE LICENSE IN LICENSE",
   "description": "CLASP — model-driven coding/agent framework (Electron desktop)",
@@ -73,6 +73,8 @@
       "output": "release"
     },
     "extraResources": [
+      { "from": "clasped/CLASP-Runtime/desktop_bridge.py", "to": "clasped-tuning/desktop_bridge.py" },
+      { "from": "clasped/CLASP-Runtime/desktop_tuning.py", "to": "clasped-tuning/desktop_tuning.py" },
       { "from": "build/desktop/CLASP-Link.exe", "to": "CLASP-Link.exe" },
       { "from": "build/desktop/CLASP-Link-Notices.txt", "to": "CLASP-Link-Notices.txt" },
       { "from": "clasped/CLASP-Runtime/mobile_link.py", "to": "clasp-mobile-link.py" },

@@ -4,6 +4,8 @@
 // map keyed by the loop's permission-event id), and the clasp:rpc dispatcher.
 
 import { app, dialog, ipcMain, BrowserWindow, shell, screen } from "electron";
+import { cancelLaptopLink, runtimeIsChanging } from "../core/integrations/clasped";
+import { laptopAddress } from "../core/integrations/laptop-link";
 import { cancelSetup, desktopKit, setupBusy, startSetup } from "../core/integrations/clasped-setup";
 import * as fs from "fs";
 import * as os from "os";
@@ -317,6 +319,7 @@ export class EngineHost {
       openViewerUrl(url);
     });
     this.session = new EngineSession({
+      isInstallingUpdate:()=>updateProgress().installing,
       projectRoot: root,
       emit: (event) => this.onEngineEvent(event),
       askPermission: (req) => this.requestPermission(req),
@@ -1748,7 +1751,8 @@ export class EngineHost {
       case "updateCancel":
         return cancelUpdate(params.version);
       case "updateInstall":
-        return await installUpdate(params.version, params.sha256, () => s.getState().running);
+        if (setupBusy() || runtimeIsChanging()) throw Error("Finish model setup or pairing before installing.");
+        return await installUpdate(params.version, params.sha256, () => s.getState().running || setupBusy() || runtimeIsChanging());
       case "getMemoryRepairStatus":
         return s.getMemoryRepairStatus();
       case "saveConfig":
@@ -2117,6 +2121,7 @@ export class EngineHost {
         if(!model || (mode!=="download" && mode!=="import"))throw Error("Choose one model from the bundled Clasped catalog.");
         const guard=()=>{
           const current=s.claspedStatus();
+          if(updateProgress().installing)throw Error("Finish the Windows update before setup.");
           if(current.running||current.busy||current.selected||current.external||setupBusy())
             throw Error("Finish the current task and release the Clasped model before setup.");
           if(!this.win||this.win.isDestroyed())throw Error("Reopen Models and try again.");
@@ -2143,9 +2148,31 @@ export class EngineHost {
         startSetup(model.key,mode,folder);
         return s.claspedStatus();
       }
+      case "claspedLaptop": {
+        const action=params.action;
+        if(action==="cancel") { cancelLaptopLink(); return s.claspedStatus(); }
+        if(action!=="pair" && action!=="reconnect" && action!=="refresh" && action!=="disconnect" && action!=="forget")
+          throw Error("Choose a Linked PC action.");
+        const code=typeof params.code==="string" && action==="pair" ? params.code : "";
+        const current=s.claspedStatus();
+        if(current.running || current.busy) throw Error("Finish the current run or connection first.");
+        if(action==="refresh" && !current.remote) throw Error("Connect to your PC first.");
+        if(action==="pair" || action==="reconnect") {
+          if(!this.win || this.win.isDestroyed()) throw Error("Reopen Models and try again.");
+          const address=action==="pair" ? laptopAddress(code) : current.laptop?.address;
+          if(!address) throw Error("Pair your PC again.");
+          const consent=await dialog.showMessageBox(this.win,{
+            type:"question", buttons:["Cancel","Use linked model"], defaultId:0, cancelId:0,
+            title:"CLASP / Linked PC", message:"Send model requests to "+address+"?",
+            detail:"Only connect to your own trusted PC. Prompts, conversation context, attachments and tool results go to its model. Tools still run on this computer under its permissions. Disconnect in Models to restore your saved provider."
+          });
+          if(consent.response!==1) return {...s.claspedStatus(),cancelled:true};
+        }
+        return s.selectClasped("",{action,code,remember:params.remember===true});
+      }
       case "claspedSelect":
         if (typeof params.id !== "string" || !params.id) throw new Error("Select a Clasped model.");
-        return await s.selectClasped(params.id);
+        return await s.selectClasped(params.id,undefined,params.tuning);
       case "claspedRelease":
         return await s.selectClasped("");
       case "ninferStatus":

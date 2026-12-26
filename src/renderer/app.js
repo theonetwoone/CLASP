@@ -377,8 +377,8 @@
         const compact = ctx % 1024 === 0 ? (ctx/1024)+"K" : ctx.toLocaleString("en-US");
         const inputs = vision ? "Text + images" : "Text only";
         const header = $("#provider");
-        header.textContent = (vision ? "IMG+" : "TEXT") + " " + compact + " · Clasped / " + model.replace(/^qwen4-/, "");
-        header.title = "Clasped / " + model + " · " + inputs + " · " + ctx.toLocaleString("en-US") + " tokens. Open Models to switch.";
+        header.textContent = (state.provider.linkedPC ? "PC ↗ · " : "") + (vision ? "IMG+" : "TEXT") + " " + compact + " · Clasped / " + model.replace(/^qwen4-/, "");
+        header.title = (state.provider.linkedPC ? "Linked PC / " : "Clasped / ") + model + " · " + inputs + " · " + ctx.toLocaleString("en-US") + " tokens. Open Models to switch.";
       }
       const root = state.projectRoot || "—";
       const parts = root.split(/[\\/]/).filter(Boolean);

@@ -20,11 +20,12 @@ internal sealed class LinkApplication:WindowsFormsApplicationBase {
         IsSingleInstance=true;
     }
     protected override void OnCreateMainForm(){
-        MainForm=new LinkWindow(CommandLineArgs.Contains("--clasped"));
+        MainForm=new LinkWindow(CommandLineArgs.Contains("--clasped"),CommandLineArgs.Contains("--laptop"));
     }
     protected override void OnStartupNextInstance(StartupNextInstanceEventArgs e){
         if(MainForm is LinkWindow window){
-            if(e.CommandLine.Contains("--clasped"))window.PreferModel();
+            if(e.CommandLine.Contains("--laptop"))window.PreferModel(true);
+            else if(e.CommandLine.Contains("--clasped"))window.PreferModel();
             if(window.WindowState==FormWindowState.Minimized)window.WindowState=FormWindowState.Normal;
             e.BringToForeground=true;
         }
@@ -38,7 +39,11 @@ internal sealed class LinkWindow:Form {
     private readonly Label status,history;
     private readonly Button browse,reload,start,copy,export,end,forget;
     private readonly CheckBox git,node,codex,modelOnly,remember;
-    private readonly Label scopeDetails,scopeTitle,optionsTitle,optionsHelp,modelHelp;
+    private readonly Label scopeDetails,scopeTitle,optionsTitle,optionsHelp,modelHelp,connectTitle,connectHelp;
+    private readonly RadioButton phone,laptop;
+    private bool Laptop=>laptop.Checked;
+    private string Device=>Laptop?"laptop":"phone";
+    private PhoneTrust Trust=>Laptop?PhoneTrust.Laptop:PhoneTrust.Default;
     private readonly ComboBox adapters;
     private readonly TextBox folder,pair;
     private readonly System.Windows.Forms.Timer clock=new(){Interval=500};
@@ -69,12 +74,22 @@ internal sealed class LinkWindow:Form {
         BackColor=PanelColor,ForeColor=Paper,BorderStyle=BorderStyle.FixedSingle,MaxLength=150000,
         Font=new Font("Consolas",10)};
 
-    public LinkWindow(bool preferModel=false){
+    private RadioButton Mode(string text,int x){
+        var tab=new RadioButton{Appearance=Appearance.Button,Text=text,FlatStyle=FlatStyle.Flat,
+            TextAlign=ContentAlignment.MiddleCenter,BackColor=PanelColor,ForeColor=Paper,
+            Font=new Font("Segoe UI",10,FontStyle.Bold),Cursor=Cursors.Hand};
+        tab.FlatAppearance.CheckedBackColor=Lime;
+        tab.FlatAppearance.BorderSize=0;
+        tab.CheckedChanged+=(_,_)=>tab.ForeColor=tab.Checked?Ink:Paper;
+        return Place(this,tab,x,63,291,36);
+    }
+
+    public LinkWindow(bool preferModel=false,bool preferLaptop=false){
         SuspendLayout();
         Text="CLASP Link  /  Windows";
         StartPosition=FormStartPosition.CenterScreen;
         AutoScaleDimensions=new SizeF(96,96);AutoScaleMode=AutoScaleMode.Dpi;
-        ClientSize=new Size(650,612);
+        ClientSize=new Size(650,656);
         Font=new Font("Segoe UI",10);
         MinimumSize=new Size(510,410);
         FormBorderStyle=FormBorderStyle.FixedSingle;MaximizeBox=false;
@@ -104,8 +119,8 @@ internal sealed class LinkWindow:Form {
         optionsHelp=Caption("",28,312,604,27,Muted,9);
         start=Key(this,"Start pairing   →",28,354,282,true);
         end=Key(this,"Stop and revoke",321,354,301);
-        Caption("04    CONNECT IN CLASP MOBILE",28,409,585,25,Lime,10,true);
-        Caption("Transfer the code privately. Approve your phone here before the code expires.",28,434,597,25,Muted,9);
+        connectTitle=Caption("",28,409,585,25,Lime,10,true);
+        connectHelp=Caption("",28,434,597,25,Muted,9);
         pair=Place(this,Field(true),28,466,594,53);
         pair.AccessibleName="One-time pairing code";
         pair.PlaceholderText=" Start pairing to generate a one-time code.";
@@ -114,6 +129,15 @@ internal sealed class LinkWindow:Form {
         export=Key(this,"Save as .txt",190,530,151);
         history=Caption("No folder is shared.",356,523,266,56,Muted,9);
         history.AutoEllipsis=true;
+        foreach(Control item in Controls)if(item.Top>=68)item.Top+=44;
+        phone=Mode("Phone",28);
+        laptop=Mode("Laptop  /  model only",331);
+        laptop.Checked=preferLaptop;
+        phone.Checked=!preferLaptop;
+        laptop.CheckedChanged+=(_,_)=>{
+            if(Laptop)modelOnly.Checked=true;
+            LoadAdapters();
+        };
         browse.Click+=(_,_)=>{
             using var picker=new FolderBrowserDialog{Description="Choose the project to share",UseDescriptionForTitle=true,ShowNewFolderButton=false};
             if(picker.ShowDialog(this)!=DialogResult.OK)return;
@@ -145,12 +169,13 @@ internal sealed class LinkWindow:Form {
         adapters.SelectedIndexChanged+=(_,_)=>UpdateFields();
         modelOnly.CheckedChanged+=(_,_)=>UpdateFields();
         remember.CheckedChanged+=(_,_)=>UpdateFields();
-        modelOnly.Checked=preferModel||PhoneTrust.Default.Saved;
+        modelOnly.Checked=preferModel||preferLaptop||Trust.Saved;
         forget.Click+=async(_,_)=>{
-            if(MessageBox.Show(this,"Stop sharing and remove the saved phone? It will need a new pairing code.","CLASP Link",MessageBoxButtons.YesNo,MessageBoxIcon.Question)!=DialogResult.Yes)return;
+            var current=Trust;
+            if(MessageBox.Show(this,$"Stop sharing and forget this {Device}? It will need a new pairing code.","CLASP Link",MessageBoxButtons.YesNo,MessageBoxIcon.Question)!=DialogResult.Yes)return;
             await StopSession();
-            try{PhoneTrust.Default.Forget();history.Text="Remembered phone removed.";}
-            catch{history.Text="Could not remove the saved phone.";}
+            try{current.Forget();history.Text="Remembered device removed.";}
+            catch{history.Text="Could not remove the saved device.";}
             UpdateFields();
         };
         Shown+=(_,_)=>LoadAdapters();
@@ -160,22 +185,25 @@ internal sealed class LinkWindow:Form {
         ResumeLayout(true);
     }
 
-    internal void PreferModel(){
-        // Opening the phone panel never starts, stops or changes an active share.
-        if(session==null&&!starting&&!stopping&&!closing)modelOnly.Checked=true;
+    internal void PreferModel(bool preferLaptop=false){
+        if(session!=null||starting||stopping||closing)return;
+        if(preferLaptop)laptop.Checked=true;
+        else phone.Checked=true;
+        modelOnly.Checked=true;
     }
 
     private void LoadAdapters(){
         adapters.Items.Clear();
         try {
             foreach(var nic in NetworkInterface.GetAllNetworkInterfaces().Where(n=>n.OperationalStatus==OperationalStatus.Up))
-                foreach(var entry in nic.GetIPProperties().UnicastAddresses.Where(u=>LinkServer.Private(u.Address)))
+                foreach(var entry in nic.GetIPProperties().UnicastAddresses.Where(u=>LinkServer.Private(u.Address)||
+                        (Laptop&&LinkServer.Tailscale(nic,u.Address))))
                     adapters.Items.Add(new Adapter(entry.Address,$"{entry.Address}   /   {nic.Name}"));
-        }catch(NetworkInformationException){}
-        if(adapters.Items.Count==0)history.Text="Connect private Wi-Fi or USB tethering, then refresh.";
+        }catch(Exception e)when(e is NetworkInformationException or UnauthorizedAccessException or System.Security.SecurityException){}
+        if(adapters.Items.Count==0)history.Text=Laptop?"Connect a private network or Tailscale, then refresh.":"Connect private Wi-Fi or USB tethering, then refresh.";
         else {
-            if(adapters.Items.Count==1)adapters.SelectedIndex=0;
-            history.Text="Select the network shared with your phone.";
+            if(adapters.Items.Count==1&&adapters.Items[0] is Adapter only&&!LinkServer.TailnetRange(only.Address))adapters.SelectedIndex=0;
+            history.Text=$"Select the network shared with your {Device}.";
         }
         UpdateFields();
     }
@@ -183,23 +211,32 @@ internal sealed class LinkWindow:Form {
         if(session==null||starting)return;
         int n=session.SecondsLeft;
         status.Text=session.Paired&&session.UntilStopped?"PAIRED  /  UNTIL STOPPED":
-            session.Remembered&&!session.Paired?"SHARING  /  TRUSTED PHONE":
+            session.Remembered&&!session.Paired?"SHARING  /  TRUSTED "+Device.ToUpperInvariant():
             (session.Paired?"PAIRED":"PAIRING")+"     "+$"{n/60:00}:{n%60:00}";
     }
     private void UpdateFields(){
         bool idle=session==null&&!starting&&!stopping;
+        phone.Enabled=laptop.Enabled=idle;
+        connectTitle.Text=Laptop?"04    CONNECT IN CLASP ON THE LAPTOP":"04    CONNECT IN CLASP MOBILE";
+        connectHelp.Text=$"Transfer the code privately. Approve your {Device} here before the code expires.";
+        remember.Text=$"Remember this {Device} while model sharing is enabled";
+        forget.Text="Forget "+Device;
         scopeTitle.Text=modelOnly.Checked?"01    SHARE A MODEL":"01    SHARE A PROJECT";
         optionsTitle.Text=modelOnly.Checked?"03    MODEL ACCESS":"03    OPTIONAL TOOLS";
         git.Visible=node.Visible=codex.Visible=!modelOnly.Checked;
         modelHelp.Visible=modelOnly.Checked;
-        optionsHelp.Text=modelOnly.Checked?"Use Stop sharing or close Link to end access. The phone cannot load or switch models.":
+        modelHelp.Text=$"The model stays loaded while your {Device} is paired.";
+        optionsHelp.Text=Laptop?"Select a private LAN or Tailscale adapter. Tool calls run on the laptop, never on this PC.":
+            modelOnly.Checked?"Use Stop sharing or close Link to end access. The phone cannot load or switch models.":
             "Each tool asks before it runs and before sharing output. Tests run as your Windows user.";
-        reload.Enabled=adapters.Enabled=modelOnly.Enabled=idle;
+        reload.Enabled=adapters.Enabled=idle;
+        modelOnly.Visible=!Laptop;
+        modelOnly.Enabled=idle&&!Laptop;
         remember.Visible=forget.Visible=modelOnly.Checked;
         folder.Visible=browse.Visible=!modelOnly.Checked;
         remember.Enabled=idle;
-        forget.Enabled=!starting&&!stopping&&PhoneTrust.Default.Saved;
-        start.Text=modelOnly.Checked&&remember.Checked&&PhoneTrust.Default.Saved?"Start sharing   →":"Start pairing   →";
+        forget.Enabled=!starting&&!stopping&&Trust.Saved;
+        start.Text=modelOnly.Checked&&remember.Checked&&Trust.Saved?"Start sharing   →":"Start pairing   →";
         end.Text=modelOnly.Checked&&remember.Checked?"Stop sharing":"Stop and revoke";
         browse.Enabled=folder.Enabled=git.Enabled=node.Enabled=codex.Enabled=idle&&!modelOnly.Checked;
         scopeDetails.Text=modelOnly.Checked?"Load a model in Clasped first. No folders or PC tools will be shared.":
@@ -208,8 +245,8 @@ internal sealed class LinkWindow:Form {
         end.Enabled=session!=null&&!starting;
         copy.Enabled=export.Enabled=session?.PairingCode!=null;
         pair.Text=session?.PairingCode??"";
-        pair.PlaceholderText=session?.Paired==true?" Phone connected. Use Stop to end access.":
-            session?.Remembered==true?" Sharing enabled. Use Reconnect in CLASP Mobile.":" Start pairing to generate a one-time code.";
+        pair.PlaceholderText=session?.Paired==true?" Device connected. Use Stop to end access.":
+            session?.Remembered==true?$" Sharing enabled. Use Reconnect on the {Device}.":" Start pairing to generate a one-time code.";
         if(idle)status.Text="OFFLINE";
         else Countdown();
     }
@@ -231,7 +268,7 @@ internal sealed class LinkWindow:Form {
                     if(session!=owner)return;
                     if(!active)await StopSession();
                     else UpdateFields();
-                }),model,modelOnly.Checked&&remember.Checked?PhoneTrust.Default:null);
+                }),model,modelOnly.Checked&&remember.Checked?Trust:null,Laptop);
             session=owner;
             await owner.Start();
             history.Text="Waiting on "+net.Address+"  •  "+owner.Port;
@@ -283,7 +320,7 @@ internal sealed class LinkWindow:Form {
             prompt.Anchor=AnchorStyles.Top|AnchorStyles.Left|AnchorStyles.Bottom|AnchorStyles.Right;
             prompt.Text=body.ReplaceLineEndings();prompt.Select(0,0);
             var no=Key(dialog,"Deny",22,387,265);
-            var yes=Key(dialog,title=="Remember this phone?"?"Remember phone":"Allow once",323,387,265,true);
+            var yes=Key(dialog,title.StartsWith("Remember this ")?"Remember "+Device:"Allow once",323,387,265,true);
             no.Anchor=AnchorStyles.Bottom|AnchorStyles.Left;
             yes.Anchor=AnchorStyles.Bottom|AnchorStyles.Right;
             dialog.MinimumSize=dialog.Size;

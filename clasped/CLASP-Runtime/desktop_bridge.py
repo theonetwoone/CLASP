@@ -1,15 +1,24 @@
 """Owned by the CLASP desktop process. Only the private pipes carry session credentials."""
 import asyncio, json, sys
 from pathlib import Path
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-from service import Runtime
+directory=Path(__file__).resolve().parent
+if (directory/'catalog.py').is_file():
+    sys.path.insert(0,str(directory))
+import service
 from desktop_profiles import desktop_profiles
+from desktop_tuning import desktop_launch, select
 
 def emit(**event):
     print(json.dumps(event,ensure_ascii=True),flush=True)
 
 async def run():
-    runtime=Runtime(desktop_profiles())
+    # Only this private desktop process uses the additional placement limits.
+    service.launch=desktop_launch
+    registered=desktop_profiles()
+    for profile in registered.values():
+        profile.pop('_desktop_cache_cap',None)
+        profile.pop('_desktop_cpu_floor',None)
+    runtime=service.Runtime(dict(registered))
     try:
         try:
             await runtime.open()
@@ -17,20 +26,17 @@ async def run():
             emit(error="Clasped's port is busy. Close the other Clasped controller normally and retry.")
             return
         while True:
-            line=await asyncio.to_thread(sys.stdin.buffer.readline, 256)
+            line=await asyncio.to_thread(sys.stdin.buffer.readline, 1024)
             if not line: break
-            name=line.decode('ascii').strip()
-            if name not in runtime.catalog:
-                emit(error='Select an installed Clasped profile.')
-                continue
             try:
-                await runtime.select(name)
-                p=runtime.catalog[name]
-                emit(id=name,context=p['context'],vision=p['vision'],session=runtime.token,
-                     expertCacheMiB=runtime.plan.get('expert_cache_mib') if runtime.plan else None,
-                     placement=runtime.plan.get('experts') if runtime.plan else None)
+                if not line.endswith(b'\n'):
+                    while line and not line.endswith(b'\n'):
+                        line=await asyncio.to_thread(sys.stdin.buffer.readline,1024)
+                    raise ValueError('Incomplete desktop model selection.')
+                emit(**await select(runtime,registered,line.decode('ascii').strip()))
             except Exception as exc:
-                emit(error=str(exc).replace(runtime.token,'[local]')[:450])
+                emit(error=str(exc).replace(runtime.token,'[local]')[:450],
+                     disconnected=not runtime.alive)
     finally:
         await runtime.close()
 

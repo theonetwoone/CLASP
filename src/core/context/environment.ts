@@ -47,7 +47,7 @@ const PATH_TOOLS = [
 const STABLE_TTL_MS = 30 * 60 * 1000;
 const STABLE_CACHE_FILE = ".clasp/environment-probe.json";
 
-const cache = new Map<string, string>();
+
 /**
  * In-memory machine facts, keyed by the validity key rather than by root: the facts
  * are per-machine, but a process that touches two projects must still write each
@@ -56,13 +56,9 @@ const cache = new Map<string, string>();
  */
 let stableCache: { key: string; text: string } | null = null;
 
-/** Drop cached ENVIRONMENT for a root (or all) after project/git changes. */
-export function clearEnvironmentProbeCache(root?: string): void {
-  if (!root) {
-    cache.clear();
-    return;
-  }
-  cache.delete(path.resolve(root));
+/** Project facts are read live. Keep the public invalidation hook for existing hosts. */
+export function clearEnvironmentProbeCache(_root?: string): void {
+  stableCache = null;
 }
 
 /**
@@ -262,11 +258,6 @@ function shellDialectLine(): string {
 export function probeEnvironment(root: string, useOffset = false): string {
   const date = runtimeDateContext(new Date(), useOffset);
   const key = path.resolve(root);
-  const cached = cache.get(key);
-  if (cached !== undefined) {
-    return `${date}\n${cached}`;
-  }
-
   const lines: string[] = [];
   try {
     const stable = stableEnvironment(key).split("\n");
@@ -288,6 +279,5 @@ export function probeEnvironment(root: string, useOffset = false): string {
   }
 
   const text = lines.join("\n");
-  cache.set(key, text);
   return `${date}\n${text}`;
 }

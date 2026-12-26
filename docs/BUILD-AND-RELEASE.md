@@ -1,4 +1,4 @@
-# Building and releasing CLASP 0.4.7
+# Building and releasing CLASP 0.4.11
 
 This guide covers the Windows x64 desktop installer and the optional Clasped ZIP. See [installation and upgrade notes](../RELEASE.md) for the user workflow. Publication instructions are for authorized release maintainers under the [project license](../LICENSE).
 
@@ -47,7 +47,7 @@ npm run dist
 Get-ChildItem -LiteralPath .\release
 ```
 
-Expect `release\CLASP Setup 0.4.7.exe`, an accompanying blockmap where generated and `release\win-unpacked\CLASP.exe`. Verify that `release\win-unpacked\resources\clasped-runtime.zip` matches the desktop bundle digest. The installer includes this kit. The standalone ZIP below has a different layout and its own launcher.
+Expect `release\CLASP Setup 0.4.11.exe`, an accompanying blockmap where generated and `release\win-unpacked\CLASP.exe`. Verify that `release\win-unpacked\resources\clasped-runtime.zip` matches the desktop bundle digest. The installer includes this kit. The standalone ZIP below has a different layout and its own launcher.
 
 ## Test the tagged inputs
 
@@ -57,7 +57,8 @@ After compiling, run focused regression checks from the repository root. The fol
 $checks = @(
   'check-local-stream-recovery', 'checks-native-prefix', 'checks-mcp-routing',
   'check-active-recall', 'check-receiver-fingerprint', 'checks-git-baseline',
-  'checks-design-transfer', 'check-blind-review', 'checks-defensive-review'
+  'checks-design-transfer', 'check-blind-review', 'checks-defensive-review',
+  'check-artifact-progress', 'checks-repo-modes'
 )
 foreach ($check in $checks) {
   node ".\dist\scripts\$check.js"
@@ -71,6 +72,10 @@ After packaging, check the desktop setup paths using the actual resources direct
 
 ```powershell
 foreach ($check in 'check-updater','check-updater-ui','check-model-manager','check-model-selection','check-clasped-progress','check-clasped-turns','check-evolve-review') {
+  node ".\scripts\$check.cjs"
+  if ($LASTEXITCODE -ne 0) { throw "Failed $check" }
+}
+foreach ($check in 'check-release-artwork','check-clasped-tuning','check-release-install','check-release-evolve') {
   node ".\scripts\$check.cjs"
   if ($LASTEXITCODE -ne 0) { throw "Failed $check" }
 }
@@ -109,7 +114,7 @@ Reuse the same native workers as the desktop installer. From the repository root
 
 ```powershell
 $worker = if ($env:CLASPED_WORKER_ROOT) { $env:CLASPED_WORKER_ROOT } else { (Resolve-Path .\clasped).Path }
-py.exe -3.12 -I -B .\clasped\package_runtime.py $worker .\release\Clasped-0.4.7-windows-x64.zip
+py.exe -3.12 -I -B .\clasped\package_runtime.py $worker .\release\Clasped-0.4.11-windows-x64.zip
 if ($LASTEXITCODE -ne 0) { throw 'Standalone archive failed' }
 ```
 
@@ -121,19 +126,34 @@ Exclude `profiles.json`, the `.configured` marker, virtual environments, compile
 
 ## Publish the GitHub release
 
-Use the repository’s reviewed release commit and the tag **`v0.4.7`**. Confirm that `package.json`, the lockfile, the changelog heading, the installer metadata and the runtime setup agree. Exclude local paths, private prompts, credentials, workspaces, compiled outputs, models and installer binaries from the source commit.
+Use the repository’s reviewed release commit and the tag **`v0.4.11`**. Confirm that `package.json`, the lockfile, the changelog heading, the installer metadata and the runtime setup agree. Exclude local paths, private prompts, credentials, workspaces, compiled outputs, models and installer binaries from the source commit.
 
 Prepare a draft release in [the CLASP repository](https://github.com/theonetwoone/CLASP/releases). Copy the installer under its exact public name and inspect the checksums in a clean release staging directory. In this example the runtime ZIP is already staged under `release` and PowerShell is back at the repository root.
 
 ```powershell
-Copy-Item -LiteralPath '.\release\CLASP Setup 0.4.7.exe' -Destination '.\release\CLASP.Setup.0.4.7.exe'
-$assets = @('.\release\CLASP.Setup.0.4.7.exe', '.\release\Clasped-0.4.7-windows-x64.zip')
+Copy-Item -LiteralPath '.\release\CLASP Setup 0.4.11.exe' -Destination '.\release\CLASP.Setup.0.4.11.exe'
+$assets = @('.\release\CLASP.Setup.0.4.11.exe', '.\release\Clasped-0.4.11-windows-x64.zip')
 Get-FileHash -LiteralPath $assets -Algorithm SHA256 |
   ForEach-Object { $_.Hash.ToLowerInvariant() + '  ' + [IO.Path]::GetFileName($_.Path) } |
   Set-Content -LiteralPath .\release\SHA256SUMS.txt -Encoding ASCII
 ```
 
-Attach both packages and `SHA256SUMS.txt` to the release. Summarize the changes since the prior public tag using [RELEASE.md](../RELEASE.md) and [CHANGELOG.md](../CHANGELOG.md). The updater expects the exact name `CLASP.Setup.0.4.7.exe`, the matching tag in its GitHub download URL, a positive size up to 1 GiB and GitHub’s SHA-256 asset digest. A separate checksum file alone cannot satisfy that check.
+Attach both packages and `SHA256SUMS.txt` to the release. Summarize the changes since the prior public tag using [RELEASE.md](../RELEASE.md) and [CHANGELOG.md](../CHANGELOG.md). The updater expects the exact name `CLASP.Setup.0.4.11.exe`, the matching tag in its GitHub download URL, a positive size up to 1 GiB and GitHub’s SHA-256 asset digest. A separate checksum file alone cannot satisfy that check.
 
 Compare uploaded sizes and digests against the local artifacts. Publish the release as a stable release after the checks pass. Confirm that GitHub exposes it through the latest-release endpoint and test update discovery from an older installed build. Keep the release assets separate from GitHub’s generated source archives.
 
+
+## Linked PC verification
+
+After compilation, use the commands below from the repository root. The optional TLS integration check uses .NET 10 on Windows and Python 3.12 with Pillow (set CLASP_TEST_PYTHON for a specific interpreter). It starts an isolated loopback listener with a temporary identity, a simulated named-pipe model, real Windows host logic and the Python request validator. No model or Tailscale installation is needed for the loopback test.
+
+~~~powershell
+node scripts/check-laptop-link.cjs
+node scripts/check-laptop-provider.cjs
+py -3.12 -I -B scripts/check-laptop-host.py
+dotnet build scripts/laptop-fixture/Fixture.csproj -c Release
+node scripts/check-laptop-provider.cjs scripts/laptop-fixture/bin/Release/net10.0-windows/Fixture.exe --validate
+powershell.exe -NoProfile -File scripts/check-updater-locks.ps1
+~~~
+
+For an actual travel test follow [Linked PC](LAPTOP-LINK.md) with two Windows machines on separate networks. Verify that changing the host model requires refresh, that a tool writes only to the laptop, and that stopping sharing prevents new requests.
